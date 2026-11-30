@@ -6,7 +6,7 @@ Keep this file updated (mark things, e.g.: "- **done, 2026-11-30** The topic of 
 
 Based on 5.18, with support back to 5.10 (older servers will be denied by us)
 
-Things we need to plan for in `ferris-luanti-proto`:
+Things we need to plan for:
 
 - Async
 - JSON compatible format (mostly for IPC)
@@ -16,7 +16,7 @@ Things we need to plan for in `ferris-luanti-proto`:
 
 ### End-Goal
 
-The `ferris-luanti-proto` crate should give a program the ability to:
+The library should give a program the ability to:
 
 - Login or register an account
 - Send and receive Chat (including issuing and parsing Chat commands)
@@ -31,3 +31,113 @@ There will also be bindings for other programming languages:
 
 - Python (by wheel(s))
 - Go (by IPC)
+
+## Decisions
+
+- **Crates**, split by job (names other than `-proto` and `-client` can still change):
+  - `ferris-luanti-proto`: wire types and codecs, no I/O
+  - `ferris-luanti-session`: session state, networking, world, pathfinder
+  - `ferris-luanti-storage`: long-term memory
+  - `ferris-luanti`: the crate programs depend on
+  - `ferris-luanti-python` and `ferris-luanti-ipc`: bindings
+  - `ferris-luanti-client`: the viewer
+- **Newer servers:** servers newer than 5.18 are allowed, but expect undefined behavior (it might also work just fine)
+- **License:** `MIT OR Apache-2.0`
+- **First release:** waits until everything in the roadmap is done
+- **Async runtime:** Tokio only
+- **Storage:** SQLite and PostgreSQL, both from the start
+- **Go IPC:** the Go program starts a helper process and exchanges JSON lines over stdio
+
+## Roadmap
+
+In the order to do it. "(from alternate source)" means the code or design is copied or adapted from there. "(partly from alternate source)" means some of it is new. Unmarked items are new work.
+
+### 1. Foundation
+
+- Cargo workspace, lints and formatting rules (from alternate source)
+- Throwaway Luanti 5.18.0 test server in Docker, with a test mod (from alternate source)
+- CI and release workflow, with publishing off (from alternate source)
+
+### 2. Wire protocol
+
+- Wire primitives, compound types and zstd (from alternate source)
+- Message codecs with round-trip, truncation and damaged-input tests (from alternate source)
+- Record of protocol facts, verified and unverified (from alternate source)
+- JSON representation of public types, so later steps get it as they go
+
+### 3. Connect and join
+
+- UDP transport: reliability, channels and split packets (from alternate source)
+- Register and log in with SRP, checked against reference vectors (from alternate source)
+- Item and node definitions, media download and cache (from alternate source)
+- Join, leave, kicks and access denial (from alternate source)
+- `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing (from alternate source)
+- Reconnect policy: what to retry, how often, never after a ban (from alternate source)
+
+### 4. Chat
+
+- Send and receive chat, and issue chat commands (from alternate source)
+- Parse command replies into usable results
+
+### 5. World and movement
+
+- Map blocks, nodes and node metadata (from alternate source)
+- Walking, gravity, collision, climbing and swimming (from alternate source)
+- Pathfinder (from alternate source)
+
+### 6. Inventory and interaction
+
+- View and change inventories, including chests (from alternate source)
+- Dig, place and use, with tool timing (from alternate source)
+- Craft (from alternate source)
+
+### 7. Formspecs
+
+- Parse, answer and send formspecs (from alternate source)
+- Translation files: `.tr`, `.po` and `.mo`, with plural forms
+
+### 8. Entities and survival
+
+- Track objects and other players (from alternate source)
+- Punch and interact with entities, checked against a live server (partly from alternate source)
+- Health, breath, damage, death and respawn (from alternate source)
+- Report hazards from node definitions
+- Learn which entities are hostile by observation
+
+### 9. Long-term memory
+
+- Storage interface with SQLite and PostgreSQL backends
+- Remember the world, and let the pathfinder use it
+- Remember inventories by location
+
+### 10. Mods and games
+
+- `3d_armor`, `unified_inventory`, `i3` and `unified_inventory_plus` support
+- Learn recipes from in-game crafting guides and store them
+- Check against Mineclonia, hostile entities included
+- Check against Skyblock: Zero, most complex gameplay
+- Check against Minetest Game, simplest and most common (also tends to have additives, like `logistica`, `technic`, `techage`)
+
+### 11. Older servers
+
+- Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data
+- Refuse servers older than 5.10.0 (partly from alternate source)
+- Test against real old servers, reconnecting included
+
+### 12. Bindings
+
+- Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
+- Python wheels (partly from alternate source)
+- Go: helper process and Go package
+
+### 13. Seeing what the bot sees
+
+- Screenshots from the bot's world data and media
+- `ferris-luanti-client`: a connectable viewer
+
+### 14. First release
+
+- Example bot (from alternate source)
+- API guide and crate documentation (partly from alternate source)
+- Fuzz the decoders
+- Publish to crates.io and PyPI
