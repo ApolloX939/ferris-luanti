@@ -342,3 +342,69 @@ async fn live_a_hazard_is_reported_walked_around_and_really_hurts() {
     .await;
     client.disconnect().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_a_long_fall_hurts_and_a_short_one_does_not() {
+    use ferris_luanti_session::physics::WalkInput;
+
+    /// Teleports `height` nodes up and walks until standing again.
+    async fn drop_from(client: &mut TestClient, height: i16) {
+        let p = client.session().player().position().unwrap();
+        let (x, y, z) = (p.x.round() as i16, p.y.round() as i16, p.z.round() as i16);
+        let to = y + height;
+        client
+            .send_command("teleport", &format!("{x},{to},{z}"))
+            .await
+            .unwrap();
+        wait_until(client, "the teleport", |c| {
+            c.session()
+                .player()
+                .position()
+                .is_some_and(|p| (p.y - f32::from(to)).abs() < 1.5)
+        })
+        .await;
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        timeout(Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        client.walk(WalkInput::default(), 0.05).unwrap();
+                        if client.session().player().on_ground() {
+                            return;
+                        }
+                    }
+                    event = client.next_event() => {
+                        event.unwrap().unwrap();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("never landed");
+    }
+
+    /// Reads events for a while, so the server's answer arrives.
+    async fn listen(client: &mut TestClient) {
+        let _ = timeout(Duration::from_secs(2), async {
+            while client.next_event().await.unwrap().is_some() {}
+        })
+        .await;
+    }
+
+    let mut client = join("fall").await;
+    listen(&mut client).await;
+    // players spawn above the ground: land first, to measure from it
+    drop_from(&mut client, 0).await;
+    listen(&mut client).await;
+    drop_from(&mut client, 3).await;
+    listen(&mut client).await;
+    assert_eq!(client.session().player().hp(), Some(20));
+
+    drop_from(&mut client, 12).await;
+    listen(&mut client).await;
+    let hp = client.session().player().hp().unwrap();
+    // 12 nodes land near 22 nodes a second: about 8 points
+    assert!((8..=16).contains(&hp), "hp {hp}");
+    client.disconnect().await.unwrap();
+}

@@ -400,6 +400,14 @@ The server applies both (`PlayerSAO::step`, `server/player_sao.cpp`); the client
 - Drowning: every 2 s, a node with `drowning` above 0 at eye height takes a point of breath, and with no breath left that much health.
 - Seen on the survival test server on 2026-11-30: teleporting into a node with `damage_per_second = 4` lost health. Drowning has not been watched live.
 
+## Fall damage
+
+The **client** decides it (`ClientEnvironment::step`) and reports it with `TOSERVER_DAMAGE` (`0x35`, `u16` points, channel 0, reliable); the server cannot know of a fall otherwise, and answers with the health.
+
+- A stop of a fall that changes the vertical speed by more than 14 nodes/s hurts: `speed * factor - 14`, rounded.
+- `factor` is `(1 + node/100) * (1 + player/100)` from the `fall_damage_add_percent` group of the node landed on and of the player's armor groups; landing on an object it is 1. An `immortal` armor group takes none.
+- Seen on the survival test server on 2026-11-30: a fall of about 12 nodes was accepted and cost health, one under 5 nodes cost none.
+
 ## Unverified
 
 - Translation: The library reads no translation files (`.tr`, `.po`, `.mo`), so for a client whose language the server translates, the text the library sends back for a button differs from what Luanti would send. Not checked against a live server.

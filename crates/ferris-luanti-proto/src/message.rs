@@ -59,6 +59,8 @@ pub mod command {
     pub const TOSERVER_INVENTORY_FIELDS: u16 = 0x3C;
     /// `TOCLIENT_NODEMETA_CHANGED`
     pub const TOCLIENT_NODEMETA_CHANGED: u16 = 0x59;
+    /// `TOSERVER_DAMAGE`
+    pub const TOSERVER_DAMAGE: u16 = 0x35;
     /// `TOSERVER_DELETEDBLOCKS`
     pub const TOSERVER_DELETEDBLOCKS: u16 = 0x25;
     /// `TOCLIENT_INVENTORY`
@@ -354,6 +356,12 @@ pub enum ToServer {
         /// Field names and values.
         fields: BTreeMap<String, String>,
     },
+    /// `TOSERVER_DAMAGE`: the player hurt itself, which the client decides for
+    /// falls (`Client::sendDamage`, `handleCommand_Damage`).
+    Damage {
+        /// Health points lost.
+        amount: u16,
+    },
     /// `TOSERVER_DELETEDBLOCKS`: tells the server the client no longer has
     /// these map blocks, so that it sends them again if they come back
     /// into range (`Client::sendDeletedBlocks`, `handleCommand_DeletedBlocks`,
@@ -416,6 +424,7 @@ impl ToServer {
             Self::Chat { .. } => command::TOSERVER_CHAT_MESSAGE,
             Self::GotBlocks { .. } => command::TOSERVER_GOTBLOCKS,
             Self::DeletedBlocks { .. } => command::TOSERVER_DELETEDBLOCKS,
+            Self::Damage { .. } => command::TOSERVER_DAMAGE,
             Self::InventoryFields { .. } => command::TOSERVER_INVENTORY_FIELDS,
             Self::NodeMetaFields { .. } => command::TOSERVER_NODEMETA_FIELDS,
             Self::PlayerPos(_) => command::TOSERVER_PLAYERPOS,
@@ -441,7 +450,8 @@ impl ToServer {
             | Self::InventoryAction(_)
             | Self::InventoryFields { .. }
             | Self::NodeMetaFields { .. }
-            | Self::Interact { .. } => 0,
+            | Self::Interact { .. }
+            | Self::Damage { .. } => 0,
             // channel 2 is "Notifications back to the server"
             Self::GotBlocks { .. } | Self::DeletedBlocks { .. } => 2,
             _ => 1,
@@ -547,6 +557,7 @@ impl ToServer {
                 });
             }
             Self::SrpBytesM { bytes_m } => w.string(bytes_m)?,
+            Self::Damage { amount } => w.u16(*amount),
         }
         Ok(w.into_bytes())
     }
@@ -2636,6 +2647,13 @@ mod tests {
                 data: rng.bytes(60),
             },
         }
+    }
+
+    #[test]
+    fn damage_is_a_u16_on_the_general_channel() {
+        let damage = ToServer::Damage { amount: 7 };
+        assert_eq!(damage.encode().unwrap(), [0x00, 0x35, 0x00, 0x07]);
+        assert_eq!((damage.channel(), damage.reliable()), (0, true));
     }
 
     #[test]

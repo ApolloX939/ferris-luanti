@@ -1789,11 +1789,43 @@ impl<A: AuthProvider> Session<A> {
             physics::step(&mut body, input, &params, dt, &mut solids);
         }
         self.walk_state = body.state;
+        if let Some(impact) = body.state.impact {
+            self.hurt_by_fall(impact);
+        }
         self.player.set_position(body.position);
         self.player.set_speed(body.velocity);
         self.player.set_on_ground(body.on_ground);
         self.position_changed();
         Ok(())
+    }
+
+    /// Tells the server of the health a landing took, as Luanti's client
+    /// does: the server has no other way to know of a fall. It answers with
+    /// the new health.
+    fn hurt_by_fall(&mut self, impact: physics::Impact) {
+        let group = |name: &str| {
+            let own = self.world.player_object(&self.config.player_name);
+            own.and_then(|o| o.armor_groups.iter().find(|(n, _)| n == name))
+                .map_or(0, |(_, rating)| *rating)
+        };
+        if group("immortal") != 0 || self.player.hp() == Some(0) {
+            return;
+        }
+        let (node_percent, player_percent) = match impact.node {
+            Some(pos) => {
+                let features = self.world.node(pos).and_then(|n| {
+                    let defs = self.content.node_defs.as_ref()?;
+                    defs.get(n.content).ok()?
+                });
+                let node = features.map_or(0, |f| physics::Medium::of(&f).fall_damage_add_percent);
+                (node, group("fall_damage_add_percent"))
+            }
+            None => (0, 0),
+        };
+        let amount = physics::fall_damage(impact.speed, node_percent, player_percent);
+        if amount > 0 {
+            let _ = self.send(&ToServer::Damage { amount });
+        }
     }
 
     /// How the node at `pos` hurts a player in it, which
@@ -5801,6 +5833,78 @@ Item a:b",
         }
         .encode()
         .unwrap()
+    }
+
+    /// A player 30 nodes above [`room`]'s floor, after it has walked until
+    /// it landed. Returns the damage it told the server of.
+    fn fall_from_high(s: &mut Session<FakeAuth>) -> Vec<u16> {
+        feed(s, &room());
+        for y in [1, 2] {
+            let block = MapBlock::filled(Node::new(ferris_luanti_proto::content::CONTENT_AIR));
+            let data = ToClient::BlockData {
+                pos: v(0, y, 0),
+                data: block.encode_network(),
+            };
+            feed(s, &data.encode().unwrap());
+        }
+        feed(s, &move_player(30.0, 380.0, 30.0));
+        set_hp(s, 20);
+        drain(s);
+        let mut told = Vec::new();
+        for _ in 0..60 {
+            s.walk(WalkInput::default(), 0.1).unwrap();
+            for sent in drain(s) {
+                if sent.payload[..2] == [0x00, 0x35] {
+                    told.push(u16::from_be_bytes([sent.payload[2], sent.payload[3]]));
+                }
+            }
+        }
+        assert!(s.player().on_ground(), "it landed");
+        told
+    }
+
+    #[test]
+    fn a_hard_landing_is_reported_to_the_server_once() {
+        let mut s = ready();
+        let told = fall_from_high(&mut s);
+        // some 30 nodes under twice 9.81: about 34 nodes a second
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!((18..=23).contains(&told[0]), "{told:?}");
+        // the server answers with the health; nothing is guessed here
+        assert_eq!(s.player().hp(), Some(20));
+    }
+
+    #[test]
+    fn a_short_fall_hurts_nobody() {
+        let mut s = ready();
+        feed(&mut s, &room());
+        // four and a half nodes above the floor, within Luanti's five
+        feed(&mut s, &move_player(30.0, 120.0, 30.0));
+        set_hp(&mut s, 20);
+        drain(&mut s);
+        for _ in 0..30 {
+            s.walk(WalkInput::default(), 0.1).unwrap();
+        }
+        assert!(s.player().on_ground());
+        assert!(drain(&mut s).iter().all(|o| o.payload[..2] != [0x00, 0x35]));
+    }
+
+    #[test]
+    fn an_immortal_player_reports_no_fall_damage() {
+        let mut s = ready();
+        let name = s.config.player_name.clone();
+        let add = ToClient::ActiveObjectRemoveAdd {
+            removed: vec![],
+            added: vec![object_init(&name, true, 1, 30.0)],
+        };
+        feed(&mut s, &add.encode().unwrap());
+        let armor =
+            ToClient::ActiveObjectMessages(vec![ferris_luanti_proto::message::ObjectMessage {
+                id: 1,
+                data: ObjectCommand::ArmorGroups(vec![("immortal".into(), 1)]).encode(),
+            }]);
+        feed(&mut s, &armor.encode().unwrap());
+        assert_eq!(fall_from_high(&mut s), Vec::<u16>::new());
     }
 
     #[test]

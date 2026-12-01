@@ -116,6 +116,33 @@ impl Hazard {
     }
 }
 
+/// How fast a landing may be, in nodes per second, before it hurts.
+const FALL_TOLERANCE: f32 = 14.0;
+
+/// A landing, or another stop of a fall, in the last [`step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Impact {
+    /// The change of the vertical speed, in nodes per second.
+    pub speed: f32,
+    /// The node that stopped the fall, or `None` for an object.
+    pub node: Option<V3s16>,
+}
+
+/// The health a landing at `speed` takes (`ClientEnvironment::step`), given
+/// the `fall_damage_add_percent` groups of the node landed on and of the
+/// player. Luanti leaves the player's out when it lands on an object.
+pub fn fall_damage(speed: f32, node_percent: i16, player_percent: i16) -> u16 {
+    let factor = |percent: i16| 1.0 + f32::from(percent) / 100.0;
+    let factor = factor(node_percent) * factor(player_percent);
+    let over = factor * speed - FALL_TOLERANCE;
+    if factor > 0.0 && over > 0.0 {
+        // the cast saturates
+        (over + 0.5) as u16
+    } else {
+        0
+    }
+}
+
 /// What a node does to a body in it or on it (the parts of
 /// `ContentFeatures` that `LocalPlayer::move` reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137,6 +164,9 @@ pub struct Medium {
     pub disable_descend: bool,
     /// How it hurts.
     pub hazard: Hazard,
+    /// The `fall_damage_add_percent` group: how much harder or softer a
+    /// landing on it is.
+    pub fall_damage_add_percent: i16,
 }
 
 impl Medium {
@@ -153,6 +183,7 @@ impl Medium {
             climbable: features.climbable,
             slippery: group("slippery"),
             bouncy: group("bouncy"),
+            fall_damage_add_percent: group("fall_damage_add_percent"),
             disable_jump: group("disable_jump") != 0,
             disable_descend: group("disable_descend") != 0,
         }
@@ -200,6 +231,8 @@ pub struct BodyState {
     pub disable_jump: bool,
     /// The last step found a `disable_descend` node under it.
     pub disable_descend: bool,
+    /// The hardest stop of a fall in the last step, if there was one.
+    pub impact: Option<Impact>,
     /// Jumping because walking into something that a jump would clear
     /// (autojump), for this many more seconds.
     pub autojump_time: f32,
@@ -840,6 +873,7 @@ pub fn step(body: &mut Body, input: WalkInput, params: &Params, dt: f32, world: 
         .max(TERMINAL_VELOCITY);
     let steps = ((speed * dt / MAX_STEP).ceil() as usize).clamp(1, 64);
     let sub = dt / steps as f32;
+    body.state.impact = None;
     for _ in 0..steps {
         sub_step(body, input, params, sub, world);
     }
@@ -1132,6 +1166,7 @@ fn sub_step(body: &mut Body, input: WalkInput, params: &Params, dt: f32, world: 
     let mut bounced = false;
     let mut bouncy_contact = 0;
     if blocked_y {
+        let falling = body.velocity.y;
         let bouncy = bouncy_of(world, hit_y);
         if bouncy != 0 && body.velocity.y.abs() > 3.0 {
             // "BS * 3.0f": faster than 3 nodes a second bounces
@@ -1139,6 +1174,12 @@ fn sub_step(body: &mut Body, input: WalkInput, params: &Params, dt: f32, world: 
             bounced = true;
         } else {
             body.velocity.y = 0.0;
+        }
+        if falling < 0.0 && probe < 0.0 {
+            let speed = body.velocity.y - falling;
+            if body.state.impact.is_none_or(|i| speed > i.speed) {
+                body.state.impact = Some(Impact { speed, node: hit_y });
+            }
         }
         if probe < 0.0 && hit_y.is_some() {
             body.state.standing_node = hit_y;
@@ -2797,5 +2838,18 @@ mod tests {
         assert!((to(-5.0, 0.0).heading - 90.0).abs() < 0.01);
         assert!((to(5.0, 0.0).heading - 270.0).abs() < 0.01);
         assert_eq!(to(0.0, 0.0).speed, 0.0);
+    }
+
+    #[test]
+    fn a_fall_hurts_above_fourteen_nodes_a_second() {
+        assert_eq!(fall_damage(14.0, 0, 0), 0);
+        assert_eq!(fall_damage(14.4, 0, 0), 0);
+        assert_eq!(fall_damage(14.6, 0, 0), 1);
+        assert_eq!(fall_damage(20.0, 0, 0), 6);
+        // a soft node or armor scales the speed before the allowance
+        assert_eq!(fall_damage(20.0, -50, 0), 0);
+        assert_eq!(fall_damage(20.0, 0, 50), 16);
+        assert_eq!(fall_damage(20.0, -100, 0), 0);
+        assert_eq!(fall_damage(f32::NAN, 0, 0), 0);
     }
 }

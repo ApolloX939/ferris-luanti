@@ -106,6 +106,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
   - Breath is only unit-tested
 - **done, 2026-11-30** Report hazards from node definitions
   - `hazard_at` reports damage and drowning, and the pathfinder keeps out of them by default. Contact damage that a mod deals from its own code does not show
+- **done, 2026-11-30** Report fall damage to the server, as a player's client does
 - Learn which entities are hostile by observation
 
 ### 9. Long-term memory
