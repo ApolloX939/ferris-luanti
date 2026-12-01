@@ -76,6 +76,12 @@
 //! assert!(answer.quits());
 //! ```
 //!
+//! # Long-term memory
+//!
+//! The `storage` feature, off by default, adds `storage`: remembering the map,
+//! inventories and attackers in SQLite or PostgreSQL, recorded as they arrive
+//! (`storage::recorder::Recorder`) and read back (`storage::memory::Memory`).
+//!
 //! # JSON
 //!
 //! The `serde` feature, off by default, adds `Serialize` and `Deserialize` to
@@ -94,6 +100,9 @@ pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaP
 pub use ferris_luanti_session::{
     command, hostility, media_cache, net, path, physics, player, reconnect, srp, world,
 };
+/// Long-term memory (the `storage` feature).
+#[cfg(feature = "storage")]
+pub use ferris_luanti_storage as storage;
 
 /// The names most programs want, for `use ferris_luanti::prelude::*;`.
 pub mod prelude {

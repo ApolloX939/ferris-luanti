@@ -13,13 +13,16 @@ categories.workspace = true
 [dependencies]
 ferris-luanti-proto.workspace = true
 ferris-luanti-session.workspace = true
+ferris-luanti-storage = { workspace = true, optional = true }
 
 [features]
 # `Serialize` and `Deserialize` for the protocol's public data types
 serde = ["ferris-luanti-proto/serde"]
+# Long-term memory in SQLite or PostgreSQL, as `ferris_luanti::storage`
+storage = ["dep:ferris-luanti-storage"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 serde_json.workspace = true
 
 [lints]
