@@ -4,4 +4,5 @@
 //! packets and timestamps and produces packets, so it can be tested without a
 //! socket.
 
+pub mod net;
 pub mod transport;
