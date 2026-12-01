@@ -27,7 +27,7 @@
 //! What a program says about attackers is not: tell
 //! [`Memory::set_verdict`] as well.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -85,8 +85,13 @@ impl Pending {
         if !blocks.is_empty() {
             memory.put_blocks(&blocks).await?;
         }
+        // one transaction for each time, not for each block
+        let mut touched: BTreeMap<u64, Vec<V3s16>> = BTreeMap::new();
         for (pos, seen) in pending.touched {
-            memory.touch_blocks(&[pos], seen).await?;
+            touched.entry(seen).or_default().push(pos);
+        }
+        for (seen, positions) in touched {
+            memory.touch_blocks(&positions, seen).await?;
         }
         for (subject, share) in pending.blame {
             memory.add_blame(&subject, share).await?;
@@ -287,6 +292,24 @@ mod tests {
         assert_eq!(memory.block(AT).await.unwrap().unwrap().last_seen, 20);
         assert_eq!(memory.hostility().await.unwrap()[0].0, zombie);
         recorder.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn blocks_seen_together_are_noted_in_one_transaction() {
+        let memory = memory("touch").await;
+        let recorder = Recorder::with_interval(memory.clone(), Duration::from_secs(60));
+        let positions: Vec<_> = (0..3).map(|x| V3s16 { x, y: 0, z: 0 }).collect();
+        for &pos in &positions {
+            recorder.send(Change::Block(pos, Box::new(block(10))));
+        }
+        recorder.flush().await.unwrap();
+        let commits = memory.count_commits().await;
+        recorder.send(Change::Touch(positions.clone(), 99));
+        recorder.finish().await.unwrap();
+        assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for pos in positions {
+            assert_eq!(memory.block(pos).await.unwrap().unwrap().last_seen, 99);
+        }
     }
 
     #[tokio::test]

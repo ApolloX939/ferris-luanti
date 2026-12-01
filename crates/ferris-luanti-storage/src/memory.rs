@@ -285,6 +285,29 @@ impl Memory {
         })
     }
 
+    /// Counts the transactions a SQLite memory commits from now on.
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    pub(crate) async fn count_commits(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Backend::Sqlite(pool) = &self.backend else {
+            panic!("only SQLite commits can be counted");
+        };
+        let commits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = commits.clone();
+        // the pool's only connection, so the hook stays
+        let mut connection = pool.acquire().await.unwrap();
+        connection
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_commit_hook(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+        commits
+    }
+
     /// Closes the database, letting go of a SQLite file.
     pub async fn close(self) {
         on_pool!(&self.backend, pool => pool.close().await);
