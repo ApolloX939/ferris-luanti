@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 miniz_oxide.workspace = true
 ruzstd.workspace = true
+base64.workspace = true
 
 [lints]
 workspace = true

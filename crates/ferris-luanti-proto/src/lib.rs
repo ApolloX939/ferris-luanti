@@ -3,6 +3,7 @@
 pub mod compress;
 pub mod inventory;
 pub mod map;
+pub mod message;
 pub mod nodemeta;
 #[cfg(test)]
 #[allow(dead_code)] // until every module that uses it is ported
