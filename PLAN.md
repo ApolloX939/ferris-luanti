@@ -60,10 +60,10 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 ### 2. Wire protocol
 
-- Wire primitives, compound types and zstd (from alternate source)
-- Message codecs with round-trip, truncation and damaged-input tests (from alternate source)
-- Record of protocol facts, verified and unverified (from alternate source)
-- JSON representation of public types, so later steps get it as they go
+- **done, 2026-11-30** Wire primitives, compound types and zstd (from alternate source)
+- **done, 2026-11-30** Message codecs with round-trip, truncation and damaged-input tests (from alternate source)
+- **done, 2026-11-30** Record of protocol facts, verified and unverified (from alternate source)
+- **done, 2026-11-30** JSON representation of public types, so later steps get it as they go
 
 ### 3. Connect and join
 
@@ -120,9 +120,9 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 ### 11. Older servers
 
-- Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data
-- Refuse servers older than 5.10.0 (partly from alternate source)
-- Test against real old servers, reconnecting included
+- Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data (from alternate source)
+- Refuse servers older than 5.10.0 (from alternate source)
+- Test against real old servers, reconnecting included (partly from alternate source)
 
 ### 12. Bindings
 
