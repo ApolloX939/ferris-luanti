@@ -4,7 +4,9 @@
 // Test code: panicking on unexpected results is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use ferris_luanti_proto::inventory::{Inventory, InventoryList, ItemStack};
 use ferris_luanti_proto::map::{MapBlock, Node};
+use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_storage::block::StoredBlock;
 use ferris_luanti_storage::memory::{Memory, StorageError};
@@ -98,6 +100,79 @@ async fn blocks_are_kept(url: &str) {
     let again = Memory::open(url, &server).await.unwrap();
     assert!(again.block(at(0, 0, 0)).await.unwrap().is_some());
     again.close().await;
+}
+
+/// A block with a chest at (1, 2, 3) within it holding `count` of `item`,
+/// or an empty block if `count` is 0.
+fn with_chest(item: &str, count: u16, last_seen: u64) -> StoredBlock {
+    let mut block = MapBlock::filled(Node::new(7));
+    if count > 0 {
+        let mut inventory = Inventory::new();
+        inventory.set_list(InventoryList {
+            name: "main".into(),
+            width: 8,
+            items: vec![ItemStack::empty(), ItemStack::new(item, count)],
+        });
+        let metadata = NodeMetadata {
+            inventory,
+            ..NodeMetadata::default()
+        };
+        block.set_metadata(at(1, 2, 3), metadata);
+    }
+    StoredBlock::capture(&block, |_| Some("default:chest"), last_seen)
+}
+
+async fn inventories_are_kept(url: &str) {
+    let memory = Memory::open(url, &unique("server")).await.unwrap();
+    // block (-1, 0, 2) holds the node (-15, 2, 35)
+    let chest = at(-15, 2, 35);
+    let block = at(-1, 0, 2);
+    assert!(memory.inventory_at(chest).await.unwrap().is_none());
+    memory
+        .put_blocks(&[(block, with_chest("default:diamond", 3, 100))])
+        .await
+        .unwrap();
+    let (inventory, seen) = memory.inventory_at(chest).await.unwrap().unwrap();
+    assert_eq!(seen, 100);
+    assert_eq!(
+        inventory.list("main").unwrap().items[1],
+        ItemStack::new("default:diamond", 3)
+    );
+
+    let found = memory.find_items("default:diamond").await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].position, found[0].count, found[0].last_seen),
+        (chest, 3, 100)
+    );
+    assert!(memory.find_items("default:dirt").await.unwrap().is_empty());
+
+    memory.touch_blocks(&[block], 150).await.unwrap();
+    assert_eq!(memory.inventory_at(chest).await.unwrap().unwrap().1, 150);
+    // an older sight of the block changes nothing
+    memory
+        .put_blocks(&[(block, with_chest("default:dirt", 9, 120))])
+        .await
+        .unwrap();
+    assert!(memory.find_items("default:dirt").await.unwrap().is_empty());
+    // and once the chest is seen to be gone, so is its inventory
+    memory
+        .put_blocks(&[(block, with_chest("", 0, 200))])
+        .await
+        .unwrap();
+    assert!(memory.inventory_at(chest).await.unwrap().is_none());
+    memory.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_keeps_inventories() {
+    inventories_are_kept(&sqlite("inventories")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the PostgreSQL from docker/postgres-test"]
+async fn postgres_keeps_inventories() {
+    inventories_are_kept(&postgres()).await;
 }
 
 #[tokio::test]

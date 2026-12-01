@@ -7,6 +7,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use ferris_luanti_proto::inventory::Inventory;
 use ferris_luanti_proto::wire::{V3s16, WireError};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteLockingMode, SqlitePool, SqlitePoolOptions};
@@ -90,8 +91,45 @@ const BLOCKS_TABLE_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS blocks (
     server TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
     last_seen BIGINT NOT NULL, data BYTEA NOT NULL, PRIMARY KEY (server, x, y, z))";
 
+const INVENTORIES_TABLE: &str = "CREATE TABLE IF NOT EXISTS inventories (
+    server TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+    last_seen BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (server, x, y, z))";
+
+/// The inventories in one block: its nodes are from its corner to 15 further.
+const IN_BLOCK: &str = "server = $1 AND x BETWEEN $2 AND $2 + 15
+    AND y BETWEEN $3 AND $3 + 15 AND z BETWEEN $4 AND $4 + 15";
+
 /// An arbitrary number: the PostgreSQL lock under which tables are made.
 const SCHEMA_LOCK: &str = "SELECT pg_advisory_xact_lock(7263341)";
+
+/// The first node coordinate of the block at this block coordinate.
+fn corner(block: i16) -> i32 {
+    i32::from(block) * 16
+}
+
+/// Items found in a remembered inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundItems {
+    /// The node whose inventory holds them.
+    pub position: V3s16,
+    /// How many, over all of its lists.
+    pub count: u32,
+    /// When the inventory was last seen, in Unix seconds.
+    pub last_seen: u64,
+}
+
+fn node_position(row_x: i32, row_y: i32, row_z: i32) -> Result<V3s16, StorageError> {
+    let c = |v: i32| i16::try_from(v).map_err(|_| StorageError::Corrupt(WireError::TooLarge));
+    Ok(V3s16 {
+        x: c(row_x)?,
+        y: c(row_y)?,
+        z: c(row_z)?,
+    })
+}
+
+fn read_inventory(text: &str) -> Result<Inventory, StorageError> {
+    serde_json::from_str(text).map_err(|_| StorageError::Corrupt(WireError::Decompress))
+}
 
 /// What is remembered of one server.
 pub struct Memory {
@@ -124,6 +162,7 @@ async fn open_sqlite(path: &str) -> Result<SqlitePool, StorageError> {
     let made = async {
         let mut transaction = pool.begin().await?;
         transaction.execute(BLOCKS_TABLE_SQLITE).await?;
+        transaction.execute(INVENTORIES_TABLE).await?;
         // a write even when the table was there, to take the lock now
         transaction.execute("PRAGMA user_version = 1").await?;
         transaction.commit().await
@@ -143,6 +182,7 @@ async fn open_postgres(url: &str) -> Result<PgPool, StorageError> {
     let mut transaction = pool.begin().await?;
     transaction.execute(SCHEMA_LOCK).await?;
     transaction.execute(BLOCKS_TABLE_POSTGRES).await?;
+    transaction.execute(INVENTORIES_TABLE).await?;
     transaction.commit().await?;
     Ok(pool)
 }
@@ -176,7 +216,7 @@ impl Memory {
         on_pool!(&self.backend, pool => {
             let mut transaction = pool.begin().await?;
             for (pos, block) in blocks {
-                sqlx::query(
+                let kept = sqlx::query(
                     "INSERT INTO blocks (server, x, y, z, last_seen, data)
                      VALUES ($1, $2, $3, $4, $5, $6)
                      ON CONFLICT (server, x, y, z) DO UPDATE
@@ -191,6 +231,35 @@ impl Memory {
                 .bind(block.encode())
                 .execute(&mut *transaction)
                 .await?;
+                // seen later already: what its inventories held then stands
+                if kept.rows_affected() == 0 {
+                    continue;
+                }
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM inventories WHERE {IN_BLOCK}")))
+                    .bind(self.server.as_str())
+                    .bind(corner(pos.x))
+                    .bind(corner(pos.y))
+                    .bind(corner(pos.z))
+                    .execute(&mut *transaction)
+                    .await?;
+                for (local, metadata) in block.metadata() {
+                    if metadata.inventory.lists().is_empty() {
+                        continue;
+                    }
+                    let text = serde_json::to_string(&metadata.inventory).unwrap_or_default();
+                    sqlx::query(
+                        "INSERT INTO inventories (server, x, y, z, last_seen, data)
+                         VALUES ($1, $2, $3, $4, $5, $6)",
+                    )
+                    .bind(self.server.as_str())
+                    .bind(corner(pos.x) + i32::from(local.x))
+                    .bind(corner(pos.y) + i32::from(local.y))
+                    .bind(corner(pos.z) + i32::from(local.z))
+                    .bind(block.last_seen as i64)
+                    .bind(text)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
             }
             transaction.commit().await?;
         });
@@ -210,6 +279,16 @@ impl Memory {
                 .bind(i32::from(pos.x))
                 .bind(i32::from(pos.y))
                 .bind(i32::from(pos.z))
+                .bind(seen as i64)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE inventories SET last_seen = $5 WHERE {IN_BLOCK} AND last_seen < $5"
+                )))
+                .bind(self.server.as_str())
+                .bind(corner(pos.x))
+                .bind(corner(pos.y))
+                .bind(corner(pos.z))
                 .bind(seen as i64)
                 .execute(&mut *transaction)
                 .await?;
@@ -263,6 +342,70 @@ impl Memory {
                 let last_seen: i64 = row.try_get("last_seen")?;
                 let data: Vec<u8> = row.try_get("data")?;
                 found.push((pos, StoredBlock::decode(&data, last_seen.max(0) as u64)?));
+            }
+        });
+        Ok(found)
+    }
+
+    /// The inventory remembered at the node `pos` (such as a chest's), and
+    /// when it was last seen.
+    pub async fn inventory_at(&self, pos: V3s16) -> Result<Option<(Inventory, u64)>, StorageError> {
+        let found = on_pool!(&self.backend, pool => {
+            let row = sqlx::query(
+                "SELECT last_seen, data FROM inventories
+                 WHERE server = $1 AND x = $2 AND y = $3 AND z = $4",
+            )
+            .bind(self.server.as_str())
+            .bind(i32::from(pos.x))
+            .bind(i32::from(pos.y))
+            .bind(i32::from(pos.z))
+            .fetch_optional(pool)
+            .await?;
+            match row {
+                Some(row) => {
+                    let seen: i64 = row.try_get("last_seen")?;
+                    let data: String = row.try_get("data")?;
+                    Some((read_inventory(&data)?, seen.max(0) as u64))
+                }
+                None => None,
+            }
+        });
+        Ok(found)
+    }
+
+    /// Where the item called `name` was last seen to be, among the node
+    /// inventories. This reads every remembered inventory of the server.
+    pub async fn find_items(&self, name: &str) -> Result<Vec<FoundItems>, StorageError> {
+        let mut found = Vec::new();
+        on_pool!(&self.backend, pool => {
+            let rows = sqlx::query(
+                "SELECT x, y, z, last_seen, data FROM inventories WHERE server = $1
+                 ORDER BY x, y, z",
+            )
+            .bind(self.server.as_str())
+            .fetch_all(pool)
+            .await?;
+            for row in rows {
+                let data: String = row.try_get("data")?;
+                let count: u32 = read_inventory(&data)?
+                    .lists()
+                    .iter()
+                    .flat_map(|list| &list.items)
+                    .filter(|item| item.name == name && !item.is_empty())
+                    .map(|item| u32::from(item.count))
+                    .sum();
+                if count > 0 {
+                    let seen: i64 = row.try_get("last_seen")?;
+                    found.push(FoundItems {
+                        position: node_position(
+                            row.try_get("x")?,
+                            row.try_get("y")?,
+                            row.try_get("z")?,
+                        )?,
+                        count,
+                        last_seen: seen.max(0) as u64,
+                    });
+                }
             }
         });
         Ok(found)
