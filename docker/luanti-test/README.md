@@ -36,3 +36,12 @@ The world is kept in memory, so stopping the server resets it.
 - `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
 - `/ft_physics fast` doubles your speed and allows the sneak glitch, and `/ft_physics reset` undoes that.
 
+## Tests
+
+Integration tests are opt-in and need this server running. Run them one at a time:
+
+```sh
+cargo test -p ferris-luanti-session --test server -- --ignored --test-threads=1
+```
+
+Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`).

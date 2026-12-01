@@ -67,12 +67,12 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 ### 3. Connect and join
 
-- UDP transport: reliability, channels and split packets (from alternate source)
-- Register and log in with SRP, checked against reference vectors (from alternate source)
-- Item and node definitions, media download and cache (from alternate source)
-- Join, leave, kicks and access denial (from alternate source)
-- `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing (from alternate source)
-- Reconnect policy: what to retry, how often, never after a ban (from alternate source)
+- **done, 2026-11-30** UDP transport: reliability, channels and split packets (from alternate source)
+- **done, 2026-11-30** Register and log in with SRP, checked against reference vectors (from alternate source)
+- **done, 2026-11-30** Item and node definitions, media download and cache (from alternate source)
+- **done, 2026-11-30** Join, leave, kicks and access denial (from alternate source)
+- **done, 2026-11-30** `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing (from alternate source)
+- **done, 2026-11-30** Reconnect policy: what to retry, how often, never after a ban (from alternate source)
 
 ### 4. Chat
 

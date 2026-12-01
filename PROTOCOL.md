@@ -4,7 +4,7 @@ Protocol facts the library relies on, with where each came from. This is a worki
 
 > Everything here was read from the **Luanti 5.18.0** source (`src/` paths below) unless marked **unverified**. Do not add a fact without a source, and move items out of "Unverified" only after checking them.
 
-> **About the live checks:** this record comes from the alternate source, and "the library" means the code there. Whatever it says was seen, measured or checked on a live server was done with that code. None of it has been repeated here yet, and the parts beyond `ferris-luanti-proto` are not ported yet. Repeat each check as its part is ported.
+> **About the live checks:** this record comes from the alternate source, and the dates and measurements in it are from there. "The library" means this library. On 2026-11-30 its ported server tests (`crates/ferris-luanti-session/tests/server.rs`, 39 tests) passed against the 5.18.0 test server in `docker/luanti-test`, and the SRP vectors regenerated from Luanti's code matched. Checks those do not cover, such as the older-server measurements, have **not** been repeated.
 
 ## Transport
 
@@ -346,7 +346,7 @@ Messages:
 ### How this was verified
 
 - The formulas were read directly from `util/srp.cpp`, `util/auth.cpp` and `Client::startAuth`, not summarized.
-- The library's output matches **Luanti's own `srp.cpp`** on known-answer vectors (verifier, `A`, `B`, `M`, `K`, `HAMK`), including cases where `A` or `B` has a leading zero byte, a mixed-case name, and an empty password. The alternate source has a tool that regenerates them.
+- The library's output matches **Luanti's own `srp.cpp`** on known-answer vectors (verifier, `A`, `B`, `M`, `K`, `HAMK`), including cases where `A` or `B` has a leading zero byte, a mixed-case name, and an empty password. `tools/srp-oracle` regenerates them.
 - Against a live Luanti 5.18.0 server, the library registered new accounts (`FIRST_SRP`, with mixed-case names and with an empty password), logged in to them with SRP and was accepted, and a wrong password was rejected with `WrongPassword` (the server logged `auth mechanism: SRP`).
 
 The client-side `HAMK` is not sent on the wire; it is only useful for local checks. `LEGACY_PASSWORD` login follows the source and is covered by unit tests but has not been run against a real legacy account.
