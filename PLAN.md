@@ -133,6 +133,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 ### 12. Bindings
 
 - Review the `ferris-luanti` facade's public API
+- JSON form for the session types, such as `Event` and `Config` (the `serde` feature covers only the protocol types so far)
 - Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
 - Python wheels (partly from alternate source)
 - Go: helper process and Go package
