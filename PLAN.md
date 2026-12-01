@@ -54,8 +54,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 ### 1. Foundation
 
-- Cargo workspace, lints and formatting rules (from alternate source)
-- Throwaway Luanti 5.18.0 test server in Docker, with a test mod (from alternate source)
+- **done, 2026-11-30** Cargo workspace, lints and formatting rules (from alternate source)
+- **done, 2026-11-30** Throwaway Luanti 5.18.0 test server in Docker, with a test mod (from alternate source)
 - CI and release workflow, with publishing off (from alternate source)
 
 ### 2. Wire protocol

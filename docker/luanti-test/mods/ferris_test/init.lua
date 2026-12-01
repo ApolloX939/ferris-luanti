@@ -1,0 +1,268 @@
+-- Fixtures and commands for Ferris Luanti's integration tests. This mod is only for
+-- the throwaway server in docker/luanti-test: its commands need no privilege.
+
+-- Floor nodes with the groups that change how a player walks, which
+-- minetest_game has none of (ice, its slippery node, it does have).
+local function floor_node(name, description, tile, groups)
+	groups.cracky = 3
+	core.register_node("ferris_test:" .. name, {
+		description = description,
+		tiles = { tile },
+		groups = groups,
+	})
+end
+
+floor_node("bouncy", "Bouncy", "default_brick.png", { bouncy = 80 })
+floor_node("no_jump", "No jumping", "default_obsidian.png", { disable_jump = 1 })
+floor_node("no_descend", "No descending", "default_sandstone.png", { disable_descend = 1 })
+
+-- The arena: its corner is in the floor's surface layer. The tests know these
+-- positions, so change both together.
+local ARENA = vector.new(-200, 8, -200)
+
+local function fill(from, to, name, param2)
+	for x = from[1], to[1] do
+		for y = from[2], to[2] do
+			for z = from[3], to[3] do
+				core.set_node(ARENA:offset(x, y, z), { name = name, param2 = param2 })
+			end
+		end
+	end
+end
+
+local function build_arena()
+	-- bare ground and open air, with a margin round the fixtures
+	fill({ -2, -4, -2 }, { 18, 0, 12 }, "default:stone")
+	fill({ -2, 1, -2 }, { 18, 8, 12 }, "air")
+	-- a pool three deep
+	fill({ 0, -2, 0 }, { 4, 0, 4 }, "default:water_source")
+	-- a column of stone with ladders up its west side
+	fill({ 8, 1, 0 }, { 8, 5, 0 }, "default:stone")
+	local on_the_east_wall = core.dir_to_wallmounted(vector.new(1, 0, 0))
+	fill({ 7, 1, 0 }, { 7, 5, 0 }, "default:ladder_wood", on_the_east_wall)
+	-- a ledge one node high, to walk into
+	fill({ 12, 1, 11 }, { 12, 1, 11 }, "default:stone")
+	-- patches of floor
+	fill({ 10, 0, 0 }, { 14, 0, 4 }, "default:ice")
+	fill({ 0, 0, 7 }, { 4, 0, 9 }, "ferris_test:bouncy")
+	fill({ 6, 0, 7 }, { 8, 0, 9 }, "ferris_test:no_jump")
+	fill({ 10, 0, 7 }, { 12, 0, 9 }, "ferris_test:no_descend")
+end
+
+-- Builds the arena afresh, undoing what a test did to it.
+core.register_chatcommand("ft_arena", {
+	description = "Build the Ferris Luanti test arena",
+	func = function(name)
+		core.emerge_area(ARENA:offset(-2, -4, -2), ARENA:offset(18, 8, 12),
+			function(_, _, calls_remaining)
+				if calls_remaining == 0 then
+					build_arena()
+					core.chat_send_player(name, "ferris_test: arena ready")
+				end
+			end)
+		return true
+	end,
+})
+
+-- Attachments: a seat is spawned where the player stands and the player is
+-- attached to it.
+core.register_entity("ferris_test:seat", {
+	initial_properties = {
+		visual = "cube",
+		visual_size = { x = 0.5, y = 0.5 },
+		textures = { "default_wood.png", "default_wood.png", "default_wood.png",
+			"default_wood.png", "default_wood.png", "default_wood.png" },
+		static_save = false,
+	},
+})
+
+local seats = {} -- player name -> the seat's object
+
+local function unseat(player)
+	local seat = seats[player:get_player_name()]
+	if seat then
+		player:set_detach()
+		seat:remove()
+		seats[player:get_player_name()] = nil
+	end
+end
+
+core.register_on_leaveplayer(unseat)
+
+core.register_chatcommand("ft_attach", {
+	description = "Attach yourself to a new seat",
+	func = function(name)
+		local player = core.get_player_by_name(name)
+		unseat(player)
+		seats[name] = core.add_entity(player:get_pos(), "ferris_test:seat")
+		player:set_attach(seats[name], "", vector.zero(), vector.zero())
+		return true, "ferris_test: attached"
+	end,
+})
+
+core.register_chatcommand("ft_move_seat", {
+	description = "Move your seat three nodes east",
+	func = function(name)
+		local seat = seats[name]
+		if not seat then
+			return false, "ferris_test: no seat"
+		end
+		seat:set_pos(seat:get_pos():offset(3, 0, 0))
+		return true, "ferris_test: seat moved"
+	end,
+})
+
+core.register_chatcommand("ft_detach", {
+	description = "Leave your seat",
+	func = function(name)
+		unseat(core.get_player_by_name(name))
+		return true, "ferris_test: detached"
+	end,
+})
+
+-- Object commands: a model with a child attached, changed on request.
+for _, name in ipairs({ "ferris_test:model", "ferris_test:model_child" }) do
+	core.register_entity(name, {
+		initial_properties = {
+			visual = "cube",
+			visual_size = { x = 0.3, y = 0.3 },
+			textures = { "default_wood.png", "default_wood.png", "default_wood.png",
+				"default_wood.png", "default_wood.png", "default_wood.png" },
+			static_save = false,
+		},
+	})
+end
+
+local models = {} -- player name -> { model, child }
+
+local function remove_model(name)
+	for _, object in ipairs(models[name] or {}) do
+		object:remove()
+	end
+	models[name] = nil
+end
+
+core.register_on_leaveplayer(function(player)
+	remove_model(player:get_player_name())
+end)
+
+local model_steps = {
+	dress = function(model)
+		model:set_texture_mod("^[invert:rgb")
+		model:set_sprite({ x = 1, y = 0 }, 3, 0.5, true)
+		model:set_bone_override("Head", {
+			position = { vec = { x = 1, y = 2, z = 3 }, absolute = true },
+			rotation = { vec = { x = 0, y = math.pi / 2, z = 0 }, interpolation = 0.5 },
+			scale = { vec = { x = 2, y = 2, z = 2 } },
+		})
+		model:set_animation({ x = 0, y = 10 }, 15)
+		-- named tracks came in 5.17; older servers have only the one above
+		if model.play_animation then
+			model:play_animation("wave", { min_frame = 0, max_frame = 5, speed = 4, priority = 2 })
+		end
+	end,
+	faster = function(model)
+		if model.update_animation then
+			model:update_animation("wave", { speed = 9 })
+		else
+			model:set_animation_frame_speed(9)
+		end
+	end,
+	stop = function(model)
+		if model.stop_animation then
+			model:stop_animation("wave")
+		end
+	end,
+}
+
+core.register_chatcommand("ft_model", {
+	params = "spawn | dress | faster | stop | remove",
+	description = "Make a model with a child by you, and change it",
+	func = function(name, param)
+		if param == "spawn" then
+			remove_model(name)
+			local pos = core.get_player_by_name(name):get_pos():offset(1, 1, 0)
+			local model = core.add_entity(pos, "ferris_test:model")
+			local child = core.add_entity(pos, "ferris_test:model_child")
+			child:set_attach(model, "", vector.zero(), vector.zero())
+			models[name] = { model, child }
+		elseif param == "remove" then
+			remove_model(name)
+		elseif model_steps[param] and models[name] then
+			model_steps[param](models[name][1])
+		else
+			return false, "ferris_test: no such model step"
+		end
+		return true, "ferris_test: model " .. param
+	end,
+})
+
+core.register_chatcommand("ft_hotbar", {
+	params = "<slots>",
+	description = "Set how many slots your hotbar has",
+	func = function(name, param)
+		if not core.get_player_by_name(name):hud_set_hotbar_itemcount(tonumber(param) or 0) then
+			return false, "ferris_test: not a hotbar size"
+		end
+		return true, "ferris_test: hotbar set"
+	end,
+})
+
+core.register_chatcommand("ft_kick", {
+	params = "reconnect | stay",
+	description = "Kick yourself, asking your client to reconnect or not",
+	func = function(name, param)
+		if param ~= "reconnect" and param ~= "stay" then
+			return false, "ferris_test: reconnect or stay"
+		end
+		core.after(0, core.disconnect_player, name, "ferris_test kick", param == "reconnect")
+		return true, "ferris_test: kicking"
+	end,
+})
+
+-- A detached inventory of your own, ferris_test_<name>.
+core.register_chatcommand("ft_inventory", {
+	params = "<count> | remove",
+	description = "Put that much dirt in your detached inventory, or remove it",
+	func = function(name, param)
+		local id = "ferris_test_" .. name
+		if param == "remove" then
+			core.remove_detached_inventory(id)
+			return true, "ferris_test: inventory removed"
+		end
+		local inventory = core.get_inventory({ type = "detached", name = id })
+		if not inventory then
+			inventory = core.create_detached_inventory(id, {}, name)
+			inventory:set_size("main", 2)
+		end
+		inventory:set_stack("main", 1, "default:dirt " .. (tonumber(param) or 1))
+		return true, "ferris_test: inventory set"
+	end,
+})
+
+core.register_chatcommand("ft_movement_privs", {
+	params = "grant | revoke",
+	description = "Give yourself fly, fast and noclip, or take them away",
+	func = function(name, param)
+		if param ~= "grant" and param ~= "revoke" then
+			return false, "ferris_test: grant or revoke"
+		end
+		-- true grants a privilege, false revokes it
+		local on = param == "grant"
+		core.change_player_privs(name, { fly = on, fast = on, noclip = on })
+		return true, "ferris_test: privileges set"
+	end,
+})
+
+core.register_chatcommand("ft_physics", {
+	params = "fast | reset",
+	description = "Double your speed and allow the sneak glitch, or undo that",
+	func = function(name, param)
+		local fast = param == "fast"
+		core.get_player_by_name(name):set_physics_override({
+			speed = fast and 2 or 1,
+			sneak_glitch = fast,
+		})
+		return true, "ferris_test: physics set"
+	end,
+})

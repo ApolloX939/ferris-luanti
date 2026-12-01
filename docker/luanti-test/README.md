@@ -1,0 +1,38 @@
+# Luanti Test Server
+
+A throwaway Luanti 5.18.0 server for Ferris Luanti's integration tests. It is separate from any real server: a flat, bare world (stone up to height 8, nothing on it, set in `minetest.conf`), `minetest_game` and the test-only mod in `mods/ferris_test`, not announced, and published on `127.0.0.1:30010/udp` only.
+
+## One-time setup
+
+Fetch the game (the server image does not include one). From this folder:
+
+```sh
+git clone --depth 1 https://github.com/luanti-org/minetest_game games/minetest_game
+```
+
+## Use
+
+```sh
+docker compose up -d        # start
+docker compose logs -f      # watch it
+docker compose down         # stop
+```
+
+The world is kept in memory, so stopping the server resets it.
+
+## The test mod
+
+`mods/ferris_test` gives the tests what the game lacks. Its commands need no privilege, so it must never be loaded on a server with real players.
+
+- `/ft_arena` builds (or rebuilds) the arena at `(-200, 8, -200)`: a pool three deep, a column of stone with ladders, patches of ice, bouncy, no-jump and no-descend floor, and a ledge one node high. The tests know the positions.
+- `/ft_attach` seats you on a new object, `/ft_move_seat` moves it three nodes east and `/ft_detach` lets you go.
+- `/ft_kick reconnect|stay` kicks you, with or without asking your client to
+  reconnect.
+- `/ft_model spawn|dress|faster|stop|remove` makes a model with a child
+  attached to it and changes its texture modifier, sprite, a bone and its
+  animation tracks.
+- `/ft_hotbar N` sets how many slots your hotbar has.
+- `/ft_inventory N` puts that much dirt in a detached inventory of yours, `ferris_test_<name>`, and `/ft_inventory remove` removes it.
+- `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
+- `/ft_physics fast` doubles your speed and allows the sneak glitch, and `/ft_physics reset` undoes that.
+

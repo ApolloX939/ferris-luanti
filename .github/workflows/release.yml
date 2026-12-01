@@ -1,0 +1,71 @@
+# When a release is published on GitHub: check the tag and run the checks.
+#
+# Publishing to crates.io is off unless the repository turns it on (the
+# variable PUBLISH_CRATES set to true), so that a release never uploads
+# anything by surprise.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The release tag must be the version in Cargo.toml (v0.1.0 for 0.1.0).
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::the release tag is $TAG but Cargo.toml says version $version"
+            exit 1
+          fi
+
+  test:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
+  # Off unless the repository variable PUBLISH_CRATES is "true". Needs the
+  # secret CARGO_REGISTRY_TOKEN (a crates.io token that may publish new crates).
+  publish-crates:
+    needs: test
+    if: ${{ vars.PUBLISH_CRATES == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish the crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --workspace

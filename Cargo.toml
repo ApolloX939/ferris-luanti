@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# let chains are stable from 1.88
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ApolloX939/ferris-luanti"
+readme = "README.md"
+keywords = ["luanti", "minetest", "protocol", "client", "bot"]
+categories = ["network-programming", "game-development"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

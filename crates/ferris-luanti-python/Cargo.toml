@@ -1,0 +1,15 @@
+[package]
+name = "ferris-luanti-python"
+description = "Python bindings for ferris-luanti"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lints]
+workspace = true

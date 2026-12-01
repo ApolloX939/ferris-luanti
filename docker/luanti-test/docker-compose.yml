@@ -1,0 +1,33 @@
+# Throwaway Luanti 5.18.0 server for Ferris Luanti's integration tests.
+#
+# It listens on 127.0.0.1:30010/udp only, does not announce itself, and keeps
+# its world in memory, so it starts fresh every time.
+name: ferris-luanti-test
+
+services:
+    luanti:
+        image: ghcr.io/luanti-org/luanti:5.18.0
+        entrypoint:
+            - sh
+            - -c
+            - |
+                set -e
+                mkdir -p ~/.minetest /tmp/world/worldmods
+                ln -s /games ~/.minetest/games
+                cp -r /mods/ferris_test /tmp/world/worldmods/
+                cp /world.mt /tmp/world/world.mt
+                exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --logfile /tmp/debug.txt
+        ports:
+            - "127.0.0.1:30010:30000/udp"
+        volumes:
+            - ./minetest.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./mods:/mods:ro
+            - ./world.mt:/world.mt:ro
+        tmpfs:
+            - /tmp:uid=30000,gid=30000
+            - /var/lib/minetest:uid=30000,gid=30000
+        restart: "no"
+        logging:
+            options:
+                max-size: 2m
