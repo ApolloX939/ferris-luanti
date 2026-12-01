@@ -708,6 +708,16 @@ pub enum Event {
     /// The server sent a new form for the inventory screen
     /// ([`Session::inventory_formspec`]).
     InventoryFormspecChanged,
+    /// A crafting guide's recipes for an item were read, all of them, by a
+    /// method such as
+    /// [`UnifiedInventory::recipes`](crate::mods::unified_inventory::UnifiedInventory::recipes).
+    /// The client announces it, not the server.
+    RecipesRead {
+        /// The item they make.
+        item: String,
+        /// The ways to make it; empty if there are none.
+        recipes: Vec<crate::mods::Recipe>,
+    },
     /// Health dropped for a reason the client cannot see, with these objects
     /// near: they have been noted in [`Session::hostility`]. It follows the
     /// [`Event::HealthChanged`] of the drop.

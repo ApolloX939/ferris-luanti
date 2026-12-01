@@ -119,6 +119,7 @@ pub mod prelude {
         CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
     };
     pub use ferris_luanti_session::hostility::{Hostility, Subject, Verdict};
+    pub use ferris_luanti_session::mods::{Ingredient, ModError, Recipe};
     pub use ferris_luanti_session::path::PathOptions;
     pub use ferris_luanti_session::physics::{Hazard, WalkInput};
     pub use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};

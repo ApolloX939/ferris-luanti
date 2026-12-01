@@ -822,6 +822,15 @@ impl<A: AuthProvider> Client<A> {
         self.send_form_fields("", &Submission { fields }).await
     }
 
+    /// Gives an event the client makes itself to the observer, and holds it
+    /// for [`next_event`](Self::next_event).
+    pub(crate) fn announce(&mut self, event: Event) {
+        if let Some(observer) = self.observer.as_mut() {
+            (observer.0)(&self.session, &event);
+        }
+        self.held.push_back(event);
+    }
+
     /// Moves the events the session already has out of the way.
     fn hold_waiting_events(&mut self) {
         while let Some(event) = self.session.poll_event() {
@@ -1985,6 +1994,57 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, ClientError::Mod(ModError::NotAvailable)));
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recipes_that_are_read_are_announced_and_usages_are_not() {
+        use ferris_luanti_proto::message::ToClient;
+        fn page(role: &str) -> Vec<u8> {
+            let formspec = format!(
+                "image_button[0,1;1,1;x.png;searchbutton;]label[0,0;Crafting Guide]\
+                 image[7,1;1,1;ui_crafting_arrow.png]\
+                 textarea[0,0;9,1;;{role}: Stick (default:stick);]\
+                 item_image_button[8,1;1,1;default:stick 4;81_item_button_default_58_stick;]\
+                 textarea[7,2;3,1;;;Crafting]\
+                 item_image_button[5,1;1,1;default:wood;51_item_button_group_58_wood;G]"
+            );
+            ToClient::InventoryFormspec(formspec).encode().unwrap()
+        }
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server.send(0, &page("Result"), true).await.unwrap();
+            server_says(&mut server, "go").await;
+            // the usages: the page is turned round
+            server_gets_fields(&mut server).await;
+            server.send(0, &page("Ingredient"), true).await.unwrap();
+        });
+        let announced = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = announced.clone();
+        client.set_observer(move |_, event| {
+            if let Event::RecipesRead { item, recipes } = event {
+                into.lock().unwrap().push((item.clone(), recipes.len()));
+            }
+        });
+        client.wait_ready().await.unwrap();
+        while !matches!(client.next_event().await.unwrap(), Some(Event::Chat { .. })) {}
+
+        let mut inventory = client.unified_inventory();
+        let recipes = inventory.recipes("default:stick", quick()).await.unwrap();
+        inventory.usages("default:stick", quick()).await.unwrap();
+        assert_eq!(
+            *announced.lock().unwrap(),
+            [("default:stick".to_string(), 1)]
+        );
+        loop {
+            if let Some(Event::RecipesRead { recipes: read, .. }) =
+                client.next_event().await.unwrap()
+            {
+                assert_eq!(read, recipes);
+                break;
+            }
+        }
         server_task.await.unwrap();
     }
 

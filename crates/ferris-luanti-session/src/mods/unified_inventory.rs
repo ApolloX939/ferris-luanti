@@ -10,7 +10,7 @@ use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 use super::{Ingredient, ModError, Recipe};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
-use crate::session::AuthProvider;
+use crate::session::{AuthProvider, Event};
 
 /// What a crafting guide page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,7 +388,12 @@ impl<'a, A: AuthProvider> UnifiedInventory<'a, A> {
         item: &str,
         timing: ReplyTiming,
     ) -> Result<Vec<Recipe>, ClientError> {
-        self.all_alternates(item, true, timing).await
+        let recipes = self.all_alternates(item, true, timing).await?;
+        self.client.announce(Event::RecipesRead {
+            item: item.to_string(),
+            recipes: recipes.clone(),
+        });
+        Ok(recipes)
     }
 
     /// The recipes `item` is an ingredient of.

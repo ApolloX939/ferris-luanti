@@ -9,6 +9,7 @@ use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::hostility::{Record, Subject, Verdict};
+use ferris_luanti_session::mods::{Ingredient, Recipe};
 use ferris_luanti_storage::block::StoredBlock;
 use ferris_luanti_storage::memory::{Memory, StorageError};
 
@@ -259,6 +260,54 @@ async fn a_remembered_area_comes_back_as_a_map_with_the_ids_of_now() {
         .unwrap();
     assert_eq!(recent.keys().collect::<Vec<_>>(), [&at(1, 0, 0)]);
     memory.close().await;
+}
+
+async fn recipes_are_kept(url: &str) {
+    let memory = Memory::open(url, &unique("server")).await.unwrap();
+    assert_eq!(memory.recipes("default:stick").await.unwrap(), None);
+    let recipe = |count| Recipe {
+        method: "Crafting".into(),
+        output: ("default:stick".into(), count),
+        width: 2,
+        ingredients: vec![
+            Some(Ingredient::Group("wood".into())),
+            None,
+            Some(Ingredient::Item("default:wood".into())),
+            None,
+        ],
+    };
+    memory
+        .put_recipes("default:stick", &[recipe(4), recipe(2)], 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        memory.recipes("default:stick").await.unwrap(),
+        Some((vec![recipe(4), recipe(2)], 100))
+    );
+    // a later look replaces it, an earlier one does not
+    memory.put_recipes("default:stick", &[], 200).await.unwrap();
+    memory
+        .put_recipes("default:stick", &[recipe(1)], 150)
+        .await
+        .unwrap();
+    // knowing there is no recipe is knowing something
+    assert_eq!(
+        memory.recipes("default:stick").await.unwrap(),
+        Some((Vec::new(), 200))
+    );
+    assert_eq!(memory.known_recipes().await.unwrap(), ["default:stick"]);
+    memory.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_keeps_recipes() {
+    recipes_are_kept(&sqlite("recipes")).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the PostgreSQL from docker/postgres-test"]
+async fn postgres_keeps_recipes() {
+    recipes_are_kept(&postgres()).await;
 }
 
 #[tokio::test]

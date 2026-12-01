@@ -29,4 +29,10 @@ docker compose down     # stop, which resets the world
 cargo test -p ferris-luanti-session --test unified_inventory -- --ignored --test-threads=1
 ```
 
+The test that stores a looked-up recipe is with the storage crate:
+
+```sh
+cargo test -p ferris-luanti-storage --test recorder live_a_recipe -- --ignored
+```
+
 Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER` to use a different address.
