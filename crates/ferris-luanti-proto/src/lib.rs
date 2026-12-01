@@ -7,6 +7,7 @@ pub mod inventory;
 pub mod map;
 pub mod message;
 pub mod nodemeta;
+pub mod object;
 #[cfg(test)]
 #[allow(dead_code)] // until every module that uses it is ported
 mod testutil;
