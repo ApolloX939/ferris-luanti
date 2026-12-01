@@ -16,6 +16,8 @@
 
 use std::time::Duration;
 
+use ferris_luanti_proto::message::{InteractAction, PointedThing};
+use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -99,5 +101,155 @@ async fn live_a_player_who_dies_is_told_and_can_respawn() {
         c.session().player().hp() == Some(20)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+/// Whether `list` of the player's inventory holds `count` of `name` at `index`.
+fn holds(client: &TestClient, list: &str, index: usize, name: &str, count: u16) -> bool {
+    client
+        .session()
+        .inventory()
+        .item(list, index)
+        .is_some_and(|i| i.name == name && i.count == count)
+}
+
+/// Gets `item` into the first slot of the hotbar, which must be empty.
+async fn give(client: &mut TestClient, item: &str, name: &str, count: u16) {
+    wait_until(client, "the first inventory", |c| {
+        c.session().inventory().list("main").is_some()
+    })
+    .await;
+    client.send_command("giveme", item).await.unwrap();
+    wait_until(client, item, |c| holds(c, "main", 0, name, count)).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_a_tree_is_crafted_into_planks() {
+    let mut client = join("craft").await;
+    give(&mut client, "default:tree", "default:tree", 1).await;
+
+    client.move_items(1, "main", 0, "craft", 0).await.unwrap();
+    wait_until(&mut client, "the preview", |c| {
+        holds(c, "craftpreview", 0, "default:wood", 4)
+    })
+    .await;
+
+    client.craft(1).await.unwrap();
+    wait_until(&mut client, "the planks", |c| {
+        holds(c, "craftresult", 0, "default:wood", 4)
+    })
+    .await;
+    assert!(
+        client
+            .session()
+            .inventory()
+            .item("craft", 0)
+            .is_none_or(|i| i.is_empty()),
+        "the tree was used up"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_using_an_apple_eats_it_and_heals() {
+    let mut client = join("eat").await;
+    client.send_command("ft_hurt", "5").await.unwrap();
+    wait_until(&mut client, "the damage", |c| {
+        c.session().player().hp() == Some(15)
+    })
+    .await;
+    give(&mut client, "default:apple 2", "default:apple", 2).await;
+
+    client
+        .interact(InteractAction::Use, PointedThing::Nothing)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the meal", |c| {
+        c.session().player().hp() == Some(17) && holds(c, "main", 0, "default:apple", 1)
+    })
+    .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_a_punch_reaches_an_entity() {
+    let mut client = join("punch").await;
+    give(&mut client, "default:stick", "default:stick", 1).await;
+    let target = |c: &TestClient| {
+        c.session()
+            .world()
+            .objects()
+            .find(|o| o.name == "ferris_test:target")
+            .map(|o| o.id)
+    };
+    client.send_command("ft_target", "").await.unwrap();
+    wait_until(&mut client, "the target", |c| target(c).is_some()).await;
+
+    client.punch(target(&client).unwrap()).await.unwrap();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            if let Event::Chat { message, .. } = client.next_event().await.unwrap().unwrap()
+                && message.contains("ferris_test: punched with default:stick")
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the target never felt it");
+    client.disconnect().await.unwrap();
+}
+
+/// The name of the node at `pos`, if that part of the map is known.
+fn node_at(client: &TestClient, pos: V3s16) -> Option<String> {
+    let node = client.session().world().node(pos)?;
+    client.session().node_name(node.content).map(str::to_string)
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_stone_is_dug_with_a_pick_in_the_time_the_server_expects() {
+    let mut client = join("dig").await;
+    // the ground is bare stone, which a hand cannot dig outside creative mode
+    let mut found = None;
+    wait_until(&mut client, "stone beside the player", |c| {
+        let p = c.session().player().position().unwrap();
+        let (x, y, z) = (p.x.round() as i16, p.y.floor() as i16, p.z.round() as i16);
+        found = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1)]
+            .into_iter()
+            .flat_map(|(dx, dz)| {
+                (0..4).map(move |down| V3s16 {
+                    x: x + dx,
+                    y: y - down,
+                    z: z + dz,
+                })
+            })
+            .find(|&pos| node_at(c, pos).as_deref() == Some("default:stone"));
+        found.is_some()
+    })
+    .await;
+    let pos = found.unwrap();
+    assert!(!client.session().dig_params(pos).unwrap().diggable);
+
+    give(&mut client, "default:pick_wood", "default:pick_wood", 1).await;
+    let params = client.session().dig_params(pos).unwrap();
+    assert!(params.diggable && params.time > 0.5, "{params:?}");
+
+    client.dig(pos).await.unwrap();
+    wait_until(&mut client, "the stone to give way", |c| {
+        node_at(c, pos).as_deref() == Some("air")
+            && holds(c, "main", 1, "default:cobble", 1)
+            && c.session().wielded_item().is_some_and(|i| i.wear > 0)
+    })
+    .await;
+    // a dig the server refused would be put back
+    let _ = timeout(Duration::from_secs(2), async {
+        while client.next_event().await.unwrap().is_some() {}
+    })
+    .await;
+    assert_eq!(node_at(&client, pos).as_deref(), Some("air"));
     client.disconnect().await.unwrap();
 }

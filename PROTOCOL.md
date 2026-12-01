@@ -374,18 +374,28 @@ Run on 2026-11-10 against a throwaway Luanti 5.18.0 server (the alternate source
 
 Not yet exercised against a real server: `LEGACY_PASSWORD` login.
 
+## Confirmed against the survival server
+
+Run on 2026-11-30 against the 5.18.0 `survival` server in `docker/luanti-test` (damage on, creative mode off) by `crates/ferris-luanti-session/tests/survival.rs`:
+
+- Death: at 0 health the server shows the `__builtin:death` form, and answering it with `btn_respawn` and `quit` respawns the player with full health.
+- Crafting: with a tree in the `craft` list the preview shows four planks, and a `Craft` action moves them to `craftresult` and uses the tree up.
+- `USE` pointed at nothing, holding an apple, eats one and heals.
+- Punching an entity (`START_DIGGING` pointed at the object) reaches its `on_punch`, with the wielded item.
+- Digging stone with a wooden pickaxe in the computed time is accepted: the node is removed, cobble arrives and the tool wears.
+
 ## Unverified
 
 - Translation: The library reads no translation files (`.tr`, `.po`, `.mo`), so for a client whose language the server translates, the text the library sends back for a button differs from what Luanti would send. Not checked against a live server.
 - Formspec elements that were not seen on a live server: tables, text lists, dropdowns, tab headers and scrollbars are tested against the layouts in Luanti's source, not against a game that uses them.
 - Walking physics beyond what was seen: checked live on the test server (the alternate source's server tests) against flat ground (fall, walk), stepping up onto a placed block, sneaking at its edge (the body stopped at the block's edge plus 0.294, which is 0.49 of its width) and walking off it, climbing three ladders up and sneaking down, all without the server moving the player back; and the player's own eye height (1.47) and box (1.7 high) from its properties. Checked live in the test mod's arena, each beside a control and without the server moving the player back (and the server does move back a player who reports twenty nodes a second): sinking, diving and surfacing in a pool; sliding on ice; the rebound from a `bouncy = 80` floor; no jumping on a `disable_jump` floor; fast movement, flying and noclip once their privileges are granted; autojump up a one-node ledge; pitch movement while flying; a physics override of double speed; and being attached (seated on an object, carried three nodes when it moved, and let go). Not checked live: what the sneak glitch lets a player do (only that the override arrives), `disable_descend`, pitch movement while swimming. Nothing was compared with the real client's own distances or speeds. The acceleration, resistance and sneak rules above come from reading the source.
 - Whether the server resends a block that was dropped while it was still being sent (`m_blocks_sending`).
-- Using items and punching objects: placing was seen on a live server (a dirt node from `/giveme`), but `USE` and punching were not.
+- Using an item on a node or an object, and `ACTIVATE`: only `USE` pointed at nothing and punching an object were seen live (see "Confirmed against the survival server").
 - The hotbar size. The server limits the selected slot to the player's hotbar item count (the `HUD_SET_PARAM` hotbar parameter, default 8), which the library does not read.
 - Whether a `Move` that the server refuses is answered with an inventory (the handler marks the player's lists dirty to undo client prediction; not observed).
-- The dig pool and the exact edge of the reach limit; and tools in a non-creative game (the dig time rules are from the source and unit-tested, but only the creative hand was seen live).
+- The dig pool and the exact edge of the reach limit; and dig times in a non-creative game beyond one case (a wooden pickaxe on stone).
 - A stack whose tool capabilities are overridden in its metadata (`tool_capabilities` key): the server uses it, the library does not.
-- Punches: the layout comes from the 5.18.0 source and round-trips in tests, but punching was not tried against a live server. Seen on one (2026-11-30, the test mod's `/ft_model`): an entity with a child attached, and its texture modifier, sprite, bone override, animation tracks by number and name, a speed change and a stop. The older layouts (before 5.17, and bone positions before protocol 44) come from the source only.
+- Punches: the layout comes from the 5.18.0 source and round-trips in tests, and punching an object was seen on a live server (the survival server). Seen on one (2026-11-30, the test mod's `/ft_model`): an entity with a child attached, and its texture modifier, sprite, bone override, animation tracks by number and name, a speed change and a stop. The older layouts (before 5.17, and bone positions before protocol 44) come from the source only.
 - Mobs and dropped items: the test server has none, so only the test mod's plain entities were seen.
 - Which messages the server sends right after an add (properties, armor groups) and how a client should order them against position updates beyond "in the order they arrive".
 - Exactly how Luanti's client reports a payload that fails to decode: `Client::ReceiveAll` rethrows `SerializationError` and `PacketError` (release builds), which ends the client. the library's `Client` returns the error and disconnects.

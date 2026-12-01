@@ -276,3 +276,30 @@ core.register_chatcommand("ft_hurt", {
 		return true, "ferris_test: hurt"
 	end,
 })
+
+-- A target that says who punched it and with what, and takes no harm.
+core.register_entity("ferris_test:target", {
+	initial_properties = {
+		visual = "cube",
+		visual_size = { x = 0.8, y = 0.8 },
+		textures = { "default_wood.png", "default_wood.png", "default_wood.png",
+			"default_wood.png", "default_wood.png", "default_wood.png" },
+		collisionbox = { -0.4, -0.4, -0.4, 0.4, 0.4, 0.4 },
+		static_save = false,
+	},
+	on_punch = function(_, puncher)
+		local name = puncher:get_player_name()
+		core.chat_send_player(name, "ferris_test: punched with " ..
+			puncher:get_wielded_item():get_name())
+		return true
+	end,
+})
+
+core.register_chatcommand("ft_target", {
+	description = "Put a target to punch two nodes east of you",
+	func = function(name)
+		local pos = core.get_player_by_name(name):get_pos():offset(2, 1, 0)
+		core.add_entity(pos, "ferris_test:target")
+		return true, "ferris_test: target ready"
+	end,
+})

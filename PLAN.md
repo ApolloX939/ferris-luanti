@@ -89,10 +89,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 ### 6. Inventory and interaction
 
 - **done, 2026-11-30** View and change inventories, including chests (from alternate source)
-- Dig, place and use, with tool timing (from alternate source)
-  - Dig and place pass live. Left: a test for using items, and trying use and non-creative dig times on a live server
+- **done, 2026-11-30** Dig, place and use, with tool timing (from alternate source)
 - **done, 2026-11-30** Craft (from alternate source)
-  - Unit tests only, not yet crafted on a live server
 
 ### 7. Formspecs
 
@@ -103,9 +101,9 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 - **done, 2026-11-30** Track objects and other players (from alternate source)
 - Punch and interact with entities, checked against a live server (partly from alternate source)
-  - Punching is written and unit-tested. Left: the live check
-- Health, breath, damage, death and respawn (from alternate source)
-  - Health and breath are unit-tested. Left: death and respawn (only possible by answering the death form, untested), and a live test with damage on
+  - Punching passes live. Left: right-clicking an entity, which has no method yet
+- **done, 2026-11-30** Health, breath, damage, death and respawn (partly from alternate source)
+  - Breath is only unit-tested
 - Report hazards from node definitions
   - The definitions are decoded, including damage per second. Nothing reports hazards yet
 - Learn which entities are hostile by observation
