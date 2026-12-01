@@ -1,0 +1,21 @@
+# Throwaway PostgreSQL for Ferris Luanti's storage tests. It listens on
+# 127.0.0.1:30432 only, asks for no password, and keeps its data in memory, so
+# it starts empty every time. Never use it for anything else.
+name: ferris-luanti-postgres-test
+
+services:
+    postgres:
+        image: postgres:17-alpine
+        environment:
+            POSTGRES_HOST_AUTH_METHOD: trust
+            POSTGRES_DB: ferris
+        ports:
+            - "127.0.0.1:30432:5432"
+        tmpfs:
+            - /var/lib/postgresql/data
+        healthcheck:
+            # over TCP: the server used while setting up listens only on a socket
+            test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            interval: 1s
+            retries: 60
+        restart: "no"

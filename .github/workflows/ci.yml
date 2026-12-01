@@ -39,3 +39,26 @@ jobs:
         run: cargo test --workspace
       - name: Tests with all features
         run: cargo test --workspace --all-features
+
+  # The storage tests against a real PostgreSQL (the others use SQLite).
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: ferris
+        ports:
+          - "30432:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: PostgreSQL tests
+        run: cargo test -p ferris-luanti-storage -- --ignored

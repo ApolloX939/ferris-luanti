@@ -1,0 +1,270 @@
+//! The long-term memory of a server, in SQLite or PostgreSQL.
+//!
+//! Every record belongs to a server, named by the program: two servers' worlds
+//! never mix. A PostgreSQL database may be shared by several bots, which then
+//! share all they know of a server. A SQLite file serves one bot at a time.
+
+use std::fmt;
+use std::time::Duration;
+
+use ferris_luanti_proto::wire::{V3s16, WireError};
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteLockingMode, SqlitePool, SqlitePoolOptions};
+use sqlx::{Executor, Row};
+
+use crate::block::StoredBlock;
+
+/// Why the memory could not be used.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StorageError {
+    /// Another bot has the SQLite file open.
+    InUse,
+    /// The URL is neither `sqlite:` nor `postgres:`.
+    UnknownUrl,
+    /// The database failed.
+    Database(sqlx::Error),
+    /// A stored record could not be read.
+    Corrupt(WireError),
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InUse => f.write_str("the SQLite file is in use by another bot"),
+            Self::UnknownUrl => f.write_str("the URL is neither sqlite: nor postgres:"),
+            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Corrupt(e) => write!(f, "a stored record cannot be read: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Database(e) => Some(e),
+            Self::Corrupt(e) => Some(e),
+            Self::InUse | Self::UnknownUrl => None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for StorageError {
+    fn from(e: sqlx::Error) -> Self {
+        // SQLITE_BUSY and its extended codes
+        let busy = e
+            .as_database_error()
+            .and_then(|d| d.code())
+            .is_some_and(|c| matches!(c.as_ref(), "5" | "261" | "517"));
+        if busy { Self::InUse } else { Self::Database(e) }
+    }
+}
+
+impl From<WireError> for StorageError {
+    fn from(e: WireError) -> Self {
+        Self::Corrupt(e)
+    }
+}
+
+enum Backend {
+    Sqlite(SqlitePool),
+    Postgres(PgPool),
+}
+
+/// Runs the same code on whichever database there is: the statements are
+/// written to be understood by both.
+macro_rules! on_pool {
+    ($backend:expr, $pool:ident => $body:expr) => {
+        match $backend {
+            Backend::Sqlite($pool) => $body,
+            Backend::Postgres($pool) => $body,
+        }
+    };
+}
+
+const BLOCKS_TABLE_SQLITE: &str = "CREATE TABLE IF NOT EXISTS blocks (
+    server TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+    last_seen BIGINT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (server, x, y, z))";
+
+const BLOCKS_TABLE_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS blocks (
+    server TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+    last_seen BIGINT NOT NULL, data BYTEA NOT NULL, PRIMARY KEY (server, x, y, z))";
+
+/// An arbitrary number: the PostgreSQL lock under which tables are made.
+const SCHEMA_LOCK: &str = "SELECT pg_advisory_xact_lock(7263341)";
+
+/// What is remembered of one server.
+pub struct Memory {
+    backend: Backend,
+    server: String,
+}
+
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Memory")
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
+async fn open_sqlite(path: &str) -> Result<SqlitePool, StorageError> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        // the lock taken by the first write is kept until the file is closed
+        .locking_mode(SqliteLockingMode::Exclusive)
+        .busy_timeout(Duration::from_millis(200));
+    // one connection that is never replaced, so the lock is never let go
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(options)
+        .await?;
+    let made = async {
+        let mut transaction = pool.begin().await?;
+        transaction.execute(BLOCKS_TABLE_SQLITE).await?;
+        // a write even when the table was there, to take the lock now
+        transaction.execute("PRAGMA user_version = 1").await?;
+        transaction.commit().await
+    };
+    match made.await {
+        Ok(()) => Ok(pool),
+        Err(e) => {
+            pool.close().await;
+            Err(e.into())
+        }
+    }
+}
+
+async fn open_postgres(url: &str) -> Result<PgPool, StorageError> {
+    let pool = PgPoolOptions::new().max_connections(4).connect(url).await?;
+    // bots starting together would otherwise race to make the tables
+    let mut transaction = pool.begin().await?;
+    transaction.execute(SCHEMA_LOCK).await?;
+    transaction.execute(BLOCKS_TABLE_POSTGRES).await?;
+    transaction.commit().await?;
+    Ok(pool)
+}
+
+impl Memory {
+    /// Opens the memory of the server called `server`, making the database's
+    /// tables if need be. `url` is `sqlite:PATH`, for a file, or a
+    /// `postgres://` URL.
+    pub async fn open(url: &str, server: &str) -> Result<Self, StorageError> {
+        let backend = if let Some(path) = url.strip_prefix("sqlite:") {
+            Backend::Sqlite(open_sqlite(path).await?)
+        } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
+            Backend::Postgres(open_postgres(url).await?)
+        } else {
+            return Err(StorageError::UnknownUrl);
+        };
+        Ok(Self {
+            backend,
+            server: server.to_string(),
+        })
+    }
+
+    /// Closes the database, letting go of a SQLite file.
+    pub async fn close(self) {
+        on_pool!(&self.backend, pool => pool.close().await);
+    }
+
+    /// Remembers blocks, by their position in blocks. One that is remembered
+    /// as seen later than the new one is kept.
+    pub async fn put_blocks(&self, blocks: &[(V3s16, StoredBlock)]) -> Result<(), StorageError> {
+        on_pool!(&self.backend, pool => {
+            let mut transaction = pool.begin().await?;
+            for (pos, block) in blocks {
+                sqlx::query(
+                    "INSERT INTO blocks (server, x, y, z, last_seen, data)
+                     VALUES ($1, $2, $3, $4, $5, $6)
+                     ON CONFLICT (server, x, y, z) DO UPDATE
+                     SET last_seen = excluded.last_seen, data = excluded.data
+                     WHERE blocks.last_seen <= excluded.last_seen",
+                )
+                .bind(self.server.as_str())
+                .bind(i32::from(pos.x))
+                .bind(i32::from(pos.y))
+                .bind(i32::from(pos.z))
+                .bind(block.last_seen as i64)
+                .bind(block.encode())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
+        });
+        Ok(())
+    }
+
+    /// Notes that blocks were seen at `seen` (Unix seconds), unchanged.
+    pub async fn touch_blocks(&self, positions: &[V3s16], seen: u64) -> Result<(), StorageError> {
+        on_pool!(&self.backend, pool => {
+            let mut transaction = pool.begin().await?;
+            for pos in positions {
+                sqlx::query(
+                    "UPDATE blocks SET last_seen = $5
+                     WHERE server = $1 AND x = $2 AND y = $3 AND z = $4 AND last_seen < $5",
+                )
+                .bind(self.server.as_str())
+                .bind(i32::from(pos.x))
+                .bind(i32::from(pos.y))
+                .bind(i32::from(pos.z))
+                .bind(seen as i64)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
+        });
+        Ok(())
+    }
+
+    /// The block remembered at `pos` (in blocks), if there is one.
+    pub async fn block(&self, pos: V3s16) -> Result<Option<StoredBlock>, StorageError> {
+        let found = self.blocks_in(pos, pos, 0).await?;
+        Ok(found.into_iter().next().map(|(_, block)| block))
+    }
+
+    /// The remembered blocks from `min` to `max` (in blocks, both included)
+    /// that were seen at `seen_since` (Unix seconds) or later.
+    pub async fn blocks_in(
+        &self,
+        min: V3s16,
+        max: V3s16,
+        seen_since: u64,
+    ) -> Result<Vec<(V3s16, StoredBlock)>, StorageError> {
+        let mut found = Vec::new();
+        on_pool!(&self.backend, pool => {
+            let rows = sqlx::query(
+                "SELECT x, y, z, last_seen, data FROM blocks
+                 WHERE server = $1 AND x BETWEEN $2 AND $3 AND y BETWEEN $4 AND $5
+                 AND z BETWEEN $6 AND $7 AND last_seen >= $8",
+            )
+            .bind(self.server.as_str())
+            .bind(i32::from(min.x))
+            .bind(i32::from(max.x))
+            .bind(i32::from(min.y))
+            .bind(i32::from(max.y))
+            .bind(i32::from(min.z))
+            .bind(i32::from(max.z))
+            .bind(i64::try_from(seen_since).unwrap_or(i64::MAX))
+            .fetch_all(pool)
+            .await?;
+            for row in rows {
+                let coordinate = |name: &str| -> Result<i16, StorageError> {
+                    let value: i32 = row.try_get(name)?;
+                    Ok(i16::try_from(value).map_err(|_| WireError::TooLarge)?)
+                };
+                let pos = V3s16 {
+                    x: coordinate("x")?,
+                    y: coordinate("y")?,
+                    z: coordinate("z")?,
+                };
+                let last_seen: i64 = row.try_get("last_seen")?;
+                let data: Vec<u8> = row.try_get("data")?;
+                found.push((pos, StoredBlock::decode(&data, last_seen.max(0) as u64)?));
+            }
+        });
+        Ok(found)
+    }
+}
