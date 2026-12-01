@@ -6,6 +6,7 @@
 
 pub mod media_cache;
 pub mod net;
+pub mod path;
 pub mod physics;
 pub mod player;
 pub mod reconnect;
