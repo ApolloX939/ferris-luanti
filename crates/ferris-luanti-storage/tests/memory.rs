@@ -218,6 +218,9 @@ async fn hostility_adds_up(url: &str) {
             (zombie, record(1.5, 2, Some(Verdict::Safe))),
         ]
     );
+    let mut learned = ferris_luanti_session::hostility::Hostility::default();
+    memory.restore_hostility(&mut learned).await.unwrap();
+    assert_eq!(learned.records().count(), 2);
     memory.close().await;
 }
 

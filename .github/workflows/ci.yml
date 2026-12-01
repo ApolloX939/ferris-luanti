@@ -61,4 +61,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: PostgreSQL tests
-        run: cargo test -p ferris-luanti-storage -- --ignored
+        run: cargo test -p ferris-luanti-storage --test memory -- --ignored

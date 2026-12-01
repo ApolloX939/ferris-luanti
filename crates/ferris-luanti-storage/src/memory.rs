@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ferris_luanti_proto::inventory::Inventory;
 use ferris_luanti_proto::wire::{V3s16, WireError};
-use ferris_luanti_session::hostility::{Record, Subject, Verdict};
+use ferris_luanti_session::hostility::{Hostility, Record, Subject, Verdict};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteLockingMode, SqlitePool, SqlitePoolOptions};
 use sqlx::{Executor, Row};
@@ -526,5 +526,14 @@ impl Memory {
         });
         found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found)
+    }
+
+    /// Puts everything remembered about what attacks into `hostility`, such
+    /// as a client's, replacing what it knows of the same subjects.
+    pub async fn restore_hostility(&self, hostility: &mut Hostility) -> Result<(), StorageError> {
+        for (subject, record) in self.hostility().await? {
+            hostility.restore(subject, record);
+        }
+        Ok(())
     }
 }

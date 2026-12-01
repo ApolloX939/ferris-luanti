@@ -1,0 +1,287 @@
+//! Writing what a bot sees to its memory, as it arrives.
+//!
+//! ```no_run
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::sync::Arc;
+//! use ferris_luanti_session::client::Client;
+//! use ferris_luanti_session::srp::SrpLogin;
+//! use ferris_luanti_session::session::Config;
+//! use ferris_luanti_storage::memory::Memory;
+//! use ferris_luanti_storage::recorder::Recorder;
+//!
+//! let memory = Arc::new(Memory::open("sqlite:bot.db", "my server").await?);
+//! let recorder = Recorder::start(memory.clone());
+//! let config = Config::new("bot");
+//! let mut client = Client::connect("127.0.0.1:30000", config, SrpLogin::new("pw")).await?;
+//! // what other bots, or earlier runs, learned about attackers
+//! memory.restore_hostility(client.hostility_mut()).await?;
+//! client.set_observer(recorder.observer());
+//! while client.next_event().await?.is_some() {}
+//! recorder.finish().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Map blocks (with their inventories) and the blame for hits are recorded.
+//! What a program says about attackers is not: tell
+//! [`Memory::set_verdict`] as well.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ferris_luanti_proto::map::block_pos_of;
+use ferris_luanti_proto::wire::V3s16;
+use ferris_luanti_session::hostility::{Subject, Verdict};
+use ferris_luanti_session::session::{AuthProvider, Event, Session};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
+
+use crate::block::StoredBlock;
+use crate::memory::{Memory, StorageError};
+
+/// How long changes wait to be written together.
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Blocks waiting that are written without waiting longer.
+const BATCH_BLOCKS: usize = 64;
+
+/// How often the blocks a bot still has are noted as seen: the server only
+/// sends a block again when it changes.
+const TOUCH_EVERY: Duration = Duration::from_secs(30);
+
+/// Something to remember, or a request to the writer.
+enum Change {
+    Block(V3s16, Box<StoredBlock>),
+    Touch(Vec<V3s16>, u64),
+    Blame(Subject, f32),
+    Flush(oneshot::Sender<Result<(), StorageError>>),
+}
+
+/// Changes not yet written.
+#[derive(Default)]
+struct Pending {
+    blocks: HashMap<V3s16, StoredBlock>,
+    touched: HashMap<V3s16, u64>,
+    blame: Vec<(Subject, f32)>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.touched.is_empty() && self.blame.is_empty()
+    }
+
+    async fn write(&mut self, memory: &Memory) -> Result<(), StorageError> {
+        let pending = std::mem::take(self);
+        let blocks: Vec<_> = pending.blocks.into_iter().collect();
+        if !blocks.is_empty() {
+            memory.put_blocks(&blocks).await?;
+        }
+        for (pos, seen) in pending.touched {
+            memory.touch_blocks(&[pos], seen).await?;
+        }
+        for (subject, share) in pending.blame {
+            memory.add_blame(&subject, share).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The writer's task: gathers changes and writes them in batches.
+async fn write_changes(
+    memory: Arc<Memory>,
+    mut changes: mpsc::UnboundedReceiver<Change>,
+    interval: Duration,
+) {
+    let mut pending = Pending::default();
+    let mut due = Instant::now();
+    // the first failure since the last report
+    let mut failed: Option<StorageError> = None;
+    loop {
+        let change = if pending.is_empty() {
+            changes.recv().await
+        } else if let Ok(change) = timeout_at(due, changes.recv()).await {
+            change
+        } else {
+            failed = failed.or(pending.write(&memory).await.err());
+            continue;
+        };
+        let was_empty = pending.is_empty();
+        match change {
+            Some(Change::Block(pos, block)) => {
+                pending.blocks.insert(pos, *block);
+            }
+            Some(Change::Touch(positions, seen)) => {
+                pending
+                    .touched
+                    .extend(positions.into_iter().map(|p| (p, seen)));
+            }
+            Some(Change::Blame(subject, share)) => pending.blame.push((subject, share)),
+            Some(Change::Flush(done)) => {
+                let written = pending.write(&memory).await;
+                let result = failed.take().map_or(written, Err);
+                let _ = done.send(result);
+            }
+            // nothing can send any more
+            None => {
+                let _ = pending.write(&memory).await;
+                return;
+            }
+        }
+        if pending.blocks.len() >= BATCH_BLOCKS {
+            failed = failed.or(pending.write(&memory).await.err());
+        } else if was_empty {
+            due = Instant::now() + interval;
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Records what a client sees into a [`Memory`], in batches, from a task of its
+/// own, so that the database never holds the connection up.
+#[derive(Debug)]
+pub struct Recorder {
+    changes: mpsc::UnboundedSender<Change>,
+    writer: JoinHandle<()>,
+}
+
+impl Recorder {
+    /// Starts the writer. It must be called within a Tokio runtime.
+    pub fn start(memory: Arc<Memory>) -> Self {
+        Self::with_interval(memory, DEFAULT_INTERVAL)
+    }
+
+    /// [`start`](Self::start), writing what waits after `interval`.
+    pub fn with_interval(memory: Arc<Memory>, interval: Duration) -> Self {
+        let (changes, received) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_changes(memory, received, interval));
+        Self { changes, writer }
+    }
+
+    fn send(&self, change: Change) {
+        // the writer only stops once nothing can send
+        let _ = self.changes.send(change);
+    }
+
+    /// What to give [`Client::set_observer`] so that what the client sees is
+    /// recorded.
+    ///
+    /// [`Client::set_observer`]: ferris_luanti_session::client::Client::set_observer
+    pub fn observer<A: AuthProvider>(&self) -> impl FnMut(&Session<A>, &Event) + Send + use<A> {
+        let changes = self.changes.clone();
+        let mut touched = Instant::now();
+        move |session, event| {
+            for change in changes_for(session, event) {
+                let _ = changes.send(change);
+            }
+            if touched.elapsed() >= TOUCH_EVERY {
+                touched = Instant::now();
+                let loaded = session.world().blocks().map(|(pos, _)| pos).collect();
+                let _ = changes.send(Change::Touch(loaded, now()));
+            }
+        }
+    }
+
+    /// Writes what is waiting now. An error is the first since the last
+    /// report; what could not be written is not tried again.
+    pub async fn flush(&self) -> Result<(), StorageError> {
+        let (done, result) = oneshot::channel();
+        self.send(Change::Flush(done));
+        result.await.unwrap_or(Ok(()))
+    }
+
+    /// Writes what is waiting and stops recording.
+    pub async fn finish(self) -> Result<(), StorageError> {
+        let result = self.flush().await;
+        // an observer may still hold the channel open
+        self.writer.abort();
+        result
+    }
+}
+
+/// What an event adds to the memory.
+fn changes_for<A: AuthProvider>(session: &Session<A>, event: &Event) -> Vec<Change> {
+    let capture = |pos: V3s16| {
+        let block = session.world().block(pos)?;
+        let stored = StoredBlock::capture(block, |id| session.node_name(id), now());
+        Some(Change::Block(pos, Box::new(stored)))
+    };
+    match event {
+        Event::BlockReceived { pos } => capture(*pos).into_iter().collect(),
+        Event::NodeChanged { pos, .. } | Event::NodeMetadataChanged { pos } => {
+            capture(block_pos_of(*pos)).into_iter().collect()
+        }
+        Event::UnexplainedDamage { suspects, .. } => {
+            // shared as `Hostility::observe_hit` shares it
+            let blamed: BTreeSet<Subject> = suspects
+                .iter()
+                .filter_map(|&id| session.subject_of(id))
+                .filter(|s| {
+                    let known = session.hostility().record(s);
+                    known.and_then(|r| r.verdict) != Some(Verdict::Safe)
+                })
+                .collect();
+            let share = 1.0 / blamed.len().max(1) as f32;
+            blamed
+                .into_iter()
+                .map(|s| Change::Blame(s, share))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferris_luanti_proto::map::{MapBlock, Node};
+
+    async fn memory(tag: &str) -> Arc<Memory> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("ferris-luanti-{tag}-{nanos}.db"));
+        let url = format!("sqlite:{}", path.display());
+        Arc::new(Memory::open(&url, "server").await.unwrap())
+    }
+
+    fn block(last_seen: u64) -> StoredBlock {
+        StoredBlock::capture(&MapBlock::filled(Node::new(7)), |_| Some("air"), last_seen)
+    }
+
+    const AT: V3s16 = V3s16 { x: 1, y: 2, z: 3 };
+
+    #[tokio::test]
+    async fn changes_are_written_in_a_batch_after_the_interval() {
+        let memory = memory("batch").await;
+        let recorder = Recorder::with_interval(memory.clone(), Duration::from_millis(100));
+        let zombie = Subject::Entity("mobs:zombie".into());
+        recorder.send(Change::Block(AT, Box::new(block(10))));
+        recorder.send(Change::Block(AT, Box::new(block(20))));
+        recorder.send(Change::Blame(zombie.clone(), 0.5));
+        assert_eq!(memory.block(AT).await.unwrap(), None, "not yet");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(memory.block(AT).await.unwrap().unwrap().last_seen, 20);
+        assert_eq!(memory.hostility().await.unwrap()[0].0, zombie);
+        recorder.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn flushing_and_finishing_write_what_is_waiting() {
+        let memory = memory("flush").await;
+        let recorder = Recorder::with_interval(memory.clone(), Duration::from_secs(60));
+        recorder.send(Change::Block(AT, Box::new(block(10))));
+        recorder.flush().await.unwrap();
+        assert!(memory.block(AT).await.unwrap().is_some());
+        recorder.send(Change::Touch(vec![AT], 99));
+        recorder.finish().await.unwrap();
+        assert_eq!(memory.block(AT).await.unwrap().unwrap().last_seen, 99);
+    }
+}

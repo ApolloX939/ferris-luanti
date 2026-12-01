@@ -15,6 +15,7 @@ ferris-luanti-proto = { workspace = true, features = ["serde"] }
 ferris-luanti-session.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

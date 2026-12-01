@@ -10,7 +10,7 @@ docker compose down            # stop, which also empties it
 Then, from the repository root:
 
 ```sh
-cargo test -p ferris-luanti-storage -- --ignored
+cargo test -p ferris-luanti-storage --test memory -- --ignored
 ```
 
 Set `FERRIS_LUANTI_TEST_POSTGRES` to use another database (default `postgres://postgres@127.0.0.1:30432/ferris`). Only ever point this at a throwaway database.

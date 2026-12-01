@@ -2,3 +2,4 @@
 
 pub mod block;
 pub mod memory;
+pub mod recorder;
