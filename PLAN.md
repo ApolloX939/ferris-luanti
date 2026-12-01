@@ -104,8 +104,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - **done, 2026-11-30** Punch and interact with entities, checked against a live server (partly from alternate source)
 - **done, 2026-11-30** Health, breath, damage, death and respawn (partly from alternate source)
   - Breath is only unit-tested
-- Report hazards from node definitions
-  - The definitions are decoded, including damage per second. Nothing reports hazards yet
+- **done, 2026-11-30** Report hazards from node definitions
+  - `hazard_at` reports damage and drowning, and the pathfinder keeps out of them by default. Contact damage that a mod deals from its own code does not show
 - Learn which entities are hostile by observation
 
 ### 9. Long-term memory

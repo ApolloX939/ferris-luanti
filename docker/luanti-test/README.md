@@ -24,7 +24,7 @@ The world is kept in memory, so stopping the server resets it.
 
 `mods/ferris_test` gives the tests what the game lacks. Its commands need no privilege, so it must never be loaded on a server with real players.
 
-- `/ft_arena` builds (or rebuilds) the arena at `(-200, 8, -200)`: a pool three deep, a column of stone with ladders, patches of ice, bouncy, no-jump and no-descend floor, and a ledge one node high. The tests know the positions.
+- `/ft_arena` builds (or rebuilds) the arena at `(-200, 8, -200)`: a pool three deep, a column of stone with ladders, patches of ice, bouncy, no-jump and no-descend floor, a ledge one node high, and a node that hurts. The tests know the positions.
 - `/ft_attach` seats you on a new object, `/ft_move_seat` moves it three nodes east and `/ft_detach` lets you go.
 - `/ft_kick reconnect|stay` kicks you, with or without asking your client to
   reconnect.

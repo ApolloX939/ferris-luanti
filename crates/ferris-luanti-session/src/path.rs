@@ -14,10 +14,14 @@
 //!
 //! It does not swim (liquid nodes are avoided unless
 //! [`PathOptions::avoid_liquid`] is off, and then are only walked through),
-//! does not dig or place nodes, does not know of nodes that hurt, and treats
-//! every node with any collision box, a slab included, as solid, so it goes
-//! over a slab by jumping. It looks at the map as it is loaded: blocks that
-//! are not loaded are walls.
+//! does not dig or place nodes, and treats every node with any collision box,
+//! a slab included, as solid, so it goes over a slab by jumping. It looks at
+//! the map as it is loaded: blocks that are not loaded are walls.
+//!
+//! It keeps out of nodes that hurt (see [`Hazard`]) unless
+//! [`PathOptions::avoid_hazards`] is off: damaging ones anywhere in the body,
+//! drowning ones at head height. With no safe way there is no path, so a
+//! player already deep in a hazard needs the option off to get out.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -25,7 +29,7 @@ use std::collections::{BinaryHeap, HashMap};
 use ferris_luanti_proto::content::Aabb;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
-use crate::physics::{Solids, WalkInput};
+use crate::physics::{Hazard, Solids, WalkInput};
 
 /// How the search may move and how long it may take.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +47,8 @@ pub struct PathOptions {
     pub diagonals: bool,
     /// Whether to keep out of nodes the player swims in.
     pub avoid_liquid: bool,
+    /// Whether to keep out of nodes that hurt.
+    pub avoid_hazards: bool,
 }
 
 impl PathOptions {
@@ -70,6 +76,12 @@ impl PathOptions {
         self
     }
 
+    /// Sets [`avoid_hazards`](Self::avoid_hazards).
+    pub fn with_avoid_hazards(mut self, on: bool) -> Self {
+        self.avoid_hazards = on;
+        self
+    }
+
     /// Sets [`avoid_liquid`](Self::avoid_liquid).
     pub fn with_avoid_liquid(mut self, on: bool) -> Self {
         self.avoid_liquid = on;
@@ -85,6 +97,7 @@ impl Default for PathOptions {
             body_height: 2,
             diagonals: true,
             avoid_liquid: true,
+            avoid_hazards: true,
         }
     }
 }
@@ -139,6 +152,14 @@ struct Cell {
     passable: bool,
     liquid: bool,
     climbable: bool,
+    hazard: Hazard,
+}
+
+impl Cell {
+    /// Whether the node hurts a body in it; `head` if the head is.
+    fn hurts(self, head: bool) -> bool {
+        self.hazard.damage_per_second > 0 || (head && self.hazard.drowning > 0)
+    }
 }
 
 struct Grid<'a, W: Solids> {
@@ -159,6 +180,7 @@ impl<W: Solids> Grid<'_, W> {
             passable: self.boxes.is_empty(),
             liquid: medium.liquid_move_physics,
             climbable: medium.climbable,
+            hazard: medium.hazard,
         };
         self.cells.insert(p, c);
         c
@@ -171,7 +193,8 @@ impl<W: Solids> Grid<'_, W> {
                 return false;
             };
             let c = self.cell(V3s16 { y, ..p });
-            c.passable && !(o.avoid_liquid && c.liquid)
+            let head = dy + 1 == i16::from(o.body_height);
+            c.passable && !(o.avoid_liquid && c.liquid) && !(o.avoid_hazards && c.hurts(head))
         })
     }
 
@@ -326,6 +349,7 @@ fn moves<W: Solids>(grid: &mut Grid<'_, W>, here: V3s16, o: &PathOptions) -> Vec
             add(here, dx, 1, dz),
             add(here, 0, i16::from(o.body_height), 0),
         ) && grid.cell(head).passable
+            && !(o.avoid_hazards && grid.cell(head).hurts(true))
             && grid.standable(p, o)
         {
             out.push((p, flat + 50));
@@ -455,7 +479,7 @@ impl PathFollower {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::{self, Body, FULL_NODE, Medium, Params};
+    use crate::physics::{self, Body, FULL_NODE, Hazard, Medium, Params};
     use std::collections::HashSet;
 
     /// A floor of full nodes at y <= 0 and whatever else a test adds.
@@ -464,6 +488,10 @@ mod tests {
         solid: HashSet<V3s16>,
         ladder: HashSet<V3s16>,
         liquid: HashSet<V3s16>,
+        /// Nodes that damage whoever is in them.
+        hurting: HashSet<V3s16>,
+        /// Nodes a head cannot breathe in.
+        drowning: HashSet<V3s16>,
         /// Nodes of the floor that are missing.
         holes: HashSet<(i16, i16)>,
         /// Nothing is loaded further than this many nodes from the origin in x and z.
@@ -489,6 +517,10 @@ mod tests {
             Some(Medium {
                 climbable: self.ladder.contains(&pos),
                 liquid_move_physics: self.liquid.contains(&pos),
+                hazard: Hazard {
+                    damage_per_second: u32::from(self.hurting.contains(&pos)),
+                    drowning: u8::from(self.drowning.contains(&pos)),
+                },
                 ..Medium::default()
             })
         }
@@ -500,6 +532,64 @@ mod tests {
                 w.solid.insert(p(x, y, z));
             }
         }
+    }
+
+    /// The path from `(0, 1, 0)` to `(4, 1, 0)`.
+    fn across(w: &mut World, options: &PathOptions) -> Result<Vec<V3s16>, PathError> {
+        find_path(w, p(0, 1, 0), p(4, 1, 0), options)
+    }
+
+    #[test]
+    fn hurting_nodes_are_walked_around_at_feet_and_head() {
+        for height in [1, 2] {
+            let mut w = World::default();
+            w.hurting.insert(p(2, height, 0));
+            let safe = across(&mut w, &PathOptions::default()).unwrap();
+            assert!(safe.iter().all(|n| (n.x, n.z) != (2, 0)), "{safe:?}");
+            let straight = across(&mut w, &PathOptions::default().with_avoid_hazards(false));
+            assert_eq!(straight.unwrap().len(), 5);
+        }
+    }
+
+    #[test]
+    fn drowning_matters_only_at_head_height() {
+        let mut w = World::default();
+        w.drowning.insert(p(2, 1, 0));
+        assert_eq!(across(&mut w, &PathOptions::default()).unwrap().len(), 5);
+        w.drowning.insert(p(2, 2, 0));
+        let safe = across(&mut w, &PathOptions::default()).unwrap();
+        assert!(safe.iter().all(|n| (n.x, n.z) != (2, 0)), "{safe:?}");
+    }
+
+    #[test]
+    fn with_no_safe_way_there_is_no_path() {
+        let mut w = World {
+            limit: Some((6, 3)),
+            ..World::default()
+        };
+        for z in -3..=3 {
+            w.hurting.insert(p(2, 1, z));
+        }
+        assert_eq!(
+            across(&mut w, &PathOptions::default()),
+            Err(PathError::NoPath)
+        );
+        let goal = find_path(&mut w, p(0, 1, 0), p(2, 1, 0), &PathOptions::default());
+        assert_eq!(goal, Err(PathError::GoalNotStandable));
+        assert!(across(&mut w, &PathOptions::default().with_avoid_hazards(false)).is_ok());
+    }
+
+    #[test]
+    fn a_hazard_is_what_a_definition_damages_or_drowns_with() {
+        let lava = ferris_luanti_proto::content::ContentFeatures {
+            damage_per_second: 8,
+            drowning: 1,
+            ..Default::default()
+        };
+        let hazard = Medium::of(&lava).hazard;
+        assert_eq!((hazard.damage_per_second, hazard.drowning), (8, 1));
+        assert!(hazard.is_dangerous());
+        assert!(!Hazard::default().is_dangerous());
     }
 
     #[test]

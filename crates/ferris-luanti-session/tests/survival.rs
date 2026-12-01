@@ -19,6 +19,8 @@ use std::time::Duration;
 use ferris_luanti_proto::message::PointedThing;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
+use ferris_luanti_session::command::ReplyTiming;
+use ferris_luanti_session::path::PathOptions;
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -281,5 +283,62 @@ async fn live_stone_is_dug_with_a_pick_in_the_time_the_server_expects() {
     })
     .await;
     assert_eq!(node_at(&client, pos).as_deref(), Some("air"));
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_a_hazard_is_reported_walked_around_and_really_hurts() {
+    // the arena's corner, and its node that hurts (see the test mod)
+    let at = |x: i16, y: i16, z: i16| V3s16 {
+        x: -200 + x,
+        y: 8 + y,
+        z: -200 + z,
+    };
+    let hurt = at(16, 1, 5);
+    let mut client = join("hazard").await;
+    client
+        .run_command("ft_arena", "", ReplyTiming::default())
+        .await
+        .unwrap();
+    let start = at(14, 1, 5);
+    client
+        .send_command("teleport", &format!("{},{},{}", start.x, start.y, start.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the arena", |c| {
+        node_at(c, hurt).as_deref() == Some("ferris_test:hurt")
+            && node_at(c, at(2, 0, 2)).as_deref() == Some("default:water_source")
+            && c.session()
+                .player()
+                .position()
+                .is_some_and(|p| (p.x - f32::from(start.x)).abs() < 1.0)
+    })
+    .await;
+
+    let hazard = client.session().hazard_at(hurt).unwrap();
+    assert_eq!(hazard.damage_per_second, 4);
+    assert!(!client.session().hazard_at(start).unwrap().is_dangerous());
+    // the arena's pool drowns
+    assert_eq!(client.session().hazard_at(at(2, 0, 2)).unwrap().drowning, 1);
+
+    let goal = at(18, 1, 5);
+    let find = |c: &mut TestClient, options: &PathOptions| c.find_path(goal, options).unwrap();
+    let safe = find(&mut client, &PathOptions::default());
+    assert!(!safe.contains(&hurt), "{safe:?}");
+    let straight = find(
+        &mut client,
+        &PathOptions::default().with_avoid_hazards(false),
+    );
+    assert!(straight.contains(&hurt), "{straight:?}");
+
+    client
+        .send_command("teleport", &format!("{},{},{}", hurt.x, hurt.y, hurt.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the damage", |c| {
+        c.session().player().hp().is_some_and(|hp| hp < 20)
+    })
+    .await;
     client.disconnect().await.unwrap();
 }

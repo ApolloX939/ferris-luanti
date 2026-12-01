@@ -392,6 +392,14 @@ Run on 2026-11-30 against the 5.18.0 `survival` server in `docker/luanti-test` (
 - At the default log level the server logged neither the `/help` nor the row selections. A `verbose` server logs the command (`chat.lua`), and answering a form the server does not consider open is logged as a "possible exploitation attempt" (`Server::handleCommand_InventoryFields`). A mod may log anything.
 - The form was also read in the 5.10.0 source, but not walked on a server older than 5.18.0.
 
+## Node damage and drowning
+
+The server applies both (`PlayerSAO::step`, `server/player_sao.cpp`); the client sends nothing for them.
+
+- Node damage: once a second, the highest `damage_per_second` among the nodes at points from 0.1 above the feet up to 0.1 below the top of the collision box. The node stood on does not count.
+- Drowning: every 2 s, a node with `drowning` above 0 at eye height takes a point of breath, and with no breath left that much health.
+- Seen on the survival test server on 2026-11-30: teleporting into a node with `damage_per_second = 4` lost health. Drowning has not been watched live.
+
 ## Unverified
 
 - Translation: The library reads no translation files (`.tr`, `.po`, `.mo`), so for a client whose language the server translates, the text the library sends back for a button differs from what Luanti would send. Not checked against a live server.

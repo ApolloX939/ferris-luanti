@@ -98,6 +98,24 @@ fn node_at(x: f32, y: f32, z: f32) -> Option<V3s16> {
     })
 }
 
+/// How a node hurts a player who is in it (the server applies both,
+/// `PlayerSAO::step`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hazard {
+    /// Health lost each second with any part of the body in the node.
+    pub damage_per_second: u32,
+    /// With the head in the node, breath runs out, and then this much health
+    /// is lost every two seconds.
+    pub drowning: u8,
+}
+
+impl Hazard {
+    /// Whether the node hurts at all.
+    pub fn is_dangerous(self) -> bool {
+        self.damage_per_second > 0 || self.drowning > 0
+    }
+}
+
 /// What a node does to a body in it or on it (the parts of
 /// `ContentFeatures` that `LocalPlayer::move` reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,6 +135,8 @@ pub struct Medium {
     pub disable_jump: bool,
     /// The `disable_descend` group: no sinking or climbing down.
     pub disable_descend: bool,
+    /// How it hurts.
+    pub hazard: Hazard,
 }
 
 impl Medium {
@@ -124,6 +144,10 @@ impl Medium {
     pub fn of(features: &ContentFeatures) -> Self {
         let group = |name: &str| features.groups.get(name).copied().unwrap_or(0);
         Self {
+            hazard: Hazard {
+                damage_per_second: features.damage_per_second,
+                drowning: features.drowning,
+            },
             liquid_move_physics: features.liquid_move_physics,
             move_resistance: features.move_resistance,
             climbable: features.climbable,

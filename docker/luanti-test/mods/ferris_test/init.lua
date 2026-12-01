@@ -12,6 +12,15 @@ local function floor_node(name, description, tile, groups)
 	})
 end
 
+-- Something to walk into that hurts, and stays where it is put.
+core.register_node("ferris_test:hurt", {
+	description = "Hurts",
+	tiles = { "default_lava.png" },
+	walkable = false,
+	damage_per_second = 4,
+	groups = { cracky = 3 },
+})
+
 floor_node("bouncy", "Bouncy", "default_brick.png", { bouncy = 80 })
 floor_node("no_jump", "No jumping", "default_obsidian.png", { disable_jump = 1 })
 floor_node("no_descend", "No descending", "default_sandstone.png", { disable_descend = 1 })
@@ -42,6 +51,8 @@ local function build_arena()
 	fill({ 7, 1, 0 }, { 7, 5, 0 }, "default:ladder_wood", on_the_east_wall)
 	-- a ledge one node high, to walk into
 	fill({ 12, 1, 11 }, { 12, 1, 11 }, "default:stone")
+	-- a node that hurts whoever is in it
+	fill({ 16, 1, 5 }, { 16, 1, 5 }, "ferris_test:hurt")
 	-- patches of floor
 	fill({ 10, 0, 0 }, { 14, 0, 4 }, "default:ice")
 	fill({ 0, 0, 7 }, { 4, 0, 9 }, "ferris_test:bouncy")

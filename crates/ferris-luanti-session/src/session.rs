@@ -1796,6 +1796,17 @@ impl<A: AuthProvider> Session<A> {
         Ok(())
     }
 
+    /// How the node at `pos` hurts a player in it, which
+    /// [`Hazard::is_dangerous`](crate::physics::Hazard::is_dangerous) sums
+    /// up. `None` if the node is not known: its part of the map is not
+    /// loaded, or there is no definition for it. Only the node's definition
+    /// counts: damage a mod deals from its own code does not show.
+    pub fn hazard_at(&self, pos: V3s16) -> Option<crate::physics::Hazard> {
+        let node = self.world.node(pos)?;
+        let features = self.content.node_defs.as_ref()?.get(node.content).ok()??;
+        Some(physics::Medium::of(&features).hazard)
+    }
+
     /// Finds a way on foot from where the player is to the node `to` (where
     /// the feet should be), as the nodes to stand on in turn; see
     /// [`path`](crate::path) for what it can do. Follow it with a
@@ -6293,6 +6304,22 @@ Item a:b",
         feed(&mut s, &ToClient::Movement(m).encode().unwrap());
         let p = s.physics_params();
         assert_eq!((p.fast_speed, p.acceleration_fast), (15.0, 80.0));
+    }
+
+    #[test]
+    fn a_hazard_is_unknown_without_the_map_or_its_definitions() {
+        let mut s = ready();
+        let at = V3s16 { x: 3, y: 8, z: 3 };
+        assert_eq!(s.hazard_at(at), None);
+        // a node the definitions say nothing about stays unknown
+        let block = MapBlock::filled(Node::new(5000));
+        let data = ToClient::BlockData {
+            pos: v(0, 0, 0),
+            data: block.encode_network(),
+        };
+        feed(&mut s, &data.encode().unwrap());
+        assert!(s.world().node(at).is_some());
+        assert_eq!(s.hazard_at(at), None);
     }
 
     #[test]
