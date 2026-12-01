@@ -788,6 +788,13 @@ impl<A: AuthProvider> Client<A> {
         Ok(())
     }
 
+    /// Comes back to life after dying. See [`Session::respawn`].
+    pub async fn respawn(&mut self) -> Result<(), ClientError> {
+        self.session.respawn()?;
+        self.send_pending().await?;
+        Ok(())
+    }
+
     /// Sends the answer to a form the server showed. See
     /// [`Session::send_form_fields`].
     pub async fn send_form_fields(

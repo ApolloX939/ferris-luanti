@@ -58,6 +58,9 @@ use crate::media_cache::{MediaCache, sha1_of};
 use crate::player::Player;
 use crate::world::{ActiveObject, World};
 
+/// The name of the form that is the death screen (`builtin/game/death_screen.lua`).
+const DEATH_FORMNAME: &str = "__builtin:death";
+
 /// The formspec language version Ferris Luanti reports in `CLIENT_READY`. Ferris Luanti
 /// does not render formspecs, so it asks for the oldest (1), which is what
 /// the server assumes for clients that send none (`handleCommand_ClientReady`,
@@ -230,6 +233,9 @@ pub enum InteractError {
     /// gave ([`Session::hotbar_size`]), or before the `main` list has been
     /// sent. The server ignores such a selection, so it is not sent.
     NoSuchSlot,
+    /// The player is not dead, so there is nothing to respawn from. The
+    /// server would ignore the answer.
+    NotDead,
 }
 
 impl fmt::Display for InteractError {
@@ -239,6 +245,7 @@ impl fmt::Display for InteractError {
             Self::NoPosition => "the server has not placed the player yet",
             Self::BadAction => "the request cannot be sent (a name is not valid, or too much text)",
             Self::NoSuchSlot => "that hotbar slot does not exist",
+            Self::NotDead => "the player is not dead",
         })
     }
 }
@@ -693,6 +700,10 @@ pub enum Event {
         /// The formspec text; empty to close.
         formspec: String,
     },
+    /// The player is dead: the server showed its death screen, on dying or on
+    /// joining with no health left. It follows the [`Event::ShowFormspec`] of
+    /// that screen. Call [`Session::respawn`] to come back.
+    Died,
     /// A node's metadata arrived or changed and was stored in
     /// [`Session::world`] ([`World::metadata`](crate::world::World::metadata)).
     /// The server says so for single nodes (`TOCLIENT_NODEMETA_CHANGED`), or
@@ -1905,6 +1916,22 @@ impl<A: AuthProvider> Session<A> {
         })
     }
 
+    /// Comes back to life after [`Event::Died`], as the death screen's button
+    /// does. The server answers with the new health and position. Fails with
+    /// [`InteractError::NotDead`] unless the health is 0.
+    pub fn respawn(&mut self) -> Result<(), InteractError> {
+        if self.state != State::Ready {
+            return Err(InteractError::NotJoined);
+        }
+        if self.player.hp() != Some(0) {
+            return Err(InteractError::NotDead);
+        }
+        let fields = ["btn_respawn", "quit"]
+            .map(|name| (name.to_string(), "true".to_string()))
+            .into();
+        self.send_form_fields(DEATH_FORMNAME, &Submission { fields })
+    }
+
     /// Sends the answer to a node's form ([`node_formspec`](Self::node_formspec)).
     /// The server needs the `interact` privilege and the node within the
     /// reach of the wielded item ([`Session::in_reach`]).
@@ -2420,8 +2447,12 @@ impl<A: AuthProvider> Session<A> {
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::ShowFormspec { formspec, formname }) => {
+                let died = formname == DEATH_FORMNAME && !formspec.is_empty();
                 self.events
                     .push_back(Event::ShowFormspec { formname, formspec });
+                if died {
+                    self.events.push_back(Event::Died);
+                }
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::InventoryFormspec(text)) => {
@@ -6425,6 +6456,63 @@ Item a:b",
         assert_eq!(r.u16().unwrap(), 0x3c);
         assert_eq!(r.text().unwrap(), "mod:ask");
         assert_eq!(r.u16().unwrap(), 3, "name, ok and quit");
+    }
+
+    fn show_death_form(s: &mut Session<FakeAuth>) {
+        feed(
+            s,
+            &ToClient::ShowFormspec {
+                formspec: "size[11,5.5]button_exit[4,3;3,0.5;btn_respawn;Respawn]".into(),
+                formname: "__builtin:death".into(),
+            }
+            .encode()
+            .unwrap(),
+        );
+    }
+
+    fn set_hp(s: &mut Session<FakeAuth>, hp: u16) {
+        let message = ToClient::Hp {
+            hp,
+            damage_effect: true,
+        };
+        feed(s, &message.encode().unwrap());
+    }
+
+    #[test]
+    fn the_death_form_is_reported_as_a_death_too() {
+        let mut s = ready();
+        events(&mut s);
+        show_death_form(&mut s);
+        assert!(matches!(
+            &events(&mut s)[..],
+            [Event::ShowFormspec { .. }, Event::Died]
+        ));
+    }
+
+    #[test]
+    fn respawning_answers_the_death_form() {
+        let mut s = ready();
+        set_hp(&mut s, 0);
+        show_death_form(&mut s);
+        drain(&mut s);
+        s.respawn().unwrap();
+        let sent = drain(&mut s);
+        assert_eq!(sent.len(), 1);
+        let mut r = ferris_luanti_proto::wire::Reader::new(&sent[0].payload);
+        assert_eq!(r.u16().unwrap(), 0x3c);
+        assert_eq!(r.text().unwrap(), "__builtin:death");
+        assert_eq!(r.u16().unwrap(), 2, "btn_respawn and quit");
+    }
+
+    #[test]
+    fn respawning_is_refused_unless_dead_and_joined() {
+        let mut s = ready();
+        drain(&mut s);
+        assert_eq!(s.respawn(), Err(InteractError::NotDead));
+        set_hp(&mut s, 5);
+        assert_eq!(s.respawn(), Err(InteractError::NotDead));
+        assert!(drain(&mut s).is_empty());
+        assert_eq!(joining().respawn(), Err(InteractError::NotJoined));
     }
 
     #[test]

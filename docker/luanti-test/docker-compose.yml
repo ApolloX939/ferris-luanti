@@ -1,11 +1,12 @@
-# Throwaway Luanti 5.18.0 server for Ferris Luanti's integration tests.
+# Throwaway Luanti 5.18.0 servers for Ferris Luanti's integration tests: one in
+# creative mode with damage off, and one for survival.
 #
-# It listens on 127.0.0.1:30010/udp only, does not announce itself, and keeps
-# its world in memory, so it starts fresh every time.
+# They listen on 127.0.0.1 only (30010/udp and 30011/udp), do not announce
+# themselves, and keep their worlds in memory, so they start fresh every time.
 name: ferris-luanti-test
 
 services:
-    luanti:
+    luanti: &server
         image: ghcr.io/luanti-org/luanti:5.18.0
         entrypoint:
             - sh
@@ -31,3 +32,13 @@ services:
         logging:
             options:
                 max-size: 2m
+
+    survival:
+        <<: *server
+        ports:
+            - "127.0.0.1:30011:30000/udp"
+        volumes:
+            - ./minetest-survival.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./mods:/mods:ro
+            - ./world.mt:/world.mt:ro

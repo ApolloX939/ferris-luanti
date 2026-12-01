@@ -266,3 +266,13 @@ core.register_chatcommand("ft_physics", {
 		return true, "ferris_test: physics set"
 	end,
 })
+
+core.register_chatcommand("ft_hurt", {
+	params = "<points>",
+	description = "Take that many health points from yourself",
+	func = function(name, param)
+		local player = core.get_player_by_name(name)
+		player:set_hp(math.max(0, player:get_hp() - (tonumber(param) or 1)))
+		return true, "ferris_test: hurt"
+	end,
+})

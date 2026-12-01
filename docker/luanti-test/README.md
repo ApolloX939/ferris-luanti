@@ -1,6 +1,6 @@
 # Luanti Test Server
 
-A throwaway Luanti 5.18.0 server for Ferris Luanti's integration tests. It is separate from any real server: a flat, bare world (stone up to height 8, nothing on it, set in `minetest.conf`), `minetest_game` and the test-only mod in `mods/ferris_test`, not announced, and published on `127.0.0.1:30010/udp` only.
+Throwaway Luanti 5.18.0 servers for Ferris Luanti's integration tests, separate from any real server. The main one has a flat, bare world (stone up to height 8, nothing on it, set in `minetest.conf`), `minetest_game` and the test-only mod in `mods/ferris_test`, is not announced, and is published on `127.0.0.1:30010/udp` only. The `survival` one (`minetest-survival.conf`, `127.0.0.1:30011/udp`) is the same but with damage on and creative mode off.
 
 ## One-time setup
 
@@ -31,6 +31,7 @@ The world is kept in memory, so stopping the server resets it.
 - `/ft_model spawn|dress|faster|stop|remove` makes a model with a child
   attached to it and changes its texture modifier, sprite, a bone and its
   animation tracks.
+- `/ft_hurt N` takes N health points from you.
 - `/ft_hotbar N` sets how many slots your hotbar has.
 - `/ft_inventory N` puts that much dirt in a detached inventory of yours, `ferris_test_<name>`, and `/ft_inventory remove` removes it.
 - `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
@@ -42,6 +43,7 @@ Integration tests are opt-in and need this server running. Run them one at a tim
 
 ```sh
 cargo test -p ferris-luanti-session --test server -- --ignored --test-threads=1
+cargo test -p ferris-luanti-session --test survival -- --ignored --test-threads=1
 ```
 
-Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`).
+Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`), and `FERRIS_LUANTI_SURVIVAL_SERVER` for the survival one (default `127.0.0.1:30011`).
