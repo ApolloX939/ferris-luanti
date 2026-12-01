@@ -73,35 +73,41 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - **done, 2026-11-30** Join, leave, kicks and access denial (from alternate source)
 - **done, 2026-11-30** `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing (from alternate source)
 - **done, 2026-11-30** Reconnect policy: what to retry, how often, never after a ban (from alternate source)
+- **done, 2026-11-30** Start the `ferris-luanti` facade: re-exports, prelude, guide and examples (from alternate source)
 
 ### 4. Chat
 
-- Send and receive chat, and issue chat commands (from alternate source)
+- **done, 2026-11-30** Send and receive chat, and issue chat commands (from alternate source)
 - Parse command replies into usable results
 
 ### 5. World and movement
 
-- Map blocks, nodes and node metadata (from alternate source)
-- Walking, gravity, collision, climbing and swimming (from alternate source)
-- Pathfinder (from alternate source)
+- **done, 2026-11-30** Map blocks, nodes and node metadata (from alternate source)
+- **done, 2026-11-30** Walking, gravity, collision, climbing and swimming (from alternate source)
+- **done, 2026-11-30** Pathfinder (from alternate source)
 
 ### 6. Inventory and interaction
 
-- View and change inventories, including chests (from alternate source)
+- **done, 2026-11-30** View and change inventories, including chests (from alternate source)
 - Dig, place and use, with tool timing (from alternate source)
-- Craft (from alternate source)
+  - Dig and place pass live. Left: a test for using items, and trying use and non-creative dig times on a live server
+- **done, 2026-11-30** Craft (from alternate source)
+  - Unit tests only, not yet crafted on a live server
 
 ### 7. Formspecs
 
-- Parse, answer and send formspecs (from alternate source)
+- **done, 2026-11-30** Parse, answer and send formspecs (from alternate source)
 - Translation files: `.tr`, `.po` and `.mo`, with plural forms
 
 ### 8. Entities and survival
 
-- Track objects and other players (from alternate source)
+- **done, 2026-11-30** Track objects and other players (from alternate source)
 - Punch and interact with entities, checked against a live server (partly from alternate source)
+  - Punching is written and unit-tested. Left: the live check
 - Health, breath, damage, death and respawn (from alternate source)
+  - Health and breath are unit-tested. Left: death and respawn (only possible by answering the death form, untested), and a live test with damage on
 - Report hazards from node definitions
+  - The definitions are decoded, including damage per second. Nothing reports hazards yet
 - Learn which entities are hostile by observation
 
 ### 9. Long-term memory
@@ -126,6 +132,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 ### 12. Bindings
 
+- Review the `ferris-luanti` facade's public API
 - Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
 - Python wheels (partly from alternate source)
 - Go: helper process and Go package
