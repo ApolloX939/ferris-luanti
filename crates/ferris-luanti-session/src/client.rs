@@ -36,6 +36,7 @@ use crate::command::{
     CommandInfo, CommandReply, HELP_FORMNAME, HelpError, ReplyTiming, help_description,
     help_entries, reply_line,
 };
+use crate::hostility::Hostility;
 use crate::http_media::{self, Msg};
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -432,7 +433,10 @@ impl<A: AuthProvider> Client<A> {
         // nothing is awaited from here on, so a dropped call loses nothing
         let config = self.session.config().clone();
         if let Some(retry) = self.retry.as_mut() {
-            self.session = Session::new(config, (retry.auth)(), start.elapsed())?;
+            let mut session = Session::new(config, (retry.auth)(), start.elapsed())?;
+            // what was learned about attackers is still true
+            session.hostility = std::mem::take(&mut self.session.hostility);
+            self.session = session;
             self.transport = transport;
             self.start = start;
             retry.due = None;
@@ -443,6 +447,12 @@ impl<A: AuthProvider> Client<A> {
     /// The handshake session.
     pub fn session(&self) -> &Session<A> {
         &self.session
+    }
+
+    /// To say what is known about which entities attack, or restore what was
+    /// saved. It is kept across reconnects. See [`Session::hostility`].
+    pub fn hostility_mut(&mut self) -> &mut Hostility {
+        self.session.hostility_mut()
     }
 
     /// The transport.
@@ -1256,6 +1266,7 @@ mod tests {
 
     // ---- reconnecting ------------------------------------------------------
 
+    use crate::hostility::{Subject, Verdict};
     use crate::reconnect::{Reconnect, ReconnectCause};
     use std::net::SocketAddr;
 
@@ -1348,6 +1359,18 @@ mod tests {
             attempts,
             delay: DELAY,
         }
+    }
+
+    #[tokio::test]
+    async fn what_was_learned_about_hostiles_survives_a_reconnect() {
+        let server = Rejoinable::new().await;
+        let mut client = server.client(on_request(1)).await;
+        let zombie = Subject::Entity("mobs:zombie".into());
+        client
+            .hostility_mut()
+            .mark(zombie.clone(), Verdict::Hostile);
+        client.rejoin().await.unwrap();
+        assert!(client.session().hostility().is_hostile(&zombie));
     }
 
     #[tokio::test]

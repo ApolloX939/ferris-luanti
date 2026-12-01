@@ -49,6 +49,7 @@
 //! | The map and other players | [`world::World`]: nodes, [`world::ActiveObject`]s, the player list |
 //! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
+//! | What attacks | [`Session::hostility`], [`Session::is_hostile_object`], [`Event::UnexplainedDamage`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
 //! | Menus (formspecs) | [`Event::ShowFormspec`], [`Session::open_form`], [`proto::formspec::Form`] |
@@ -91,7 +92,7 @@ pub use ferris_luanti_proto as proto;
 pub use ferris_luanti_session::client::{self, Client, ClientError};
 pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaPolicy, Session};
 pub use ferris_luanti_session::{
-    command, media_cache, net, path, physics, player, reconnect, srp, world,
+    command, hostility, media_cache, net, path, physics, player, reconnect, srp, world,
 };
 
 /// The names most programs want, for `use ferris_luanti::prelude::*;`.
@@ -107,6 +108,7 @@ pub mod prelude {
     pub use ferris_luanti_session::command::{
         CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
     };
+    pub use ferris_luanti_session::hostility::{Hostility, Subject, Verdict};
     pub use ferris_luanti_session::path::PathOptions;
     pub use ferris_luanti_session::physics::{Hazard, WalkInput};
     pub use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};

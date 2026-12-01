@@ -107,13 +107,16 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - **done, 2026-11-30** Report hazards from node definitions
   - `hazard_at` reports damage and drowning, and the pathfinder keeps out of them by default. Contact damage that a mod deals from its own code does not show
 - **done, 2026-11-30** Report fall damage to the server, as a player's client does
-- Learn which entities are hostile by observation
+- **done, 2026-11-30** Learn which entities are hostile by observation
+  - Unexplained damage is blamed on what is near, shared between suspects, per registered name or player name, kept in memory. Something often near when the player is hurt gathers blame too
+  - Saving what was learned belongs to long-term memory (step 9)
 
 ### 9. Long-term memory
 
 - Storage interface with SQLite and PostgreSQL backends
 - Remember the world, and let the pathfinder use it
 - Remember inventories by location
+- Remember which entities and players are hostile
 
 ### 10. Mods and games
 

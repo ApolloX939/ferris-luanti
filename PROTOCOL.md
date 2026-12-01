@@ -408,6 +408,11 @@ The **client** decides it (`ClientEnvironment::step`) and reports it with `TOSER
 - `factor` is `(1 + node/100) * (1 + player/100)` from the `fall_damage_add_percent` group of the node landed on and of the player's armor groups; landing on an object it is 1. An `immortal` armor group takes none.
 - Seen on the survival test server on 2026-11-30: a fall of about 12 nodes was accepted and cost health, one under 5 nodes cost none.
 
+## What attacks
+
+- The server tells a hurt client its health and whether to show the effect (`TOCLIENT_HP`); no message names an attacker. Its log does for punches (`PlayerSAO::punch`), which a client cannot read.
+- An entity's announcement carries its registered name (`LuaEntitySAO::getClientInitializationData`, 5.10.0 and 5.18.0). Seen live with the test mod's entities.
+
 ## Unverified
 
 - Translation: The library reads no translation files (`.tr`, `.po`, `.mo`), so for a client whose language the server translates, the text the library sends back for a button differs from what Luanti would send. Not checked against a live server.

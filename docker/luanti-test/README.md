@@ -32,6 +32,7 @@ The world is kept in memory, so stopping the server resets it.
   attached to it and changes its texture modifier, sprite, a bone and its
   animation tracks.
 - `/ft_hurt N` takes N health points from you.
+- `/ft_target` puts a target to punch or right-click by you, and `/ft_biter` a mob that bites for half a minute.
 - `/ft_hotbar N` sets how many slots your hotbar has.
 - `/ft_inventory N` puts that much dirt in a detached inventory of yours, `ferris_test_<name>`, and `/ft_inventory remove` removes it.
 - `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
