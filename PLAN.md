@@ -41,6 +41,7 @@ There will also be bindings for other programming languages:
   - `ferris-luanti`: the crate programs depend on
   - `ferris-luanti-python` and `ferris-luanti-ipc`: bindings
   - `ferris-luanti-client`: the viewer
+- **Language:** English only. Support for other languages is separate from this roadmap
 - **Newer servers:** servers newer than 5.18 are allowed, but expect undefined behavior (it might also work just fine)
 - **License:** `MIT OR Apache-2.0`
 - **First release:** waits until everything in the roadmap is done
@@ -96,7 +97,6 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 ### 7. Formspecs
 
 - **done, 2026-11-30** Parse, answer and send formspecs (from alternate source)
-- Translation files: `.tr`, `.po` and `.mo`, with plural forms
 
 ### 8. Entities and survival
 
@@ -147,3 +147,9 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - API guide and crate documentation (partly from alternate source)
 - Fuzz the decoders
 - Publish to crates.io and PyPI
+
+## Separate From the Roadmap
+
+Not planned as part of this project's roadmap, so the first release does not wait for it.
+
+- Other languages: reading the server's translation files (`.tr`, `.po` and `.mo`, with plural forms)
