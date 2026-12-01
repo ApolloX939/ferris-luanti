@@ -428,6 +428,56 @@ impl<'a, A: AuthProvider> UnifiedInventory<'a, A> {
             .send_inventory_fields(&[("craftguide_craft_1", "1")])
             .await
     }
+
+    /// Presses a button that `unified_inventory_plus` adds to the craft page.
+    /// The server then sends the inventory, if anything changed.
+    async fn press_on_craft_page(
+        &mut self,
+        button: &str,
+        timing: ReplyTiming,
+    ) -> Result<(), ClientError> {
+        self.form()?;
+        let craft_page = |form: &str| form.contains("list[current_player;craft;");
+        let form = self
+            .client
+            .inventory_form_after(&[("craft", "")], timing, craft_page)
+            .await?;
+        // the mod may be missing, and a server may turn each button off
+        let wanted = format!(";{button};");
+        if !form.contains(&wanted) {
+            return Err(ModError::NotAvailable.into());
+        }
+        self.client.send_inventory_fields(&[(button, "")]).await
+    }
+
+    /// `unified_inventory_plus`: crafts what is in the grid as often as it
+    /// can, into the main inventory.
+    pub async fn craft_all(&mut self, timing: ReplyTiming) -> Result<(), ClientError> {
+        self.press_on_craft_page("craft_craftall", timing).await
+    }
+
+    /// `unified_inventory_plus`: returns the grid's items to the inventory.
+    pub async fn clear_craft_grid(&mut self, timing: ReplyTiming) -> Result<(), ClientError> {
+        self.press_on_craft_page("craft_clear", timing).await
+    }
+
+    /// `unified_inventory_plus`: turns the grid a quarter clockwise.
+    pub async fn rotate_craft_grid(&mut self, timing: ReplyTiming) -> Result<(), ClientError> {
+        self.press_on_craft_page("craft_rotate", timing).await
+    }
+
+    /// `unified_inventory_plus`: spreads the grid's items, which must be all
+    /// of one kind, over the cells of a pattern. Patterns count from 1 in the
+    /// mod's order, which a server may change: 1 is the first cell, 3 the
+    /// whole grid and 4 the top row.
+    pub async fn organize_craft_grid(
+        &mut self,
+        pattern: u8,
+        timing: ReplyTiming,
+    ) -> Result<(), ClientError> {
+        let button = format!("craft_organize_{pattern}");
+        self.press_on_craft_page(&button, timing).await
+    }
 }
 
 #[cfg(test)]

@@ -1963,6 +1963,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_craft_page_without_the_plus_buttons_is_told_apart() {
+        use ferris_luanti_proto::message::ToClient;
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            // the inventory mod's craft page alone
+            let page = ToClient::InventoryFormspec(
+                "list[current_player;craft;0,0;3,3;]image_button[0,1;1,1;x.png;searchbutton;]"
+                    .into(),
+            );
+            server.send(0, &page.encode().unwrap(), true).await.unwrap();
+            server_says(&mut server, "go").await;
+            server
+        });
+        client.wait_ready().await.unwrap();
+        while !matches!(client.next_event().await.unwrap(), Some(Event::Chat { .. })) {}
+        let error = client
+            .unified_inventory()
+            .craft_all(quick())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ClientError::Mod(ModError::NotAvailable)));
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn listing_commands_walks_every_row_of_the_help_form() {
         let (mut client, mut server) = pair().await;
         let server_task = tokio::spawn(async move {

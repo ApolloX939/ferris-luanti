@@ -207,3 +207,112 @@ async fn live_the_guide_fills_the_craft_grid() {
     .await;
     client.disconnect().await.unwrap();
 }
+
+/// The craft grid as (name, count) per slot, empty slots as ("", 0).
+fn grid(client: &TestClient) -> Vec<(String, u16)> {
+    client
+        .session()
+        .inventory()
+        .list("craft")
+        .map(|list| {
+            list.items
+                .iter()
+                .map(|i| {
+                    if i.is_empty() {
+                        (String::new(), 0)
+                    } else {
+                        (i.name.clone(), i.count)
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn counts(client: &TestClient) -> Vec<u16> {
+    grid(client).iter().map(|(_, count)| *count).collect()
+}
+
+/// Gives `stack` and puts it in the first slot of the craft grid.
+async fn into_grid(client: &mut TestClient, stack: &str, count: u16) {
+    client.send_command("giveme", stack).await.unwrap();
+    wait_until(client, |c| {
+        c.session()
+            .inventory()
+            .item("main", 0)
+            .is_some_and(|i| i.count == count)
+    })
+    .await;
+    client.move_items(0, "main", 0, "craft", 0).await.unwrap();
+    wait_until(client, |c| counts(c).first() == Some(&count)).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the unified_inventory server"]
+async fn live_the_plus_buttons_organize_rotate_and_clear_the_grid() {
+    let mut client = join("plus").await;
+    let timing = ReplyTiming::default();
+    into_grid(&mut client, "default:cobble 4", 4).await;
+
+    // the fourth pattern is the top row
+    client
+        .unified_inventory()
+        .organize_craft_grid(4, timing)
+        .await
+        .unwrap();
+    wait_until(&mut client, |c| counts(c)[..4] == [2, 1, 1, 0]).await;
+
+    // a turn clockwise moves the top row to the right column
+    client
+        .unified_inventory()
+        .rotate_craft_grid(timing)
+        .await
+        .unwrap();
+    wait_until(&mut client, |c| counts(c) == [0, 0, 2, 0, 0, 1, 0, 0, 1]).await;
+
+    client
+        .unified_inventory()
+        .clear_craft_grid(timing)
+        .await
+        .unwrap();
+    wait_until(&mut client, |c| {
+        counts(c).iter().all(|&n| n == 0)
+            && c.session()
+                .inventory()
+                .item("main", 0)
+                .is_some_and(|i| i.count == 4)
+    })
+    .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the unified_inventory server"]
+async fn live_craft_all_uses_up_the_grid() {
+    let mut client = join("all").await;
+    into_grid(&mut client, "default:tree 3", 3).await;
+    wait_until(&mut client, |c| {
+        c.session()
+            .inventory()
+            .item("craftpreview", 0)
+            .is_some_and(|i| i.name == "default:wood")
+    })
+    .await;
+    client
+        .unified_inventory()
+        .craft_all(ReplyTiming::default())
+        .await
+        .unwrap();
+    wait_until(&mut client, |c| {
+        let planks = c.session().inventory().list("main").map_or(0, |list| {
+            list.items
+                .iter()
+                .filter(|i| i.name == "default:wood")
+                .map(|i| u32::from(i.count))
+                .sum()
+        });
+        planks == 12 && counts(c).iter().all(|&n| n == 0)
+    })
+    .await;
+    client.disconnect().await.unwrap();
+}
