@@ -13,4 +13,5 @@ pub mod object;
 #[allow(dead_code)] // until every module that uses it is ported
 mod testutil;
 pub mod text;
+pub mod transport;
 pub mod wire;
