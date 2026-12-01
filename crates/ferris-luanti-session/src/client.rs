@@ -167,6 +167,19 @@ pub struct Client<A> {
     /// Events read while collecting a command's answers, for
     /// [`Client::next_event`] to return first.
     held: VecDeque<Event>,
+    /// Set by [`Client::set_observer`].
+    observer: Option<Observer<A>>,
+}
+
+type Observing<A> = dyn FnMut(&Session<A>, &Event) + Send;
+
+/// Called with each event as it is read from the connection.
+struct Observer<A>(Box<Observing<A>>);
+
+impl<A> fmt::Debug for Observer<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Observer")
+    }
 }
 
 /// What reconnecting needs to keep.
@@ -281,6 +294,7 @@ impl<A: AuthProvider> Client<A> {
             http: None,
             retry: None,
             held: VecDeque::new(),
+            observer: None,
         })
     }
 
@@ -543,8 +557,27 @@ impl<A: AuthProvider> Client<A> {
         self.read_event().await
     }
 
+    /// Has `observer` called with every event once, as it is read from the
+    /// connection, with the session as it is then: before
+    /// [`next_event`](Self::next_event) returns it, and also for events read
+    /// while an action such as [`run_command`](Self::run_command) waits.
+    /// It runs on the connection's task, so it should be quick. It replaces
+    /// any observer set before.
+    pub fn set_observer(&mut self, observer: impl FnMut(&Session<A>, &Event) + Send + 'static) {
+        self.observer = Some(Observer(Box::new(observer)));
+    }
+
     /// The next event from the connection, past any held ones.
     async fn read_event(&mut self) -> Result<Option<Event>, ClientError> {
+        let outcome = self.next_of_connection().await;
+        if let (Ok(Some(event)), Some(observer)) = (&outcome, self.observer.as_mut()) {
+            (observer.0)(&self.session, event);
+        }
+        outcome
+    }
+
+    /// [`read_event`](Self::read_event), before the observer sees it.
+    async fn next_of_connection(&mut self) -> Result<Option<Event>, ClientError> {
         loop {
             if let Some(event) = self.retry.as_mut().and_then(|r| r.announce.take()) {
                 return Ok(Some(event));
@@ -1767,6 +1800,36 @@ mod tests {
     const HELP: &str = "tablecolumns[color;tree;text;text]\
         table[0,0;9,9;list;#FFF,0,Command,Parameters,#7AF,0,*builtin*,,\
         #7F7,1,help,all,#BBB,1,ban,name;0]";
+
+    #[tokio::test]
+    async fn an_observer_sees_every_event_once_as_it_is_read() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            assert_eq!(server_recv(&mut server).await[..2], [0x00, 0x32]);
+            server_says(&mut server, "noted").await;
+            server
+        });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = seen.clone();
+        client.set_observer(move |session, event| {
+            if let Event::Chat { message, .. } = event {
+                into.lock()
+                    .unwrap()
+                    .push((session.state(), message.clone()));
+            }
+        });
+        client.wait_ready().await.unwrap();
+        client.run_command("thing", "", quick()).await.unwrap();
+        // the line was held by run_command, and is read again here
+        loop {
+            if let Some(Event::Chat { .. }) = client.next_event().await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(*seen.lock().unwrap(), [(State::Ready, "noted".to_string())]);
+        server_task.await.unwrap();
+    }
 
     #[tokio::test]
     async fn listing_commands_walks_every_row_of_the_help_form() {
