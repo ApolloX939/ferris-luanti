@@ -100,8 +100,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 ### 8. Entities and survival
 
 - **done, 2026-11-30** Track objects and other players (from alternate source)
-- Punch and interact with entities, checked against a live server (partly from alternate source)
-  - Punching passes live. Left: right-clicking an entity, which has no method yet
+- **done, 2026-11-30** Punch and interact with entities, checked against a live server (partly from alternate source)
 - **done, 2026-11-30** Health, breath, damage, death and respawn (partly from alternate source)
   - Breath is only unit-tested
 - Report hazards from node definitions

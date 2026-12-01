@@ -788,6 +788,23 @@ impl<A: AuthProvider> Client<A> {
         Ok(())
     }
 
+    /// Right-clicks an object. See [`Session::interact_object`].
+    pub async fn interact_object(&mut self, object_id: u16) -> Result<(), ClientError> {
+        self.session.interact_object(object_id)?;
+        self.send_pending().await?;
+        Ok(())
+    }
+
+    /// Uses the wielded item. See [`Session::use_item`].
+    pub async fn use_item(
+        &mut self,
+        pointed: ferris_luanti_proto::message::PointedThing,
+    ) -> Result<(), ClientError> {
+        self.session.use_item(pointed)?;
+        self.send_pending().await?;
+        Ok(())
+    }
+
     /// Comes back to life after dying. See [`Session::respawn`].
     pub async fn respawn(&mut self) -> Result<(), ClientError> {
         self.session.respawn()?;

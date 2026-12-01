@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use ferris_luanti_proto::message::{InteractAction, PointedThing};
+use ferris_luanti_proto::message::PointedThing;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
@@ -162,10 +162,7 @@ async fn live_using_an_apple_eats_it_and_heals() {
     .await;
     give(&mut client, "default:apple 2", "default:apple", 2).await;
 
-    client
-        .interact(InteractAction::Use, PointedThing::Nothing)
-        .await
-        .unwrap();
+    client.use_item(PointedThing::Nothing).await.unwrap();
     wait_until(&mut client, "the meal", |c| {
         c.session().player().hp() == Some(17) && holds(c, "main", 0, "default:apple", 1)
     })
@@ -193,6 +190,39 @@ async fn live_a_punch_reaches_an_entity() {
         loop {
             if let Event::Chat { message, .. } = client.next_event().await.unwrap().unwrap()
                 && message.contains("ferris_test: punched with default:stick")
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the target never felt it");
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the survival test server"]
+async fn live_a_right_click_reaches_an_entity() {
+    let mut client = join("click").await;
+    give(&mut client, "default:stick", "default:stick", 1).await;
+    let target = |c: &TestClient| {
+        c.session()
+            .world()
+            .objects()
+            .find(|o| o.name == "ferris_test:target")
+            .map(|o| o.id)
+    };
+    client.send_command("ft_target", "").await.unwrap();
+    wait_until(&mut client, "the target", |c| target(c).is_some()).await;
+
+    client
+        .interact_object(target(&client).unwrap())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            if let Event::Chat { message, .. } = client.next_event().await.unwrap().unwrap()
+                && message.contains("ferris_test: right-clicked with default:stick")
             {
                 return;
             }

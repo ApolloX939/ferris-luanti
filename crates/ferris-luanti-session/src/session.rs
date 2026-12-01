@@ -2051,8 +2051,14 @@ impl<A: AuthProvider> Session<A> {
         )
     }
 
-    /// Uses the wielded item on what is pointed at (right click on a node
-    /// or object).
+    /// Right-clicks an object, such as a mob or a boat: the server runs the
+    /// object's own response, with the wielded item.
+    pub fn interact_object(&mut self, object_id: u16) -> Result<(), InteractError> {
+        self.interact(InteractAction::Place, PointedThing::Object(object_id))
+    }
+
+    /// Uses the wielded item on what is pointed at, as a left click does with
+    /// an item that has a use of its own (such as food).
     pub fn use_item(&mut self, pointed: PointedThing) -> Result<(), InteractError> {
         self.interact(InteractAction::Use, pointed)
     }
@@ -5175,6 +5181,18 @@ mod tests {
         assert_eq!(interact(4).2, PointedThing::Nothing);
         assert_eq!(interact(4).0, 5);
         assert_eq!(s.player().wield_index(), 2);
+
+        // a right click on an object is a placement pointed at it
+        s.interact_object(9).unwrap();
+        let sent = sent_payloads(&mut s);
+        let mut r = ferris_luanti_proto::wire::Reader::new(&sent[0]);
+        assert_eq!(r.u16().unwrap(), 0x39);
+        assert_eq!(r.u8().unwrap(), 3);
+        assert_eq!(r.u16().unwrap(), 2);
+        assert_eq!(
+            PointedThing::decode(r.long_string().unwrap()).unwrap(),
+            PointedThing::Object(9)
+        );
     }
 
     #[test]

@@ -382,6 +382,7 @@ Run on 2026-11-30 against the 5.18.0 `survival` server in `docker/luanti-test` (
 - Crafting: with a tree in the `craft` list the preview shows four planks, and a `Craft` action moves them to `craftresult` and uses the tree up.
 - `USE` pointed at nothing, holding an apple, eats one and heals.
 - Punching an entity (`START_DIGGING` pointed at the object) reaches its `on_punch`, with the wielded item.
+- Right-clicking an entity (`PLACE` pointed at the object) reaches its `on_rightclick`.
 - Digging stone with a wooden pickaxe in the computed time is accepted: the node is removed, cobble arrives and the tool wears.
 
 ## Unverified

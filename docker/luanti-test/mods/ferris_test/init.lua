@@ -277,7 +277,8 @@ core.register_chatcommand("ft_hurt", {
 	end,
 })
 
--- A target that says who punched it and with what, and takes no harm.
+-- A target that says it was punched or right-clicked and with what, and takes
+-- no harm.
 core.register_entity("ferris_test:target", {
 	initial_properties = {
 		visual = "cube",
@@ -293,10 +294,14 @@ core.register_entity("ferris_test:target", {
 			puncher:get_wielded_item():get_name())
 		return true
 	end,
+	on_rightclick = function(_, clicker)
+		core.chat_send_player(clicker:get_player_name(), "ferris_test: right-clicked with " ..
+			clicker:get_wielded_item():get_name())
+	end,
 })
 
 core.register_chatcommand("ft_target", {
-	description = "Put a target to punch two nodes east of you",
+	description = "Put a target to punch or right-click two nodes east of you",
 	func = function(name)
 		local pos = core.get_player_by_name(name):get_pos():offset(2, 1, 0)
 		core.add_entity(pos, "ferris_test:target")
