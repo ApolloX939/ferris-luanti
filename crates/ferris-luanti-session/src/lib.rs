@@ -11,3 +11,4 @@ pub mod physics;
 pub mod player;
 pub mod reconnect;
 pub mod transport;
+pub mod world;
