@@ -20,6 +20,7 @@ pub const HEADER_LEN: usize = 7;
 
 /// Errors produced while decoding a packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DecodeError {
     /// The input ended before the packet was complete.
     Truncated,
@@ -49,6 +50,7 @@ impl std::error::Error for DecodeError {}
 
 /// A control message.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Control {
     /// Acknowledges a reliable packet by sequence number.
     Ack(u16),
@@ -62,6 +64,7 @@ pub enum Control {
 
 /// The body of a packet, after the fixed header.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Body {
     /// Control message.
     Control(Control),
@@ -89,6 +92,7 @@ pub enum Body {
 
 /// A complete transport packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Packet {
     /// Peer id of the sender.
     pub peer_id: u16,

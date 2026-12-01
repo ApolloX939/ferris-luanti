@@ -57,6 +57,7 @@ const MIN_INIT_VERSION: u8 = 1;
 
 /// What the server says about a new object.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ObjectInit {
     /// A player's name, or the entity's registered name.
     pub name: String,
@@ -130,6 +131,7 @@ impl ObjectInit {
 
 /// Whether an object can be pointed at (`PointabilityType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Pointable {
     /// Can be pointed through.
     Not,
@@ -145,6 +147,7 @@ pub enum Pointable {
 /// server leaves out because it is older than the field keep their defaults.
 /// Lengths are in nodes, as in the `object_properties` of Lua.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ObjectProperties {
     /// Most health points.
     pub hp_max: u16,
@@ -453,6 +456,7 @@ impl ObjectProperties {
 
 /// What an object is attached to (`AO_CMD_ATTACH_TO`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Attachment {
     /// The parent's object id; 0 means detached.
     pub parent: u16,
@@ -470,6 +474,7 @@ pub struct Attachment {
 /// have only track number 0. A track can be named two ways, which only the
 /// mesh can match up, so a name and a number are different keys here.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TrackId {
     /// By number, counting from 0.
     Number(u16),
@@ -516,6 +521,7 @@ impl TrackId {
 
 /// How one track plays (`AO_CMD_SET_ANIMATION`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Animation {
     /// First and last frame.
     pub frame_range: V2f,
@@ -534,6 +540,7 @@ pub struct Animation {
 
 /// A sprite sheet animation (`AO_CMD_SET_SPRITE`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Sprite {
     /// The first sprite's column and row in the sheet.
     pub base: (i16, i16),
@@ -547,6 +554,7 @@ pub struct Sprite {
 
 /// One part of a [`BoneOverride`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoneProperty {
     /// The value: a position in the mesh's own units, Euler angles in
     /// degrees, or scale factors.
@@ -562,6 +570,7 @@ pub struct BoneProperty {
 /// server last set. Ferris Luanti does not work out the values part-way through a
 /// glide.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoneOverride {
     /// Where the bone is.
     pub position: BoneProperty,
@@ -576,6 +585,7 @@ pub struct BoneOverride {
 /// movement settings; 1 changes nothing. Only the player's own object gets
 /// this message.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PhysicsOverride {
     /// Multiplies all speeds.
     pub speed: f32,
@@ -693,6 +703,7 @@ impl PhysicsOverride {
 
 /// A new position for an object (`AO_CMD_UPDATE_POSITION`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PositionUpdate {
     /// Where it is, in `BS` units.
     pub position: V3f,
@@ -714,6 +725,7 @@ pub struct PositionUpdate {
 /// except the obsolete one (10).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ObjectCommand {
     /// `AO_CMD_SET_PROPERTIES`.
     SetProperties(Box<ObjectProperties>),

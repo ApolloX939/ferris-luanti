@@ -37,6 +37,7 @@ pub const MAX_NESTING: usize = 32;
 
 /// A position, as written.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pos {
     /// Horizontal.
     pub x: f32,
@@ -46,6 +47,7 @@ pub struct Pos {
 
 /// A width and a height, as written.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     /// Width.
     pub w: f32,
@@ -55,6 +57,7 @@ pub struct Size {
 
 /// An inventory a `list[]` or `listring[]` refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ListLocation {
     /// `context`: whatever the formspec belongs to, usually the node that
     /// was clicked.
@@ -65,6 +68,7 @@ pub enum ListLocation {
 
 /// The sort of button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ButtonKind {
     /// `button`
     Normal,
@@ -78,6 +82,7 @@ pub enum ButtonKind {
 
 /// The sort of text input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FieldKind {
     /// `field`
     Text,
@@ -89,6 +94,7 @@ pub enum FieldKind {
 
 /// What a tooltip belongs to.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TooltipTarget {
     /// The element of this name.
     Element(String),
@@ -103,6 +109,7 @@ pub enum TooltipTarget {
 
 /// One column of a table (`tablecolumns[]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TableColumn {
     /// `text`, `image`, `color`, `indent` or `tree`.
     pub kind: String,
@@ -113,6 +120,7 @@ pub struct TableColumn {
 /// One element of a formspec.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Element {
     /// `container[x,y]` ... `container_end[]`
     Container {
@@ -516,6 +524,7 @@ pub enum Element {
 
 /// A parsed formspec.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Formspec {
     /// `formspec_version[n]`, 1 if absent.
     pub version: u32,
@@ -1357,6 +1366,7 @@ impl Frame {
 /// What a form's answer to the server is: the fields of
 /// `TOSERVER_INVENTORY_FIELDS` or `TOSERVER_NODEMETA_FIELDS`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Submission {
     /// Field name to value. Luanti's client uses a sorted map too.
     pub fields: BTreeMap<String, String>,

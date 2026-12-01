@@ -136,6 +136,7 @@ pub mod command {
 /// A set of authentication mechanisms (a bit set, verified from
 /// `AuthMechanism` in `networkprotocol.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AuthMethods(pub u32);
 
 impl AuthMethods {
@@ -158,6 +159,7 @@ impl AuthMethods {
 /// Why the server denied access (`AccessDeniedCode`, verified; numbered in
 /// declaration order from 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DenyReason {
     /// `SERVER_ACCESSDENIED_WRONG_PASSWORD`
     WrongPassword,
@@ -233,6 +235,7 @@ impl DenyReason {
 
 /// Which password hash an SRP login is based on (`current_login_based_on`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LoginBase {
     /// The legacy password hash (0).
     LegacyHash,
@@ -242,6 +245,7 @@ pub enum LoginBase {
 
 /// A message from client to server.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ToServer {
     /// `TOSERVER_INIT`: sent first after connecting.
     Init {
@@ -572,6 +576,7 @@ fn write_fields(w: &mut Writer, fields: &BTreeMap<String, String>) -> Result<(),
 /// plain floats (`handleCommand_Movement`). Speeds are in nodes per second
 /// and accelerations in nodes per second squared.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Movement {
     /// `movement_acceleration_default`
     pub acceleration_default: f32,
@@ -644,6 +649,7 @@ impl Movement {
 /// is raw. `core.chat_send_player` and `core.chat_send_all` from mods do the
 /// same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChatKind {
     /// Text to show as it is (0).
     Raw,
@@ -691,6 +697,7 @@ pub const BS: f32 = 10.0;
 /// angles are sent as `i32` hundredths (`value * 100`, truncated toward
 /// zero), so a position has 1/1000 node precision.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlayerPos {
     /// Where the player is (its feet), in [`BS`] units.
     pub position: V3f,
@@ -741,6 +748,7 @@ impl PlayerPos {
 /// What an interaction is done to (`PointedThing::serialize` in
 /// `pointedthing.cpp`, verified).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointedThing {
     /// Nothing: the player points at the air.
     Nothing,
@@ -799,6 +807,7 @@ impl PointedThing {
 /// What an [`ToServer::Interact`] does (`InteractAction` in
 /// `networkprotocol.h`, verified).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InteractAction {
     /// Start digging a node, or punch an object (0).
     StartDigging,
@@ -830,6 +839,7 @@ impl InteractAction {
 
 /// One file in a media announcement.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MediaAnnouncement {
     /// File name. Invalid UTF-8 is replaced.
     pub name: String,
@@ -839,6 +849,7 @@ pub struct MediaAnnouncement {
 
 /// A media file as sent by the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MediaFile {
     /// File name. Invalid UTF-8 is replaced.
     pub name: String,
@@ -848,6 +859,7 @@ pub struct MediaFile {
 
 /// One object in a [`ToClient::ActiveObjectRemoveAdd`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AddedObject {
     /// The id the server uses for it from now on.
     pub id: u16,
@@ -861,6 +873,7 @@ pub struct AddedObject {
 
 /// One entry in a [`ToClient::ActiveObjectMessages`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ObjectMessage {
     /// The object it is about.
     pub id: u16,
@@ -872,6 +885,7 @@ pub struct ObjectMessage {
 /// What an [`ToClient::UpdatePlayerList`] does with its names
 /// (`PlayerListModifer` in `networkprotocol.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlayerListKind {
     /// The names are the whole list (0).
     Init,
@@ -915,6 +929,7 @@ pub const HUD_HOTBAR_ITEMCOUNT_MAX: u8 = 32;
 /// A message from server to client.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ToClient {
     /// `TOCLIENT_HELLO`: the server's answer to [`ToServer::Init`].
     Hello {

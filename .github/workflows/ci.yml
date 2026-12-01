@@ -32,6 +32,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace
+      - name: Tests with all features
+        run: cargo test --workspace --all-features

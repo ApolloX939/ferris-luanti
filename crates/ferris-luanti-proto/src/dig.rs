@@ -30,6 +30,7 @@ pub const DEFAULT_EYE_HEIGHT: f32 = 1.625;
 
 /// The result of digging a node with a tool.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DigParams {
     /// Whether the tool can dig it at all.
     pub diggable: bool,

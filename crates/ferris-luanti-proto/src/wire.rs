@@ -28,6 +28,7 @@ pub const FIXEDPOINT_FACTOR: f32 = 1000.0;
 /// Errors from reading or writing payload primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WireError {
     /// The input ended before the value was complete.
     Truncated,
@@ -246,6 +247,7 @@ pub const WIDE_STRING_MAX_LEN: usize = 0xFFFF;
 
 /// Two `f32`s (`v2f`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V2f {
     /// X component.
     pub x: f32,
@@ -255,6 +257,7 @@ pub struct V2f {
 
 /// Three `f32`s (`v3f`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V3f {
     /// X component.
     pub x: f32,
@@ -266,6 +269,7 @@ pub struct V3f {
 
 /// Three `i16`s (`v3s16`), used for map block positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V3s16 {
     /// X component.
     pub x: i16,
@@ -277,6 +281,7 @@ pub struct V3s16 {
 
 /// Two `i32`s (`v2s32`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V2s32 {
     /// X component.
     pub x: i32,
@@ -286,6 +291,7 @@ pub struct V2s32 {
 
 /// Three `i32`s (`v3s32`), used for node positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V3s32 {
     /// X component.
     pub x: i32,
@@ -298,6 +304,7 @@ pub struct V3s32 {
 /// A color. On the wire it is one big-endian `u32` holding `0xAARRGGBB`
 /// (`SColor`, `readARGB8`), so the bytes are alpha, red, green, blue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Color {
     /// Alpha (255 is opaque).
     pub a: u8,

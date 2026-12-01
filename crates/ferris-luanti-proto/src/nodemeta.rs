@@ -13,6 +13,7 @@ use crate::wire::{Reader, V3s16, WireError, Writer};
 
 /// What one node carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NodeMetadata {
     /// Text fields, such as a sign's `text` or a chest's `formspec`. Values
     /// are bytes: Luanti does not require UTF-8.
@@ -77,6 +78,7 @@ impl NodeMetadata {
 
 /// How positions are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MetaPositions {
     /// Three `i16` node coordinates (`TOCLIENT_NODEMETA_CHANGED`).
     Absolute,

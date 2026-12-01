@@ -32,6 +32,7 @@ const META_PAIR: u8 = 0x03;
 /// A stack of items in one inventory slot. An empty slot is a stack with no
 /// name and a count of 0 ([`ItemStack::empty`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ItemStack {
     /// The item's registered name, such as `default:dirt`.
     pub name: String,
@@ -317,6 +318,7 @@ impl<'a> Cursor<'a> {
 
 /// One named list in an inventory, such as the player's `main`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InventoryList {
     /// The list's name.
     pub name: String,
@@ -329,6 +331,7 @@ pub struct InventoryList {
 /// A set of named lists: what the server tells a player about their own
 /// inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Inventory {
     lists: Vec<InventoryList>,
 }
@@ -530,6 +533,7 @@ fn parse_list<'a>(
 
 /// Which inventory an action refers to (`InventoryLocation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InventoryLocation {
     /// The player doing the action.
     CurrentPlayer,
@@ -557,6 +561,7 @@ impl InventoryLocation {
 /// (`TOSERVER_INVENTORY_ACTION`). The server decides whether it happens and
 /// answers with the new inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InventoryAction {
     /// Move `count` items between two exact slots (swapping or stacking as
     /// the server's rules say). A count of 0 means the whole stack.

@@ -40,6 +40,7 @@ const MAX_DECOMPRESSED_BLOCK: usize = 8 * 1024 * 1024;
 /// usually the light level, and `param2` things like rotation or liquid
 /// level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Node {
     /// The content id: which node type this is.
     pub content: u16,
@@ -102,6 +103,7 @@ pub fn block_over_limit(block: V3s16) -> bool {
 
 /// A 16 by 16 by 16 block of nodes (`MapBlock`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MapBlock {
     /// Whether the block is below ground (a hint the server sets).
     pub underground: bool,
@@ -111,8 +113,20 @@ pub struct MapBlock {
     /// Which sides have complete lighting, as the server's `lighting_complete`
     /// bit set.
     pub lighting_complete: u16,
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "all_nodes"))]
     nodes: Vec<Node>,
     metadata: BTreeMap<usize, NodeMetadata>,
+}
+
+/// Reads a block's nodes, refusing any number but [`BLOCK_NODES`], which the
+/// methods that index them rely on.
+#[cfg(feature = "serde")]
+fn all_nodes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Node>, D::Error> {
+    let nodes: Vec<Node> = serde::Deserialize::deserialize(deserializer)?;
+    if nodes.len() != BLOCK_NODES {
+        return Err(serde::de::Error::invalid_length(nodes.len(), &"4096 nodes"));
+    }
+    Ok(nodes)
 }
 
 impl MapBlock {

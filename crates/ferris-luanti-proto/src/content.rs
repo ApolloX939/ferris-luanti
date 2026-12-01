@@ -85,6 +85,7 @@ fn read_bool(r: &mut Reader<'_>) -> Result<bool, WireError> {
 /// A sound, as `SoundSpec::serializeSimple` sends it: name, gain, pitch,
 /// fade (`sound_spec.cpp`, verified).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SoundSpec {
     /// Sound group name; empty for none.
     pub name: String,
@@ -120,6 +121,7 @@ impl SoundSpec {
 
 /// A texture animation (`TileAnimationParams`, `tileanimation.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TileAnimation {
     /// Not animated (type 0, and any type Ferris Luanti does not know).
     #[default]
@@ -164,6 +166,7 @@ impl TileAnimation {
 
 /// An axis-aligned box (`aabb3f`), two [`V3f`] corners.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Aabb {
     /// Minimum corner.
     pub min: V3f,
@@ -183,6 +186,7 @@ impl Aabb {
 /// How a thing can be pointed at (`PointabilityType`). Unknown values read as
 /// [`Pointable::Yes`], as in Luanti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Pointable {
     /// Can be pointed at.
     #[default]
@@ -214,6 +218,7 @@ impl Pointable {
 /// The kind of an item (`ItemType`). Unknown values read as
 /// [`ItemType::None`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ItemType {
     /// A plain item.
     #[default]
@@ -239,6 +244,7 @@ impl ItemType {
 
 /// What a touch does (`TouchInteractionMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TouchMode {
     /// Long press digs, short press places.
     LongDigShortPlace,
@@ -251,6 +257,7 @@ pub enum TouchMode {
 
 /// Touch behavior for each kind of target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TouchInteraction {
     /// When pointing at nothing.
     pub pointed_nothing: TouchMode,
@@ -288,6 +295,7 @@ const ITEM_ANIMATION_PROTOCOL: u16 = 51;
 
 /// An item image and its animation (`ItemImageDef`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ItemImage {
     /// Texture name.
     pub name: String,
@@ -312,6 +320,7 @@ impl ItemImage {
 
 /// How fast a tool digs one group (`ToolGroupCap`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolGroupCap {
     /// How many uses before the tool wears out.
     pub uses: i16,
@@ -323,6 +332,7 @@ pub struct ToolGroupCap {
 
 /// What a tool can do (`ToolCapabilities`, `tool.cpp`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolCapabilities {
     /// Seconds between full-strength punches.
     pub full_punch_interval: f32,
@@ -379,6 +389,7 @@ impl ToolCapabilities {
 
 /// How an item's wear bar is colored (`WearBarParams`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WearBar {
     /// Whether colors blend between stops.
     pub blend_linear: bool,
@@ -417,6 +428,7 @@ impl WearBar {
 
 /// What can be pointed at, by name and group (`Pointabilities`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pointabilities {
     /// Per node name.
     pub nodes: BTreeMap<String, Pointable>,
@@ -453,6 +465,7 @@ impl Pointabilities {
 
 /// One item's definition (`ItemDefinition`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ItemDefinition {
     /// Kind of item.
     pub item_type: ItemType,
@@ -618,6 +631,7 @@ impl ItemDefinition {
 
 /// All item definitions and aliases (`ItemDefManager`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ItemDefinitions {
     items: BTreeMap<String, ItemDefinition>,
     aliases: BTreeMap<String, String>,
@@ -684,6 +698,7 @@ impl ItemDefinitions {
 /// How a node is drawn (`NodeDrawType`). Unknown values read as
 /// [`DrawType::Normal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DrawType {
     /// A basic solid block.
     #[default]
@@ -751,6 +766,7 @@ impl DrawType {
 
 /// What `param1` means (`ContentParamType`). Unknown values read as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ParamType {
     /// Unused.
     #[default]
@@ -761,6 +777,7 @@ pub enum ParamType {
 
 /// What `param2` means (`ContentParamType2`). Unknown values read as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ParamType2 {
     /// Unused.
     #[default]
@@ -819,6 +836,7 @@ impl ParamType2 {
 
 /// Liquid behavior (`LiquidType`). Unknown values read as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LiquidType {
     /// Not a liquid.
     #[default]
@@ -832,6 +850,7 @@ pub enum LiquidType {
 /// How transparency works (`AlphaMode`). Unknown values, and the legacy
 /// compatibility value, read as `Opaque`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlphaMode {
     /// Alpha-blended.
     Blend,
@@ -845,6 +864,7 @@ pub enum AlphaMode {
 /// How a tile's texture is aligned (`AlignStyle`). Unknown values read as
 /// `Node`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlignStyle {
     /// Aligned to the node.
     #[default]
@@ -857,6 +877,7 @@ pub enum AlignStyle {
 
 /// Several boxes per direction, for connected nodeboxes (`NodeBoxConnected`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConnectedBoxes {
     /// Always-present boxes.
     pub fixed: Vec<Aabb>,
@@ -892,6 +913,7 @@ pub struct ConnectedBoxes {
 
 /// A node's shape (`NodeBox`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum NodeBox {
     /// A full cube.
     #[default]
@@ -956,6 +978,7 @@ impl NodeBox {
 
 /// A face texture (`TileDef`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TileDef {
     /// Texture name.
     pub name: String,
@@ -1032,6 +1055,7 @@ impl TileDef {
 
 /// One node type's definition (`ContentFeatures`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContentFeatures {
     /// Registered name, such as `default:stone`.
     pub name: String,
@@ -1485,6 +1509,7 @@ impl ContentFeatures {
 /// ([`id_of`](Self::id_of), [`name_of`](Self::name_of)) but their features are
 /// not included here.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NodeDefinitions {
     nodes: BTreeMap<u16, ContentFeatures>,
     ids: HashMap<String, u16>,
