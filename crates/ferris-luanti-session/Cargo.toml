@@ -10,5 +10,24 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[dependencies]
+base64.workspace = true
+ferris-luanti-proto.workspace = true
+getrandom.workspace = true
+num-bigint.workspace = true
+sha1.workspace = true
+reqwest = { workspace = true, optional = true }
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[features]
+default = ["http-media"]
+# Download media from the server's remote media servers over HTTP, as Luanti's
+# own client does. Without it every file comes over the Luanti protocol.
+http-media = ["dep:reqwest"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util", "io-util"] }
+
 [lints]
 workspace = true

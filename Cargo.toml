@@ -14,6 +14,15 @@ keywords = ["luanti", "minetest", "protocol", "client", "bot"]
 categories = ["network-programming", "game-development"]
 
 [workspace.dependencies]
+ferris-luanti-proto = { path = "crates/ferris-luanti-proto", version = "0.1.0" }
+tokio = { version = "1", default-features = false, features = ["net", "time", "macros"] }
+# remote (HTTP) media download
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# SRP login
+num-bigint = "0.5"
+sha2 = "0.11"
+sha1 = "0.11"
+getrandom = "0.4"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 base64 = "0.23"

@@ -1,1 +1,7 @@
 //! Session state, networking, world and pathfinder for a Luanti client.
+//!
+//! Built on [`ferris_luanti_proto`]. The logic here is sans-I/O: it consumes
+//! packets and timestamps and produces packets, so it can be tested without a
+//! socket.
+
+pub mod transport;
