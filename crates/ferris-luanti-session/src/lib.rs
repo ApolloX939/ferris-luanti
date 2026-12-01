@@ -6,4 +6,5 @@
 
 pub mod media_cache;
 pub mod net;
+pub mod player;
 pub mod transport;
