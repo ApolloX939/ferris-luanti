@@ -49,6 +49,7 @@
 //! | The map and other players | [`world::World`]: nodes, [`world::ActiveObject`]s, the player list |
 //! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
+//! | Recipes and item search | [`Client::unified_inventory`], on servers with that mod |
 //! | What attacks | [`Session::hostility`], [`Session::is_hostile_object`], [`Event::UnexplainedDamage`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
@@ -98,7 +99,7 @@ pub use ferris_luanti_proto as proto;
 pub use ferris_luanti_session::client::{self, Client, ClientError};
 pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaPolicy, Session};
 pub use ferris_luanti_session::{
-    command, hostility, media_cache, net, path, physics, player, reconnect, srp, world,
+    command, hostility, media_cache, mods, net, path, physics, player, reconnect, srp, world,
 };
 /// Long-term memory (the `storage` feature).
 #[cfg(feature = "storage")]

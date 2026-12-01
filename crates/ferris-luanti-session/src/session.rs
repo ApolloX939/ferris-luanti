@@ -705,6 +705,9 @@ pub enum Event {
     /// joining with no health left. It follows the [`Event::ShowFormspec`] of
     /// that screen. Call [`Session::respawn`] to come back.
     Died,
+    /// The server sent a new form for the inventory screen
+    /// ([`Session::inventory_formspec`]).
+    InventoryFormspecChanged,
     /// Health dropped for a reason the client cannot see, with these objects
     /// near: they have been noted in [`Session::hostility`]. It follows the
     /// [`Event::HealthChanged`] of the drop.
@@ -2623,6 +2626,7 @@ impl<A: AuthProvider> Session<A> {
             }
             (State::Joining | State::Ready, ToClient::InventoryFormspec(text)) => {
                 self.inventory_formspec = Some(text);
+                self.events.push_back(Event::InventoryFormspecChanged);
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::FormspecPrepend(text)) => {

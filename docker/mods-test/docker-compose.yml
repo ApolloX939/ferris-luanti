@@ -1,0 +1,37 @@
+# Throwaway Luanti 5.18.0 servers with downloaded mods, for Ferris Luanti's
+# tests against them (see README.md). Like docker/luanti-test, they listen on
+# 127.0.0.1 only and keep their worlds in memory.
+name: ferris-luanti-mods-test
+
+services:
+    # minetest_game with unified_inventory, in survival
+    unified-inventory:
+        image: ghcr.io/luanti-org/luanti:5.18.0
+        entrypoint:
+            - sh
+            - -c
+            - |
+                set -e
+                mkdir -p ~/.minetest /tmp/world/worldmods
+                ln -s /games ~/.minetest/games
+                cp -r /test-mod /tmp/world/worldmods/ferris_test
+                for mod in unified_inventory unified_inventory_plus fakelib; do
+                    cp -r /mods/$$mod /tmp/world/worldmods/
+                done
+                cp /world.mt /tmp/world/world.mt
+                exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --logfile /tmp/debug.txt
+        ports:
+            - "127.0.0.1:30012:30000/udp"
+        volumes:
+            - ../luanti-test/minetest-survival.conf:/etc/minetest/minetest.conf:ro
+            - ../luanti-test/games:/games:ro
+            - ../luanti-test/mods/ferris_test:/test-mod:ro
+            - ../luanti-test/world.mt:/world.mt:ro
+            - ./mods:/mods:ro
+        tmpfs:
+            - /tmp:uid=30000,gid=30000
+            - /var/lib/minetest:uid=30000,gid=30000
+        restart: "no"
+        logging:
+            options:
+                max-size: 2m
