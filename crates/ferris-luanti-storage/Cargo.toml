@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 ferris-luanti-proto = { workspace = true, features = ["serde"] }
+ferris-luanti-session.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 

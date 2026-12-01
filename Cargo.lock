@@ -364,6 +364,7 @@ name = "ferris-luanti-storage"
 version = "0.1.0"
 dependencies = [
  "ferris-luanti-proto",
+ "ferris-luanti-session",
  "serde_json",
  "sqlx",
  "tokio",
