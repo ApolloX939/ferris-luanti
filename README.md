@@ -1,4 +1,7 @@
 # Ferris Luanti
+
+<img src="ferris-luanti-logo.svg" alt="A crab sending a block over a connection" width="200">
+
 [Ferris][1] joins the server: a [Luanti][2] client protocol library in [Rust][1].
 
 [1]: https://www.rust-lang.org/
