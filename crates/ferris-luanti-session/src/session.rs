@@ -1798,6 +1798,7 @@ impl<A: AuthProvider> Session<A> {
         {
             let mut solids = MapSolids {
                 world: &self.world,
+                remembered: None,
                 defs: self.content.node_defs.as_ref(),
                 cache: &mut self.collision_cache,
                 objects,
@@ -1947,6 +1948,19 @@ impl<A: AuthProvider> Session<A> {
         to: V3s16,
         options: &crate::path::PathOptions,
     ) -> Result<Vec<V3s16>, crate::path::PathError> {
+        self.find_path_with(to, options, &HashMap::new())
+    }
+
+    /// [`find_path`](Self::find_path), going by `remembered` blocks (by their
+    /// position in blocks) wherever none is loaded: long-term memory can
+    /// provide them, leaving out any too old to trust. Walking there still
+    /// waits for the server to send the real blocks.
+    pub fn find_path_with(
+        &mut self,
+        to: V3s16,
+        options: &crate::path::PathOptions,
+        remembered: &HashMap<V3s16, MapBlock>,
+    ) -> Result<Vec<V3s16>, crate::path::PathError> {
         let from = self
             .player
             .position()
@@ -1954,6 +1968,7 @@ impl<A: AuthProvider> Session<A> {
             .ok_or(crate::path::PathError::NoPosition)?;
         let mut solids = MapSolids {
             world: &self.world,
+            remembered: Some(remembered),
             defs: self.content.node_defs.as_ref(),
             cache: &mut self.collision_cache,
             objects: Vec::new(),
@@ -3019,12 +3034,27 @@ struct CachedNode {
 /// The loaded map as [`physics`] sees it.
 struct MapSolids<'a> {
     world: &'a World,
+    /// Blocks to go by where none is loaded.
+    remembered: Option<&'a HashMap<V3s16, MapBlock>>,
     defs: Option<&'a ferris_luanti_proto::content::LazyNodeDefinitions>,
     cache: &'a mut HashMap<(u16, u8), CachedNode>,
     objects: Vec<ferris_luanti_proto::content::Aabb>,
 }
 
 impl MapSolids<'_> {
+    /// The node at `pos`, from the loaded map or else from memory.
+    fn map_node(&self, pos: V3s16) -> Option<ferris_luanti_proto::map::Node> {
+        self.world.node(pos).or_else(|| {
+            let block = self.remembered?.get(&block_pos_of(pos))?;
+            let within = |v: i16| v.rem_euclid(16);
+            Some(block.node(V3s16 {
+                x: within(pos.x),
+                y: within(pos.y),
+                z: within(pos.z),
+            }))
+        })
+    }
+
     fn features(&self, content: u16) -> Option<ferris_luanti_proto::content::ContentFeatures> {
         self.defs?.get(content).ok().flatten()
     }
@@ -3063,7 +3093,7 @@ impl MapSolids<'_> {
 
 impl physics::Solids for MapSolids<'_> {
     fn boxes(&mut self, pos: V3s16, out: &mut Vec<ferris_luanti_proto::content::Aabb>) {
-        let Some(node) = self.world.node(pos) else {
+        let Some(node) = self.map_node(pos) else {
             // an unloaded block: a wall
             out.push(physics::FULL_NODE);
             return;
@@ -3083,14 +3113,14 @@ impl physics::Solids for MapSolids<'_> {
                 y: pos.y.checked_add(d.y)?,
                 z: pos.z.checked_add(d.z)?,
             };
-            let n = self.world.node(at)?;
+            let n = self.map_node(at)?;
             Some((n, self.features(n.content)?))
         });
         out.extend(physics::collision_boxes(&features, node, neighbors));
     }
 
     fn medium(&mut self, pos: V3s16) -> Option<physics::Medium> {
-        let node = self.world.node(pos)?;
+        let node = self.map_node(pos)?;
         self.entry(node).medium
     }
 
@@ -6605,6 +6635,36 @@ Item a:b",
         feed(&mut s, &data.encode().unwrap());
         assert!(s.world().node(at).is_some());
         assert_eq!(s.hazard_at(at), None);
+    }
+
+    #[test]
+    fn remembered_blocks_carry_a_path_beyond_the_loaded_map() {
+        use crate::path::{PathError, PathOptions};
+        let mut s = ready();
+        feed(&mut s, &room());
+        feed(&mut s, &move_player(30.0, 75.0, 30.0));
+        // the next block east, as it was seen: the same floor
+        let mut next = MapBlock::filled(Node::new(ferris_luanti_proto::content::CONTENT_AIR));
+        for x in 0..16 {
+            for y in 0..8 {
+                for z in 0..16 {
+                    let floor = Node::new(ferris_luanti_proto::content::CONTENT_UNKNOWN);
+                    next.set_node(v(x, y, z), floor);
+                }
+            }
+        }
+        let mut remembered = HashMap::from([(v(1, 0, 0), next)]);
+        // what is loaded counts over what is remembered
+        remembered.insert(
+            v(0, 0, 0),
+            MapBlock::filled(Node::new(ferris_luanti_proto::content::CONTENT_UNKNOWN)),
+        );
+        let to = v(20, 8, 3);
+        let options = PathOptions::default();
+        assert_eq!(s.find_path(to, &options), Err(PathError::GoalNotStandable));
+        let path = s.find_path_with(to, &options, &remembered).unwrap();
+        assert_eq!(path.last(), Some(&to));
+        assert_eq!(path.len(), 18);
     }
 
     #[test]

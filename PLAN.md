@@ -109,14 +109,16 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - **done, 2026-11-30** Report fall damage to the server, as a player's client does
 - **done, 2026-11-30** Learn which entities are hostile by observation
   - Unexplained damage is blamed on what is near, shared between suspects, per registered name or player name, kept in memory. Something often near when the player is hurt gathers blame too
-  - Saving what was learned belongs to long-term memory (step 9)
 
 ### 9. Long-term memory
 
-- Storage interface with SQLite and PostgreSQL backends
-- Remember the world, and let the pathfinder use it
-- Remember inventories by location
-- Remember which entities and players are hostile
+- **done, 2026-11-30** Storage interface with SQLite and PostgreSQL backends
+  - Kept per server name. A SQLite file serves one bot; a PostgreSQL database can be shared
+- **done, 2026-11-30** Remember the world, and let the pathfinder use it
+  - Map blocks with node names and when last seen, recorded in batches as they arrive
+- **done, 2026-11-30** Remember inventories by location
+- **done, 2026-11-30** Remember which entities and players are hostile
+  - Blame is recorded automatically; what a program marks it has to store too
 
 ### 10. Mods and games
 

@@ -4,10 +4,12 @@
 //! never mix. A PostgreSQL database may be shared by several bots, which then
 //! share all they know of a server. A SQLite file serves one bot at a time.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
 use ferris_luanti_proto::inventory::Inventory;
+use ferris_luanti_proto::map::MapBlock;
 use ferris_luanti_proto::wire::{V3s16, WireError};
 use ferris_luanti_session::hostility::{Hostility, Record, Subject, Verdict};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -535,5 +537,24 @@ impl Memory {
             hostility.restore(subject, record);
         }
         Ok(())
+    }
+
+    /// The remembered blocks from `min` to `max` (in blocks) seen at
+    /// `seen_since` or later, as map blocks with the ids `id_of` gives their
+    /// node names now: what a session's `find_path_with` goes by. For
+    /// example, `id_of` can be
+    /// `|name| session.node_defs().and_then(|d| d.id_of(name))`.
+    pub async fn map_in(
+        &self,
+        min: V3s16,
+        max: V3s16,
+        seen_since: u64,
+        id_of: impl Fn(&str) -> Option<u16>,
+    ) -> Result<HashMap<V3s16, MapBlock>, StorageError> {
+        let blocks = self.blocks_in(min, max, seen_since).await?;
+        Ok(blocks
+            .into_iter()
+            .map(|(pos, block)| (pos, block.to_map_block(&id_of)))
+            .collect())
     }
 }

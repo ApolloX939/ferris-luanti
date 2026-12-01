@@ -236,6 +236,32 @@ async fn postgres_adds_up_hostility() {
 }
 
 #[tokio::test]
+async fn a_remembered_area_comes_back_as_a_map_with_the_ids_of_now() {
+    let memory = Memory::open(&sqlite("map"), "server").await.unwrap();
+    memory
+        .put_blocks(&[
+            (at(0, 0, 0), block_of("default:stone", 100)),
+            (at(1, 0, 0), block_of("default:dirt", 500)),
+        ])
+        .await
+        .unwrap();
+    let ids = |name: &str| (name == "default:stone").then_some(40);
+    let all = memory
+        .map_in(at(0, 0, 0), at(1, 0, 0), 0, ids)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[&at(0, 0, 0)].node(at(3, 3, 3)).content, 40);
+    // only what was seen recently enough to be trusted
+    let recent = memory
+        .map_in(at(0, 0, 0), at(1, 0, 0), 200, ids)
+        .await
+        .unwrap();
+    assert_eq!(recent.keys().collect::<Vec<_>>(), [&at(1, 0, 0)]);
+    memory.close().await;
+}
+
+#[tokio::test]
 async fn sqlite_keeps_blocks() {
     blocks_are_kept(&sqlite("blocks")).await;
 }

@@ -829,6 +829,19 @@ impl<A: AuthProvider> Client<A> {
         self.session.find_path(to, options)
     }
 
+    /// A way going by remembered blocks too. See [`Session::find_path_with`].
+    pub fn find_path_with(
+        &mut self,
+        to: ferris_luanti_proto::wire::V3s16,
+        options: &crate::path::PathOptions,
+        remembered: &std::collections::HashMap<
+            ferris_luanti_proto::wire::V3s16,
+            ferris_luanti_proto::map::MapBlock,
+        >,
+    ) -> Result<Vec<ferris_luanti_proto::wire::V3s16>, crate::path::PathError> {
+        self.session.find_path_with(to, options, remembered)
+    }
+
     /// Changes how many blocks around the player the server sends. See
     /// [`Session::set_view_range`].
     pub fn set_view_range(&mut self, blocks: u8) {
