@@ -78,7 +78,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 ### 4. Chat
 
 - **done, 2026-11-30** Send and receive chat, and issue chat commands (from alternate source)
-- Parse command replies into usable results
+- **done, 2026-11-30** Parse command replies into usable results
+  - Replies are collected as text, with Luanti's own refusals recognized, and `/help` is walked for the list of commands. Not yet tried on servers older than 5.18.0
 
 ### 5. World and movement
 

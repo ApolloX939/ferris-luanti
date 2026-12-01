@@ -385,6 +385,13 @@ Run on 2026-11-30 against the 5.18.0 `survival` server in `docker/luanti-test` (
 - Right-clicking an entity (`PLACE` pointed at the object) reaches its `on_rightclick`.
 - Digging stone with a wooden pickaxe in the computed time is accepted: the node is removed, cobble arrives and the tool wears.
 
+## Chat command answers and the help form
+
+- A refused command is answered `-!- Empty command.`, `-!- Invalid command: NAME`, `-!- Invalid command usage.`, or `You don't have permission to run this command (missing privileges: ...).`, as translatable text (`builtin/game/chat.lua`). The unknown-command and missing-privilege answers were seen on the 5.18.0 test server on 2026-11-30.
+- `/help` with no parameters shows a player the form `__builtin:help_cmds` (`builtin/common/information_formspecs.lua`): a table `list` with columns color, depth, name and parameters; depth 0 rows are mods, and a command the player may run is colored `#7F7`. Sending `list` = `CHG:row:1` shows the form again with that row's description in a `textarea`. Walking all 52 rows of the test server worked on 2026-11-30.
+- At the default log level the server logged neither the `/help` nor the row selections. A `verbose` server logs the command (`chat.lua`), and answering a form the server does not consider open is logged as a "possible exploitation attempt" (`Server::handleCommand_InventoryFields`). A mod may log anything.
+- The form was also read in the 5.10.0 source, but not walked on a server older than 5.18.0.
+
 ## Unverified
 
 - Translation: The library reads no translation files (`.tr`, `.po`, `.mo`), so for a client whose language the server translates, the text the library sends back for a button differs from what Luanti would send. Not checked against a live server.

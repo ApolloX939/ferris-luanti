@@ -45,6 +45,7 @@
 //! | The state of the world | [`Session`] and, through it, [`world::World`], [`player::Player`], the inventory |
 //! | Coming back after a kick or a lost connection | [`Client::set_reconnect`] with a [`reconnect::Reconnect`] |
 //! | Chat and commands | [`Client::send_chat`], [`Client::send_command`], [`Event::Chat`] |
+//! | A command's replies, and the list of commands | [`Client::run_command`], [`Client::list_commands`] |
 //! | The map and other players | [`world::World`]: nodes, [`world::ActiveObject`]s, the player list |
 //! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
@@ -88,7 +89,9 @@
 pub use ferris_luanti_proto as proto;
 pub use ferris_luanti_session::client::{self, Client, ClientError};
 pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaPolicy, Session};
-pub use ferris_luanti_session::{media_cache, net, path, physics, player, reconnect, srp, world};
+pub use ferris_luanti_session::{
+    command, media_cache, net, path, physics, player, reconnect, srp, world,
+};
 
 /// The names most programs want, for `use ferris_luanti::prelude::*;`.
 pub mod prelude {
@@ -100,6 +103,9 @@ pub mod prelude {
     pub use ferris_luanti_proto::text::unescape_enriched;
     pub use ferris_luanti_proto::wire::{V3f, V3s16};
     pub use ferris_luanti_session::client::{Client, ClientError};
+    pub use ferris_luanti_session::command::{
+        CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
+    };
     pub use ferris_luanti_session::physics::WalkInput;
     pub use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};
     pub use ferris_luanti_session::session::{

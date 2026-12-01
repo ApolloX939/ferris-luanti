@@ -3278,3 +3278,73 @@ async fn live_a_models_looks_tracks_bones_and_child_arrive() {
     .await;
     client.disconnect().await.expect("disconnect failed");
 }
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn live_command_replies_are_collected_and_refusals_recognized() {
+    use ferris_luanti_session::client::Client;
+    use ferris_luanti_session::command::{CommandFailure, ReplyTiming};
+
+    let mut config = Config::new(unique_name("r"));
+    config.media = MediaPolicy::None;
+    let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the test server; is docker/luanti-test running?");
+    client.wait_ready().await.unwrap();
+    let timing = ReplyTiming::default();
+
+    let status = client.run_command("status", "", timing).await.unwrap();
+    assert!(
+        status.lines.iter().any(|l| l.starts_with("# Server: ")),
+        "{status:?}"
+    );
+    assert_eq!(status.failure, None);
+    let unknown = client.run_command("no_such", "", timing).await.unwrap();
+    assert_eq!(
+        unknown.failure,
+        Some(CommandFailure::Unknown),
+        "{unknown:?}"
+    );
+    let denied = client.run_command("ban", "nobody", timing).await.unwrap();
+    assert_eq!(
+        denied.failure,
+        Some(CommandFailure::NoPermission),
+        "{denied:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn live_every_command_is_listed_with_its_description() {
+    use ferris_luanti_session::client::Client;
+    use ferris_luanti_session::command::ReplyTiming;
+
+    let mut config = Config::new(unique_name("h"));
+    config.media = MediaPolicy::None;
+    let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the test server; is docker/luanti-test running?");
+    client.wait_ready().await.unwrap();
+
+    let commands = client.list_commands(ReplyTiming::default()).await.unwrap();
+    println!("{} commands", commands.len());
+    let find = |name: &str| commands.iter().find(|c| c.name == name).unwrap();
+    assert!(find("help").allowed && find("help").mod_name == "*builtin*");
+    assert!(!find("ban").allowed);
+    assert_eq!(find("ft_arena").mod_name, "ferris_test");
+    assert_eq!(
+        find("ft_arena").description,
+        "Build the Ferris Luanti test arena"
+    );
+    assert_eq!(find("ft_kick").params, "reconnect | stay");
+    assert!(
+        commands.iter().all(|c| !c.description.is_empty()),
+        "{:?}",
+        commands
+            .iter()
+            .filter(|c| c.description.is_empty())
+            .collect::<Vec<_>>()
+    );
+    client.disconnect().await.unwrap();
+}

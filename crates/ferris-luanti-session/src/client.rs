@@ -24,12 +24,18 @@
 //! # }
 //! ```
 
+use std::collections::VecDeque;
 use std::fmt;
 
+use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_proto::message::DenyReason;
 use tokio::net::ToSocketAddrs;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
+use crate::command::{
+    CommandInfo, CommandReply, HELP_FORMNAME, HelpError, ReplyTiming, help_description,
+    help_entries, reply_line,
+};
 use crate::http_media::{self, Msg};
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -66,6 +72,8 @@ pub enum ClientError {
     },
     /// The connection ended before the join finished, with no denial.
     Closed,
+    /// The command list could not be read.
+    Help(HelpError),
 }
 
 impl fmt::Display for ClientError {
@@ -84,6 +92,7 @@ impl fmt::Display for ClientError {
                 "the server refused the login: {reason:?} {custom_reason}"
             ),
             Self::Closed => write!(f, "the connection ended before the join finished"),
+            Self::Help(e) => write!(f, "cannot list commands: {e}"),
             Self::ClosedDuringJoin(reason) => {
                 write!(f, "connection closed before the join finished: {reason:?}")
             }
@@ -100,6 +109,7 @@ impl std::error::Error for ClientError {
             Self::Chat(e) => Some(e),
             Self::Interact(e) => Some(e),
             Self::Dig(e) => Some(e),
+            Self::Help(e) => Some(e),
             Self::Denied { .. } | Self::Closed => None,
         }
     }
@@ -120,6 +130,12 @@ impl From<ChatError> for ClientError {
 impl From<InteractError> for ClientError {
     fn from(e: InteractError) -> Self {
         Self::Interact(e)
+    }
+}
+
+impl From<HelpError> for ClientError {
+    fn from(e: HelpError) -> Self {
+        Self::Help(e)
     }
 }
 
@@ -147,6 +163,9 @@ pub struct Client<A> {
     http: Option<http_media::Handle>,
     /// Set by [`Client::set_reconnect`], until it gives up.
     retry: Option<Retry<A>>,
+    /// Events read while collecting a command's answers, for
+    /// [`Client::next_event`] to return first.
+    held: VecDeque<Event>,
 }
 
 /// What reconnecting needs to keep.
@@ -260,6 +279,7 @@ impl<A: AuthProvider> Client<A> {
             closed: false,
             http: None,
             retry: None,
+            held: VecDeque::new(),
         })
     }
 
@@ -507,6 +527,14 @@ impl<A: AuthProvider> Client<A> {
     ///
     /// Cancel-safe: dropping the future loses no events or payloads.
     pub async fn next_event(&mut self) -> Result<Option<Event>, ClientError> {
+        if let Some(event) = self.held.pop_front() {
+            return Ok(Some(event));
+        }
+        self.read_event().await
+    }
+
+    /// The next event from the connection, past any held ones.
+    async fn read_event(&mut self) -> Result<Option<Event>, ClientError> {
         loop {
             if let Some(event) = self.retry.as_mut().and_then(|r| r.announce.take()) {
                 return Ok(Some(event));
@@ -623,6 +651,111 @@ impl<A: AuthProvider> Client<A> {
             .send_command(command, args, self.start.elapsed())?;
         self.send_pending().await?;
         Ok(())
+    }
+
+    /// Sends a command and collects what the server says in answer, until it
+    /// has been quiet for [`ReplyTiming::quiet`] or [`ReplyTiming::limit`]
+    /// passes. A reply that is empty means the server said nothing in time.
+    ///
+    /// Nothing links a chat line to a command, so other server messages that
+    /// arrive meanwhile are in the reply too. No event is lost: all of them,
+    /// the chat lines included, still come from
+    /// [`next_event`](Self::next_event).
+    pub async fn run_command(
+        &mut self,
+        command: &str,
+        args: &str,
+        timing: ReplyTiming,
+    ) -> Result<CommandReply, ClientError> {
+        self.hold_waiting_events();
+        self.send_command(command, args).await?;
+        let limit = Instant::now() + timing.limit;
+        let mut until = limit;
+        let mut reply = CommandReply::default();
+        while let Ok(read) = timeout_at(until, self.read_event()).await {
+            let Some(event) = read? else {
+                break;
+            };
+            if let Event::Chat {
+                kind,
+                sender,
+                message,
+                ..
+            } = &event
+                && let Some(line) = reply_line(*kind, sender, message)
+            {
+                reply.push(line);
+                until = limit.min(Instant::now() + timing.quiet);
+            }
+            self.held.push_back(event);
+        }
+        Ok(reply)
+    }
+
+    /// Every command the server's `/help` form lists, with its description:
+    /// the form is opened, each row is selected in turn as a player would
+    /// click it, and the form is closed. That is one round trip per command.
+    /// Each wait is at most [`ReplyTiming::limit`].
+    ///
+    /// Luanti does not log this at its default log level (a `verbose` server
+    /// logs the `/help` itself, and a mod may log anything). The walk stops
+    /// with [`HelpError::Interrupted`] if any other form appears, since
+    /// answering a form the server no longer shows is logged as a possible
+    /// exploit.
+    pub async fn list_commands(
+        &mut self,
+        timing: ReplyTiming,
+    ) -> Result<Vec<CommandInfo>, ClientError> {
+        self.hold_waiting_events();
+        self.send_command("help", "").await?;
+        let form = self.help_form(timing).await?;
+        let entries = help_entries(&form).ok_or(HelpError::NoForm)?;
+        let mut commands = Vec::with_capacity(entries.len());
+        for (row, mut info) in entries {
+            let click = format!("CHG:{row}:1");
+            self.answer_help("list", &click).await?;
+            let form = self.help_form(timing).await?;
+            info.description = help_description(&form).ok_or(HelpError::NoForm)?;
+            commands.push(info);
+        }
+        self.answer_help("quit", "true").await?;
+        Ok(commands)
+    }
+
+    /// Moves the events the session already has out of the way.
+    fn hold_waiting_events(&mut self) {
+        while let Some(event) = self.session.poll_event() {
+            self.held.push_back(event);
+        }
+    }
+
+    /// Waits for the server to show the help form.
+    async fn help_form(&mut self, timing: ReplyTiming) -> Result<String, ClientError> {
+        let limit = Instant::now() + timing.limit;
+        loop {
+            let read = timeout_at(limit, self.read_event()).await;
+            let Some(event) = read.map_err(|_| HelpError::NoForm)?? else {
+                return Err(HelpError::NoForm.into());
+            };
+            match event {
+                Event::ShowFormspec { formname, formspec }
+                    if formname == HELP_FORMNAME && !formspec.is_empty() =>
+                {
+                    return Ok(formspec);
+                }
+                Event::ShowFormspec { .. } => {
+                    self.held.push_back(event);
+                    return Err(HelpError::Interrupted.into());
+                }
+                other => self.held.push_back(other),
+            }
+        }
+    }
+
+    async fn answer_help(&mut self, field: &str, value: &str) -> Result<(), ClientError> {
+        let fields = [(field.to_string(), value.to_string())].into();
+        self.send_form_fields(HELP_FORMNAME, &Submission { fields })
+            .await
     }
 
     /// Sets where the player is, in nodes; the next
@@ -848,6 +981,7 @@ impl<A: AuthProvider> Client<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::CommandFailure;
     use crate::session::{AuthError, Mechanism};
     use ferris_luanti_proto::message::{LoginBase, ToServer};
     use std::time::Duration;
@@ -1504,36 +1638,175 @@ mod tests {
 
     // ---- chat over the wire -------------------------------------------------
 
+    /// The server's side of a join, up to the client being ready.
+    async fn serve_join(server: &mut UdpTransport) {
+        server_recv(server).await;
+        server.send(0, &hello(2), true).await.unwrap();
+        server_recv(server).await;
+        server.send(0, &srp_s_b(), true).await.unwrap();
+        server_recv(server).await;
+        server.send(0, &auth_accept(), true).await.unwrap();
+        server_recv(server).await; // Init2
+        let empty_items = [0, 0, 0, 0, 0];
+        let empty_nodes = [1, 0, 0, 0, 0, 0, 0];
+        for (cmd, body) in [(0x3d, &empty_items[..]), (0x3a, &empty_nodes[..])] {
+            let mut p = vec![0x00, cmd];
+            let packed = ferris_luanti_proto::compress::zstd_compress(body);
+            p.extend((packed.len() as u32).to_be_bytes());
+            p.extend(packed);
+            server.send(0, &p, true).await.unwrap();
+        }
+        // an announcement of no files
+        let table = ferris_luanti_proto::compress::zstd_compress(&[0, 0, 0, 0]);
+        let mut p = vec![0x00, 0x3c];
+        p.extend((table.len() as u32).to_be_bytes());
+        p.extend(table);
+        p.extend([0, 0]);
+        server.send(0, &p, true).await.unwrap();
+        assert_eq!(server_recv(server).await[..2], [0x00, 0x43]); // CLIENT_READY
+    }
+
+    async fn server_says(server: &mut UdpTransport, message: &str) {
+        let message = ferris_luanti_proto::message::ToClient::ChatMessage {
+            kind: ferris_luanti_proto::message::ChatKind::Raw,
+            sender: String::new(),
+            message: message.into(),
+            timestamp: 1,
+        };
+        server
+            .send(0, &message.encode().unwrap(), true)
+            .await
+            .unwrap();
+    }
+
+    async fn server_shows(server: &mut UdpTransport, formname: &str, formspec: &str) {
+        let message = ferris_luanti_proto::message::ToClient::ShowFormspec {
+            formname: formname.into(),
+            formspec: formspec.into(),
+        };
+        server
+            .send(0, &message.encode().unwrap(), true)
+            .await
+            .unwrap();
+    }
+
+    /// The form name and the fields of the client's next form answer.
+    async fn server_gets_fields(server: &mut UdpTransport) -> (String, Vec<(String, String)>) {
+        let payload = server_recv(server).await;
+        let mut r = ferris_luanti_proto::wire::Reader::new(&payload);
+        assert_eq!(r.u16().unwrap(), 0x3c);
+        let formname = r.text().unwrap();
+        let fields = (0..r.u16().unwrap())
+            .map(|_| {
+                let name = r.text().unwrap();
+                let value = String::from_utf8(r.long_string().unwrap().to_vec()).unwrap();
+                (name, value)
+            })
+            .collect();
+        (formname, fields)
+    }
+
+    fn quick() -> ReplyTiming {
+        ReplyTiming {
+            quiet: Duration::from_millis(200),
+            limit: Duration::from_secs(5),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commands_replies_are_collected_and_no_event_is_lost() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            assert_eq!(server_recv(&mut server).await[..2], [0x00, 0x32]);
+            server_says(&mut server, "first").await;
+            server_says(&mut server, "<bob> hi").await;
+            server_says(&mut server, "-!- Invalid command usage.").await;
+            server
+        });
+        client.wait_ready().await.unwrap();
+
+        let reply = client.run_command("thing", "", quick()).await.unwrap();
+        assert_eq!(reply.lines, ["first", "-!- Invalid command usage."]);
+        assert_eq!(reply.failure, Some(CommandFailure::BadUsage));
+
+        // every chat line is still there to be read, the player's too
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            if let Some(Event::Chat { message, .. }) = client.next_event().await.unwrap() {
+                seen.push(message);
+            }
+        }
+        assert_eq!(seen, ["first", "<bob> hi", "-!- Invalid command usage."]);
+        server_task.await.unwrap();
+    }
+
+    const HELP: &str = "tablecolumns[color;tree;text;text]\
+        table[0,0;9,9;list;#FFF,0,Command,Parameters,#7AF,0,*builtin*,,\
+        #7F7,1,help,all,#BBB,1,ban,name;0]";
+
+    #[tokio::test]
+    async fn listing_commands_walks_every_row_of_the_help_form() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            assert_eq!(server_recv(&mut server).await[..2], [0x00, 0x32]);
+            server_shows(&mut server, HELP_FORMNAME, HELP).await;
+            for (row, text) in [("CHG:3:1", "Get help"), ("CHG:4:1", "Ban")] {
+                let (formname, fields) = server_gets_fields(&mut server).await;
+                assert_eq!(formname, HELP_FORMNAME);
+                assert_eq!(fields, [("list".to_string(), row.to_string())]);
+                let shown = format!("{HELP}textarea[0,9;9,1;;;{text}]");
+                server_shows(&mut server, HELP_FORMNAME, &shown).await;
+            }
+            // and the form is closed, as a player would
+            let (_, fields) = server_gets_fields(&mut server).await;
+            assert_eq!(fields, [("quit".to_string(), "true".to_string())]);
+        });
+        client.wait_ready().await.unwrap();
+
+        let commands = client.list_commands(quick()).await.unwrap();
+        let seen: Vec<_> = commands
+            .iter()
+            .map(|c| (c.name.as_str(), c.allowed, c.description.as_str()))
+            .collect();
+        assert_eq!(seen, [("help", true, "Get help"), ("ban", false, "Ban")]);
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_walk_stops_when_the_server_shows_something_else() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_recv(&mut server).await;
+            server_shows(&mut server, HELP_FORMNAME, HELP).await;
+            server_gets_fields(&mut server).await;
+            server_shows(&mut server, "mod:shop", "size[4,4]").await;
+            // nothing more is sent for a form the server no longer shows
+            let more = tokio::time::timeout(Duration::from_millis(500), server_recv(&mut server));
+            assert!(more.await.is_err());
+        });
+        client.wait_ready().await.unwrap();
+
+        let error = client.list_commands(quick()).await.unwrap_err();
+        assert!(matches!(error, ClientError::Help(HelpError::Interrupted)));
+        loop {
+            if let Some(Event::ShowFormspec { formname, .. }) = client.next_event().await.unwrap() {
+                assert_eq!(formname, "mod:shop");
+                break;
+            }
+        }
+        server_task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn chat_goes_out_and_comes_in() {
         use ferris_luanti_proto::message::{ChatKind, ToClient};
 
         let (mut client, mut server) = pair().await;
         let server_task = tokio::spawn(async move {
-            server_recv(&mut server).await;
-            server.send(0, &hello(2), true).await.unwrap();
-            server_recv(&mut server).await;
-            server.send(0, &srp_s_b(), true).await.unwrap();
-            server_recv(&mut server).await;
-            server.send(0, &auth_accept(), true).await.unwrap();
-            server_recv(&mut server).await; // Init2
-            let empty_items = [0, 0, 0, 0, 0];
-            let empty_nodes = [1, 0, 0, 0, 0, 0, 0];
-            for (cmd, body) in [(0x3d, &empty_items[..]), (0x3a, &empty_nodes[..])] {
-                let mut p = vec![0x00, cmd];
-                let packed = ferris_luanti_proto::compress::zstd_compress(body);
-                p.extend((packed.len() as u32).to_be_bytes());
-                p.extend(packed);
-                server.send(0, &p, true).await.unwrap();
-            }
-            // an announcement of no files
-            let table = ferris_luanti_proto::compress::zstd_compress(&[0, 0, 0, 0]);
-            let mut p = vec![0x00, 0x3c];
-            p.extend((table.len() as u32).to_be_bytes());
-            p.extend(table);
-            p.extend([0, 0]);
-            server.send(0, &p, true).await.unwrap();
-            assert_eq!(server_recv(&mut server).await[..2], [0x00, 0x43]); // CLIENT_READY
+            serve_join(&mut server).await;
 
             // the client's chat: a line, then a command
             let mut got = Vec::new();

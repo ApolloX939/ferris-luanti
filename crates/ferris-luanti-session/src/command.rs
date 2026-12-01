@@ -78,6 +78,39 @@ pub struct CommandReply {
     pub failure: Option<CommandFailure>,
 }
 
+impl CommandReply {
+    /// Adds a line, noting a refusal.
+    pub(crate) fn push(&mut self, line: String) {
+        self.failure = self.failure.or_else(|| CommandFailure::of(&line));
+        self.lines.push(line);
+    }
+}
+
+/// Why the command list could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HelpError {
+    /// The server did not show Luanti's help form in time: a game may replace
+    /// `/help` with its own.
+    NoForm,
+    /// The server showed another form (such as the death screen) while the
+    /// list was being read. Its [`Event::ShowFormspec`] is still to be read.
+    ///
+    /// [`Event::ShowFormspec`]: crate::session::Event::ShowFormspec
+    Interrupted,
+}
+
+impl std::fmt::Display for HelpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoForm => "the server did not show its help form",
+            Self::Interrupted => "another form interrupted the help form",
+        })
+    }
+}
+
+impl std::error::Error for HelpError {}
+
 /// A command as `/help` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandInfo {
