@@ -4,6 +4,8 @@
 //! and answers each button with a new one: an item browser with a search box,
 //! and a crafting guide.
 
+use std::collections::{HashSet, VecDeque};
+
 use ferris_luanti_proto::formspec::{Element, FieldKind, Formspec};
 use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
@@ -107,6 +109,33 @@ fn stack(item: &str) -> (String, u16) {
 fn of(text: &str, prefix: &str) -> Option<(usize, usize)> {
     let (i, n) = text.strip_prefix(prefix)?.split_once(" of ")?;
     Some((i.trim().parse().ok()?, n.trim().parse().ok()?))
+}
+
+/// A search every item matches, its name having a `:`. With the search box
+/// empty the mod leaves some groups, such as stairs, out of the list.
+const EVERY_ITEM: &str = ":";
+
+/// Whether the "All Items" category is the one open: its button is drawn
+/// larger than the others. `None` if the form does not show it.
+pub fn all_items_selected(formspec: &str) -> Option<bool> {
+    let formspec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&formspec.elements, &mut elements);
+    let mut all = None;
+    let mut others = 0.0_f32;
+    for element in elements {
+        let (name, width) = match element {
+            Element::ImageButton { name, size, .. }
+            | Element::ItemImageButton { name, size, .. } => (name, size.w),
+            _ => continue,
+        };
+        if name == "category_all" {
+            all = Some(width);
+        } else if name.starts_with("category_") {
+            others = others.max(width);
+        }
+    }
+    Some(all? >= others)
 }
 
 /// Whether the form is a crafting guide page, about an item or not.
@@ -287,20 +316,26 @@ impl<'a, A: AuthProvider> UnifiedInventory<'a, A> {
         Ok(form)
     }
 
-    /// Searches the item browser and reads every page: the items whose name
-    /// or description holds `text`, or all of them for an empty `text`.
+    /// Searches the item browser, over all items, and reads every page: the
+    /// items whose name or description holds `text`, or every item the
+    /// browser lists for an empty `text`. A server set to hide uncraftable
+    /// items does not list those.
     pub async fn search_items(
         &mut self,
         text: &str,
         timing: ReplyTiming,
     ) -> Result<Vec<String>, ClientError> {
-        self.form()?;
+        let form = self.form()?;
+        if all_items_selected(form) == Some(false) {
+            let all = |form: &str| all_items_selected(form) == Some(true);
+            self.client
+                .inventory_form_after(&[("category_all", "")], timing, all)
+                .await?;
+        }
+        let text = if text.is_empty() { EVERY_ITEM } else { text };
         let filtered = |form: &str| item_list(form).is_some_and(|l| l.filter == text);
-        let fields: &[(&str, &str)] = if text.is_empty() {
-            &[("searchresetbutton", "")]
-        } else {
-            &[("searchbox", text), ("searchbutton", "")]
-        };
+        let fields = [("searchbox", text), ("searchbutton", "")];
+        let fields: &[(&str, &str)] = &fields;
         self.client
             .inventory_form_after(fields, timing, filtered)
             .await?;
@@ -483,6 +518,45 @@ impl<'a, A: AuthProvider> UnifiedInventory<'a, A> {
         let button = format!("craft_organize_{pattern}");
         self.press_on_craft_page(&button, timing).await
     }
+
+    /// Reads the recipes of every item: those the browser lists, over all its
+    /// pages and categories, and any further item a recipe takes or makes.
+    /// Items for which `skip` says so are left out, such as those already
+    /// known. An item without a recipe is in the result with an empty list.
+    ///
+    /// This is at least one round trip per item, so it takes a while. Each
+    /// item is announced as it is read ([`Event::RecipesRead`]), so an
+    /// observer such as a recorder keeps what was read even if it stops
+    /// early.
+    pub async fn collect_recipes(
+        &mut self,
+        skip: impl Fn(&str) -> bool,
+        timing: ReplyTiming,
+    ) -> Result<Vec<(String, Vec<Recipe>)>, ClientError> {
+        let mut waiting: VecDeque<String> = self.search_items("", timing).await?.into();
+        let mut seen: HashSet<String> = waiting.iter().cloned().collect();
+        let mut collected = Vec::new();
+        while let Some(item) = waiting.pop_front() {
+            if skip(&item) {
+                continue;
+            }
+            let recipes = self.recipes(&item, timing).await?;
+            let named = recipes.iter().flat_map(|recipe| {
+                let taken = recipe.ingredients.iter().flatten().filter_map(|i| match i {
+                    Ingredient::Item(name) => Some(name),
+                    Ingredient::Group(_) => None,
+                });
+                taken.chain([&recipe.output.0])
+            });
+            for name in named {
+                if seen.insert(name.clone()) {
+                    waiting.push_back(name.clone());
+                }
+            }
+            collected.push((item, recipes));
+        }
+        Ok(collected)
+    }
 }
 
 #[cfg(test)]
@@ -640,6 +714,20 @@ mod tests {
         let list = item_list(&none).unwrap();
         assert!(list.items.is_empty());
         assert_eq!((list.page, list.pages), (1, 1));
+    }
+
+    #[test]
+    fn the_selected_category_is_the_larger_button() {
+        // as `formspec_add_categories` draws them: the selected one full size
+        let bar = |all: f32, tools: f32| {
+            format!(
+                "image_button[1,1;{all},{all};ui_category_all.png;category_all;]\
+                 item_image_button[2,1;{tools},{tools};default:pick_diamond;category_tools;]"
+            )
+        };
+        assert_eq!(all_items_selected(&bar(0.75, 0.6)), Some(true));
+        assert_eq!(all_items_selected(&bar(0.6, 0.75)), Some(false));
+        assert_eq!(all_items_selected("size[8,9]"), None);
     }
 
     #[test]

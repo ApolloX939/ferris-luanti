@@ -9,9 +9,11 @@
 
 use std::time::Duration;
 
+use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_session::client::Client;
 use ferris_luanti_session::command::ReplyTiming;
 use ferris_luanti_session::mods::Ingredient;
+use ferris_luanti_session::mods::unified_inventory::all_items_selected;
 use ferris_luanti_session::session::{Config, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -314,5 +316,75 @@ async fn live_craft_all_uses_up_the_grid() {
         planks == 12 && counts(c).iter().all(|&n| n == 0)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the unified_inventory server"]
+async fn live_every_item_is_searched_whatever_category_was_left_open() {
+    let mut client = join("category").await;
+    let timing = ReplyTiming::default();
+    // someone left the browser on a category
+    let tools = Submission {
+        fields: [("category_tools".to_string(), String::new())].into(),
+    };
+    client.send_form_fields("", &tools).await.unwrap();
+    wait_until(&mut client, |c| {
+        c.session()
+            .inventory_formspec()
+            .is_some_and(|f| all_items_selected(f) == Some(false))
+    })
+    .await;
+
+    let all = client
+        .unified_inventory()
+        .search_items("", timing)
+        .await
+        .unwrap();
+    assert!(all.contains(&"default:stone".to_string()), "{}", all.len());
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the unified_inventory server"]
+async fn live_the_recipes_of_every_item_are_collected() {
+    let mut client = join("collect").await;
+    let started = std::time::Instant::now();
+    let collected = client
+        .unified_inventory()
+        .collect_recipes(|_| false, ReplyTiming::default())
+        .await
+        .unwrap();
+    let with = collected.iter().filter(|(_, r)| !r.is_empty()).count();
+    println!(
+        "{} items, {with} with recipes, in {:?}",
+        collected.len(),
+        started.elapsed()
+    );
+
+    let find = |name: &str| collected.iter().find(|(item, _)| item == name);
+    assert!(!find("default:pick_wood").unwrap().1.is_empty());
+    // stairs are hidden while the search box is empty
+    assert!(!find("stairs:stair_wood").unwrap().1.is_empty());
+    // items without a recipe are there too, to tell them from unknown ones
+    assert!(collected.iter().any(|(_, recipes)| recipes.is_empty()));
+    // each item once, and every ingredient that is a plain item among them
+    let names: std::collections::BTreeSet<_> = collected.iter().map(|(i, _)| i).collect();
+    assert_eq!(names.len(), collected.len());
+    for (item, recipes) in &collected {
+        for ingredient in recipes.iter().flat_map(|r| r.ingredients.iter().flatten()) {
+            if let Ingredient::Item(name) = ingredient {
+                assert!(names.contains(name), "{name}, in {item}, was not collected");
+            }
+        }
+    }
+
+    // what is known already can be left out
+    let rest = client
+        .unified_inventory()
+        .collect_recipes(|item| item != "default:stick", ReplyTiming::default())
+        .await
+        .unwrap();
+    assert_eq!(rest.len(), 1);
     client.disconnect().await.unwrap();
 }
