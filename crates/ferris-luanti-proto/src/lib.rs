@@ -3,6 +3,7 @@
 pub mod compress;
 pub mod content;
 pub mod dig;
+pub mod formspec;
 pub mod inventory;
 pub mod map;
 pub mod message;
