@@ -1,6 +1,7 @@
 //! Wire types and codecs for the Luanti protocol, with no I/O.
 
 pub mod compress;
+pub mod content;
 pub mod inventory;
 pub mod map;
 pub mod message;
