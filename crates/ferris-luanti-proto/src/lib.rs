@@ -2,6 +2,7 @@
 
 pub mod compress;
 pub mod inventory;
+pub mod nodemeta;
 #[cfg(test)]
 #[allow(dead_code)] // until every module that uses it is ported
 mod testutil;
