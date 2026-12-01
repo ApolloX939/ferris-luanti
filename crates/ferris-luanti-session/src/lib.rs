@@ -4,6 +4,7 @@
 //! packets and timestamps and produces packets, so it can be tested without a
 //! socket.
 
+pub mod http_media;
 pub mod media_cache;
 pub mod net;
 pub mod path;
