@@ -15,6 +15,7 @@ categories = ["network-programming", "game-development"]
 
 [workspace.dependencies]
 ferris-luanti-proto = { path = "crates/ferris-luanti-proto", version = "0.1.0" }
+ferris-luanti-session = { path = "crates/ferris-luanti-session", version = "0.1.0" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "macros"] }
 # remote (HTTP) media download
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
