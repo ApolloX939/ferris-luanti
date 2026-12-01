@@ -10,5 +10,6 @@ pub mod path;
 pub mod physics;
 pub mod player;
 pub mod reconnect;
+pub mod session;
 pub mod transport;
 pub mod world;
