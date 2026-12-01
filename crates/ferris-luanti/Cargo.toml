@@ -14,8 +14,13 @@ categories.workspace = true
 ferris-luanti-proto.workspace = true
 ferris-luanti-session.workspace = true
 
+[features]
+# `Serialize` and `Deserialize` for the protocol's public data types
+serde = ["ferris-luanti-proto/serde"]
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -73,6 +73,12 @@
 //! assert!(answer.quits());
 //! ```
 //!
+//! # JSON
+//!
+//! The `serde` feature, off by default, adds `Serialize` and `Deserialize` to
+//! the data types in [`proto`]. The session types, such as [`Event`], do not
+//! have them.
+//!
 //! # Safety toward servers
 //!
 //! Treat everything a server sends as untrusted: Ferris Luanti returns typed errors
