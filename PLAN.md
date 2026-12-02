@@ -128,6 +128,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
   - **done, 2026-12-01** `i3` (item search, recipes and usages, quick crafting; it refuses a `Config::formspec_version` below 6, and the default is 12, the 5.18.0 client's)
 - Learn recipes from in-game crafting guides and store them
   - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. The same for `i3`'s guide (`Client::i3()`: `recipes` and `collect_recipes`, announced the same way, so the recorder keeps them)
+  - **done, 2026-12-02** Each cell of a recipe keeps how many it takes, from all three guides, and storage keeps it. Recipes stored before read as one of each
 - Check against Mineclonia, hostile entities included
 - Check against Skyblock: Zero, most complex gameplay
   - **done, 2026-12-01** Test server (`docker/skyblock-test`). Its inventory is `sbz_ui`, a fork of `unified_inventory` built with Flow, with buttons named by their place, so a program has to find them by their picture or tooltip
