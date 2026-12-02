@@ -741,12 +741,14 @@ pub enum Event {
         /// The node's position.
         pos: V3s16,
     },
-    /// Map blocks were forgotten because the player moved away from them
-    /// ([`Config::block_margin`]) and the server was told. (Only with
-    /// [`Config::track_map`].)
+    /// Map blocks were forgotten and the server was told: because the player
+    /// moved away from them ([`Config::block_margin`]), or on request
+    /// ([`Session::forget_blocks_beyond`]). They are gone from
+    /// [`Session::world`] by now, so this is the last a program sees of
+    /// them. (Only with [`Config::track_map`].)
     BlocksForgotten {
-        /// How many.
-        count: usize,
+        /// The blocks, with their positions in blocks, in order of position.
+        blocks: Vec<(V3s16, MapBlock)>,
     },
     /// The server moved the player: a teleport, a respawn, a correction
     /// after it rejected a move, or the first placement after joining. The
@@ -1216,14 +1218,15 @@ impl<A: AuthProvider> Session<A> {
     /// Forgets the map blocks more than `distance` blocks from the player's
     /// (counting the larger of the three axis differences) and tells the
     /// server, which will send them again if they come back into range.
-    /// Returns how many were dropped. Nothing happens before the server has
+    /// Returns how many were dropped, which [`Event::BlocksForgotten`] also
+    /// reports, with the blocks. Nothing happens before the server has
     /// placed the player. This is what [`Config::block_margin`] runs
     /// automatically; call it yourself with a distance of your choosing.
     pub fn forget_blocks_beyond(&mut self, distance: u8) -> usize {
         let Some(here) = self.player_block() else {
             return 0;
         };
-        let far: Vec<V3s16> = self
+        let mut far: Vec<V3s16> = self
             .world
             .blocks()
             .map(|(pos, _)| pos)
@@ -1236,16 +1239,22 @@ impl<A: AuthProvider> Session<A> {
                 d.iter().any(|c| c.unsigned_abs() > u32::from(distance))
             })
             .collect();
-        for pos in &far {
-            self.world.remove_block(*pos);
-        }
+        far.sort_by_key(|pos| (pos.x, pos.y, pos.z));
         // 255 positions fit in one message
         for chunk in far.chunks(255) {
             let _ = self.send(&ToServer::DeletedBlocks {
                 blocks: chunk.to_vec(),
             });
         }
-        far.len()
+        let blocks: Vec<_> = far
+            .iter()
+            .filter_map(|&pos| Some((pos, self.world.remove_block(pos)?)))
+            .collect();
+        let count = blocks.len();
+        if count > 0 {
+            self.events.push_back(Event::BlocksForgotten { blocks });
+        }
+        count
     }
 
     /// Runs the automatic block dropping if the player is in another block
@@ -1264,10 +1273,7 @@ impl<A: AuthProvider> Session<A> {
         self.last_prune_block = here;
         // the server sends one block further than the range asked for
         let distance = u16::from(self.player.view_range()) + 1 + u16::from(margin);
-        let count = self.forget_blocks_beyond(distance.min(255) as u8);
-        if count > 0 {
-            self.events.push_back(Event::BlocksForgotten { count });
-        }
+        self.forget_blocks_beyond(distance.min(255) as u8);
     }
 
     /// Notes that the player's state changed, so the server gets a report
@@ -5911,17 +5917,15 @@ Item a:b",
         let mut gone = deleted(&mut s);
         gone.sort_by_key(|p| p.x);
         assert_eq!(gone, vec![v(-4, 0, 0), v(4, 0, 0), v(20, 0, 0)]);
-        assert_eq!(
-            events(&mut s),
-            vec![
-                Event::BlocksForgotten { count: 3 },
-                Event::Moved {
-                    position: V3f::default(),
-                    pitch: 5.0,
-                    yaw: 90.0
-                }
-            ]
-        );
+        let mut seen = events(&mut s);
+        assert!(matches!(seen.pop(), Some(Event::Moved { .. })));
+        // the blocks themselves come with the event, in order of position
+        let Some(Event::BlocksForgotten { blocks }) = seen.pop() else {
+            unreachable!("no BlocksForgotten");
+        };
+        let places: Vec<_> = blocks.iter().map(|(pos, _)| *pos).collect();
+        assert_eq!(places, vec![v(-4, 0, 0), v(4, 0, 0), v(20, 0, 0)]);
+        assert!(seen.is_empty());
         assert_eq!(s.world().block_count(), 2);
         // moving inside the same block does nothing; into another does
         feed(&mut s, &block_message(v(5, 0, 0), 5));
@@ -5948,8 +5952,17 @@ Item a:b",
         feed(&mut s, &block_message(v(30, 0, 0), 5));
         feed(&mut s, &move_player(0.0, 0.0, 0.0));
         assert_eq!(s.world().block_count(), 1);
+        let kept = s.world().block(v(30, 0, 0)).cloned().unwrap();
+        events(&mut s);
         assert_eq!(s.forget_blocks_beyond(3), 1);
         assert_eq!(deleted(&mut s), vec![v(30, 0, 0)]);
+        // forgetting on request is reported as the automatic kind is
+        assert_eq!(
+            events(&mut s),
+            vec![Event::BlocksForgotten {
+                blocks: vec![(v(30, 0, 0), kept)]
+            }]
+        );
         // 300 blocks go in two messages (255 at most each)
         for x in 10..310 {
             feed(&mut s, &block_message(v(x, 0, 0), 5));

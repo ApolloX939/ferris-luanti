@@ -1456,8 +1456,8 @@ async fn blocks_left_behind_are_forgotten_and_the_server_resends_them_on_return(
                     client.set_position(V3f { x, ..start });
                 }
                 event = client.next_event() => {
-                    if let Some(Event::BlocksForgotten { count }) = event.expect("client error") {
-                        forgotten += count;
+                    if let Some(Event::BlocksForgotten { blocks }) = event.expect("client error") {
+                        forgotten += blocks.len();
                     }
                 }
             }
