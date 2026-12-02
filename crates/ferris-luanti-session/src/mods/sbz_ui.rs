@@ -137,9 +137,7 @@ fn groups_in(tooltip: &str) -> Option<String> {
 /// Reads a crafting guide page. `None` if the form is not one, or shows no
 /// item yet.
 ///
-/// A craft that makes several things is read as the first of them, and the
-/// numbers on the cells (eight rock to make a stone) are not kept, as a
-/// [`Recipe`] has no place for them.
+/// A craft that makes several things is read as the first of them.
 pub fn guide_page(formspec: &str) -> Option<GuidePage> {
     let elements = laid_out(formspec);
     // text in a fixed-width type is drawn on a button
@@ -217,7 +215,7 @@ fn recipe_of(guide: &[(Pos, Element)], tips: &[(&str, String)]) -> Option<Recipe
             .map(|(_, t)| t.as_str())
     };
     let at = |v: f32| (v * 100.0).round() as i32;
-    let mut cells: Vec<(i32, i32, Option<Ingredient>)> = Vec::new();
+    let mut cells: Vec<(i32, i32, Option<(Ingredient, u16)>)> = Vec::new();
     let mut results: Vec<(i32, i32, (String, u16))> = Vec::new();
     let mut method = None;
     for (pos, element) in guide {
@@ -229,13 +227,14 @@ fn recipe_of(guide: &[(Pos, Element)], tips: &[(&str, String)]) -> Option<Recipe
             } => {
                 if pos.x < arrow.x {
                     let ingredient = (!item.is_empty()).then(|| {
-                        let named = stack(item).0;
-                        match label.as_str() {
+                        let (named, count) = stack(item);
+                        let wanted = match label.as_str() {
                             "G" => tip(name)
                                 .and_then(groups_in)
                                 .map_or(Ingredient::Item(named), Ingredient::Group),
                             _ => Ingredient::Item(named),
-                        }
+                        };
+                        (wanted, count)
                     });
                     cells.push((at(pos.y), at(pos.x), ingredient));
                 } else if !item.is_empty() {
@@ -263,7 +262,7 @@ fn recipe_of(guide: &[(Pos, Element)], tips: &[(&str, String)]) -> Option<Recipe
         method: method.unwrap_or_else(|| "Crafting".to_string()),
         output: results.into_iter().next()?.2,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
     })
 }
 
@@ -743,8 +742,8 @@ mod tests {
                 method: "Compressing".into(),
                 output: ("sbz_resources:stone".into(), 1),
                 width: 1,
-                // the 8 on the cell are not kept
-                ingredients: vec![Some((Ingredient::Item("sbz_resources:rock".into()), 1))],
+                // eight rock go into the one cell
+                ingredients: vec![Some((Ingredient::Item("sbz_resources:rock".into()), 8))],
             })
         );
     }
@@ -754,7 +753,8 @@ mod tests {
         let grid = [
             cell(0.0, 0.0, "default:wood", "_#1", "G"),
             cell(1.1, 0.0, "", "_#2", ""),
-            cell(2.2, 0.0, "default:wood", "_#3", "G"),
+            // a group cell shows a node of the group, with the count
+            cell(2.2, 0.0, "default:wood 3", "_#3", "G"),
             cell(0.0, 1.1, "", "_#4", ""),
             cell(1.1, 1.1, "default:stick", "_#5", ""),
             cell(2.2, 1.1, "", "_#6", ""),
@@ -782,7 +782,7 @@ mod tests {
             vec![
                 Some((Ingredient::Group("wood".into()), 1)),
                 None,
-                Some((Ingredient::Group("wood,flammable".into()), 1)),
+                Some((Ingredient::Group("wood,flammable".into()), 3)),
                 None,
                 Some((Ingredient::Item("default:stick".into()), 1)),
                 None,

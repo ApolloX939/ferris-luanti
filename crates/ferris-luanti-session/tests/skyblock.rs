@@ -107,8 +107,8 @@ async fn live_a_client_joins_and_is_given_the_games_inventory() {
 }
 
 use ferris_luanti_session::command::ReplyTiming;
-use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::sbz_ui::item_list;
+use ferris_luanti_session::mods::{Ingredient, ModError};
 use ferris_luanti_session::session::Event;
 
 type TestClient = Client<SrpLogin>;
@@ -180,7 +180,11 @@ async fn live_recipes_and_usages_are_read_and_announced() {
         .unwrap();
     assert!(stone.len() > 1, "{stone:?}");
     assert!(stone.iter().all(|r| r.output.0 == "sbz_resources:stone"));
-    assert!(stone.iter().any(|r| r.method == "Compressing"), "{stone:?}");
+    // compressing takes eight rock in its one cell
+    let compressing = stone.iter().find(|r| r.method == "Compressing");
+    let cells = &compressing.expect("no compressing recipe").ingredients;
+    let rock = Ingredient::Item("sbz_resources:rock".into());
+    assert_eq!(cells, &vec![Some((rock, 8))], "{stone:?}");
     // the read is announced, for a recorder. The game sends events all the
     // time, so this looks for the one and not for a pause
     let announced = timeout(Duration::from_secs(5), async {
