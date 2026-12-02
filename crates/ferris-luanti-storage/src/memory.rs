@@ -154,12 +154,21 @@ fn key(subject: &Subject) -> (&'static str, &str) {
 }
 
 /// Recipes as JSON: each an object of its parts, an ingredient being `null`,
-/// `{"item": name}` or `{"group": name}`.
+/// `{"item": name}` or `{"group": name}`, with `"count": n` when a cell takes
+/// more than one.
 fn write_recipes(recipes: &[Recipe]) -> String {
-    let ingredient = |i: &Option<Ingredient>| match i {
-        None => Value::Null,
-        Some(Ingredient::Item(name)) => json!({ "item": name }),
-        Some(Ingredient::Group(name)) => json!({ "group": name }),
+    let ingredient = |cell: &Option<(Ingredient, u16)>| {
+        let Some((ingredient, count)) = cell else {
+            return Value::Null;
+        };
+        let mut value = match ingredient {
+            Ingredient::Item(name) => json!({ "item": name }),
+            Ingredient::Group(name) => json!({ "group": name }),
+        };
+        if *count != 1 {
+            value["count"] = json!(count);
+        }
+        value
     };
     let recipes: Vec<Value> = recipes
         .iter()
@@ -180,9 +189,18 @@ fn read_recipes(text: &str) -> Result<Vec<Recipe>, StorageError> {
     let corrupt = || StorageError::Corrupt(WireError::Decompress);
     let value: Value = serde_json::from_str(text).map_err(|_| corrupt())?;
     let string = |v: &Value| v.as_str().map(str::to_string);
-    let ingredient = |v: &Value| {
+    // an empty cell, or a cell with its count; `None` if it cannot be read
+    let ingredient = |v: &Value| -> Option<Option<(Ingredient, u16)>> {
         let item = string(&v["item"]).map(Ingredient::Item);
-        item.or_else(|| string(&v["group"]).map(Ingredient::Group))
+        let Some(ingredient) = item.or_else(|| string(&v["group"]).map(Ingredient::Group)) else {
+            return Some(None);
+        };
+        // one, unless it says
+        let count = match &v["count"] {
+            Value::Null => 1,
+            count => u16::try_from(count.as_u64()?).ok()?,
+        };
+        Some(Some((ingredient, count)))
     };
     value
         .as_array()
@@ -200,7 +218,7 @@ fn read_recipes(text: &str) -> Result<Vec<Recipe>, StorageError> {
                     .as_array()?
                     .iter()
                     .map(ingredient)
-                    .collect(),
+                    .collect::<Option<_>>()?,
             })
         })
         .map(|r| r.ok_or_else(corrupt))
@@ -707,5 +725,33 @@ impl Memory {
         // sorted here: the databases order text differently
         found.sort();
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipes_stored_before_cells_had_counts_take_one_of_each() {
+        let old = r#"[{"method":"Crafting","output":"default:stick","count":4,"width":1,
+            "ingredients":[{"item":"default:wood"},null,{"group":"wood"}]}]"#;
+        let read = read_recipes(old).unwrap();
+        assert_eq!(
+            read[0].ingredients,
+            vec![
+                Some((Ingredient::Item("default:wood".into()), 1)),
+                None,
+                Some((Ingredient::Group("wood".into()), 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_that_is_not_a_stack_size_is_corrupt() {
+        let bad = r#"[{"method":"Crafting","output":"a:b","count":1,"width":1,
+            "ingredients":[{"item":"a:c","count":70000}]}]"#;
+        assert!(read_recipes(bad).is_err());
     }
 }

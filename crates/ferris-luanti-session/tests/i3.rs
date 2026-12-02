@@ -91,7 +91,7 @@ async fn live_items_are_searched_for_across_pages() {
 async fn live_recipes_and_usages_are_read_and_announced() {
     let mut client = join("recipes").await;
     let timing = ReplyTiming::default();
-    let group = |name: &str| Some(Ingredient::Group(name.into()));
+    let group = |name: &str| Some((Ingredient::Group(name.into()), 1));
     let recipes = client
         .i3()
         .recipes("default:pick_wood", timing)

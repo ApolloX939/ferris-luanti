@@ -263,7 +263,7 @@ fn recipe_of(guide: &[(Pos, Element)], tips: &[(&str, String)]) -> Option<Recipe
         method: method.unwrap_or_else(|| "Crafting".to_string()),
         output: results.into_iter().next()?.2,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
     })
 }
 
@@ -537,10 +537,14 @@ impl<'a, A: AuthProvider> SbzUi<'a, A> {
                 Err(e) => return Err(e),
             };
             let named = recipes.iter().flat_map(|recipe| {
-                let taken = recipe.ingredients.iter().flatten().filter_map(|i| match i {
-                    Ingredient::Item(name) => Some(name),
-                    Ingredient::Group(_) => None,
-                });
+                let taken = recipe
+                    .ingredients
+                    .iter()
+                    .flatten()
+                    .filter_map(|(i, _)| match i {
+                        Ingredient::Item(name) => Some(name),
+                        Ingredient::Group(_) => None,
+                    });
                 taken.chain([&recipe.output.0])
             });
             for name in named {
@@ -740,7 +744,7 @@ mod tests {
                 output: ("sbz_resources:stone".into(), 1),
                 width: 1,
                 // the 8 on the cell are not kept
-                ingredients: vec![Some(Ingredient::Item("sbz_resources:rock".into()))],
+                ingredients: vec![Some((Ingredient::Item("sbz_resources:rock".into()), 1))],
             })
         );
     }
@@ -776,11 +780,11 @@ mod tests {
         assert_eq!(
             recipe.ingredients,
             vec![
-                Some(Ingredient::Group("wood".into())),
+                Some((Ingredient::Group("wood".into()), 1)),
                 None,
-                Some(Ingredient::Group("wood,flammable".into())),
+                Some((Ingredient::Group("wood,flammable".into()), 1)),
                 None,
-                Some(Ingredient::Item("default:stick".into())),
+                Some((Ingredient::Item("default:stick".into()), 1)),
                 None,
             ]
         );

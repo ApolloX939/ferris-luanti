@@ -270,9 +270,10 @@ async fn recipes_are_kept(url: &str) {
         output: ("default:stick".into(), count),
         width: 2,
         ingredients: vec![
-            Some(Ingredient::Group("wood".into())),
+            Some((Ingredient::Group("wood".into()), 1)),
             None,
-            Some(Ingredient::Item("default:wood".into())),
+            // some games take many of a thing in one cell
+            Some((Ingredient::Item("default:wood".into()), 8)),
             None,
         ],
     };

@@ -179,7 +179,7 @@ fn recipe_at(arrow: Pos, elements: &[&Element]) -> Option<Recipe> {
         method: method.unwrap_or_else(|| "Crafting".to_string()),
         output: output?,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
     })
 }
 
@@ -531,10 +531,14 @@ impl<'a, A: AuthProvider> I3<'a, A> {
                 Err(e) => return Err(e),
             };
             let named = recipes.iter().flat_map(|recipe| {
-                let taken = recipe.ingredients.iter().flatten().filter_map(|i| match i {
-                    Ingredient::Item(name) => Some(name),
-                    Ingredient::Group(_) => None,
-                });
+                let taken = recipe
+                    .ingredients
+                    .iter()
+                    .flatten()
+                    .filter_map(|(i, _)| match i {
+                        Ingredient::Item(name) => Some(name),
+                        Ingredient::Group(_) => None,
+                    });
                 taken.chain([&recipe.output.0])
             });
             for name in named {
@@ -650,8 +654,8 @@ mod tests {
         format!("button[10.33,{y};7.8,1;no_rcp;{}]", t(what))
     }
 
-    fn group_of(name: &str) -> Option<Ingredient> {
-        Some(Ingredient::Group(name.into()))
+    fn group_of(name: &str) -> Option<(Ingredient, u16)> {
+        Some((Ingredient::Group(name.into()), 1))
     }
 
     #[test]

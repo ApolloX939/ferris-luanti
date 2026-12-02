@@ -94,8 +94,9 @@ pub struct Recipe {
     pub output: (String, u16),
     /// How many cells make a row of the grid.
     pub width: usize,
-    /// The grid, row by row; `None` is an empty cell.
-    pub ingredients: Vec<Option<Ingredient>>,
+    /// The grid, row by row: what goes in each cell, and how many of it
+    /// (usually 1; some games' machines take more); `None` is an empty cell.
+    pub ingredients: Vec<Option<(Ingredient, u16)>>,
 }
 
 /// Why a mod's form could not be used.

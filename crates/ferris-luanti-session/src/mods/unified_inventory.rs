@@ -208,7 +208,7 @@ pub fn guide_page(formspec: &str) -> Option<GuidePage> {
         method,
         output,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
     });
     Some(GuidePage {
         item,
@@ -505,10 +505,14 @@ impl<'a, A: AuthProvider> UnifiedInventory<'a, A> {
             }
             let recipes = self.recipes(&item, timing).await?;
             let named = recipes.iter().flat_map(|recipe| {
-                let taken = recipe.ingredients.iter().flatten().filter_map(|i| match i {
-                    Ingredient::Item(name) => Some(name),
-                    Ingredient::Group(_) => None,
-                });
+                let taken = recipe
+                    .ingredients
+                    .iter()
+                    .flatten()
+                    .filter_map(|(i, _)| match i {
+                        Ingredient::Item(name) => Some(name),
+                        Ingredient::Group(_) => None,
+                    });
                 taken.chain([&recipe.output.0])
             });
             for name in named {
@@ -599,8 +603,8 @@ mod tests {
         assert_eq!(page.item, "default:pick_wood");
         assert!(page.shows_recipes);
         assert_eq!((page.alternate, page.alternates), (1, 2));
-        let wood = Some(Ingredient::Group("wood".into()));
-        let stick = Some(Ingredient::Item("default:stick".into()));
+        let wood = Some((Ingredient::Group("wood".into()), 1));
+        let stick = Some((Ingredient::Item("default:stick".into()), 1));
         let expected = Recipe {
             method: "Crafting".into(),
             output: ("default:pick_wood".into(), 1),

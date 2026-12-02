@@ -91,8 +91,8 @@ async fn live_items_are_searched_for_across_pages() {
 async fn live_recipes_and_usages_are_read_from_the_crafting_guide() {
     let mut client = join("recipe").await;
     let timing = ReplyTiming::default();
-    let item = |name: &str| Some(Ingredient::Item(name.to_string()));
-    let wood = || Some(Ingredient::Group("wood".to_string()));
+    let item = |name: &str| Some((Ingredient::Item(name.to_string()), 1));
+    let wood = || Some((Ingredient::Group("wood".to_string()), 1));
 
     let pick = client
         .unified_inventory()
@@ -190,7 +190,7 @@ async fn live_the_guide_fills_the_craft_grid() {
         .recipes("default:wood", timing)
         .await
         .unwrap();
-    let tree = Some(Ingredient::Item("default:tree".into()));
+    let tree = Some((Ingredient::Item("default:tree".into()), 1));
     let from_tree = recipes
         .iter()
         .position(|r| r.ingredients == [tree.clone()])
@@ -372,7 +372,7 @@ async fn live_the_recipes_of_every_item_are_collected() {
     let names: std::collections::BTreeSet<_> = collected.iter().map(|(i, _)| i).collect();
     assert_eq!(names.len(), collected.len());
     for (item, recipes) in &collected {
-        for ingredient in recipes.iter().flat_map(|r| r.ingredients.iter().flatten()) {
+        for (ingredient, _) in recipes.iter().flat_map(|r| r.ingredients.iter().flatten()) {
             if let Ingredient::Item(name) = ingredient {
                 assert!(names.contains(name), "{name}, in {item}, was not collected");
             }
