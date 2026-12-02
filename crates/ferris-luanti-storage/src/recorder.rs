@@ -23,11 +23,15 @@
 //! ```
 //!
 //! Map blocks (with their inventories), the blame for hits, and recipes as
-//! they are read from a crafting guide are recorded.
+//! they are read from a crafting guide are recorded. A block that changes
+//! is written at most once in
+//! [`save_changes_every`](Recorder::save_changes_every), whatever the number
+//! of changes, and the blocks that did not change are only noted as seen,
+//! all together, every 30 seconds.
 //! What a program says about attackers is not: tell
 //! [`Memory::set_verdict`] as well.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +40,7 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::hostility::{Subject, Verdict};
 use ferris_luanti_session::mods::Recipe;
 use ferris_luanti_session::session::{AuthProvider, Event, Session};
+use ferris_luanti_session::world::World;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
@@ -49,9 +54,77 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 /// Blocks waiting that are written without waiting longer.
 const BATCH_BLOCKS: usize = 64;
 
+/// How long a changed block waits before it is captured: a block that changes
+/// all the time is then written once in that time, not on every change.
+const DEFAULT_SAVE_EVERY: Duration = Duration::from_secs(15);
+
 /// How often the blocks a bot still has are noted as seen: the server only
 /// sends a block again when it changes.
 const TOUCH_EVERY: Duration = Duration::from_secs(30);
+
+/// The blocks that changed and are not captured yet.
+struct Marks {
+    every: Duration,
+    changed: HashSet<V3s16>,
+    /// When the first of them is captured.
+    due: Option<Instant>,
+}
+
+impl Marks {
+    fn new(every: Duration) -> Self {
+        Self {
+            every,
+            changed: HashSet::new(),
+            due: None,
+        }
+    }
+
+    /// Notes the block an event changed, if it did.
+    fn mark(&mut self, event: &Event, at: Instant) {
+        let pos = match event {
+            Event::BlockReceived { pos } => *pos,
+            Event::NodeChanged { pos, .. } | Event::NodeMetadataChanged { pos } => {
+                block_pos_of(*pos)
+            }
+            _ => return,
+        };
+        self.changed.insert(pos);
+        self.due.get_or_insert(at + self.every);
+    }
+
+    /// The marked blocks, captured, once it is time; none before. A block the
+    /// world no longer has is left out.
+    fn take_due<'a>(
+        &mut self,
+        world: &World,
+        name_of: impl Fn(u16) -> Option<&'a str>,
+        at: Instant,
+        seen: u64,
+    ) -> Vec<Change> {
+        if self.due.is_none_or(|due| at < due) {
+            return Vec::new();
+        }
+        self.due = None;
+        std::mem::take(&mut self.changed)
+            .into_iter()
+            .filter_map(|pos| {
+                let block = world.block(pos)?;
+                let stored = StoredBlock::capture(block, &name_of, seen);
+                Some(Change::Block(pos, Box::new(stored)))
+            })
+            .collect()
+    }
+
+    /// The loaded blocks that are not marked: what is still as it was
+    /// remembered, so that it can be noted as seen.
+    fn unchanged(&self, world: &World) -> Vec<V3s16> {
+        world
+            .blocks()
+            .map(|(pos, _)| pos)
+            .filter(|pos| !self.changed.contains(pos))
+            .collect()
+    }
+}
 
 /// Something to remember, or a request to the writer.
 enum Change {
@@ -167,6 +240,7 @@ fn now() -> u64 {
 pub struct Recorder {
     changes: mpsc::UnboundedSender<Change>,
     writer: JoinHandle<()>,
+    save_every: Duration,
 }
 
 impl Recorder {
@@ -179,7 +253,21 @@ impl Recorder {
     pub fn with_interval(memory: Arc<Memory>, interval: Duration) -> Self {
         let (changes, received) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_changes(memory, received, interval));
-        Self { changes, writer }
+        Self {
+            changes,
+            writer,
+            save_every: DEFAULT_SAVE_EVERY,
+        }
+    }
+
+    /// How long a changed block waits before it is handed to the writer (15
+    /// seconds unless set), for the [`observer`](Self::observer)s made
+    /// after. A block that changes all the time is written once in that
+    /// time. Checked as events arrive, so a quiet client may wait longer.
+    #[must_use]
+    pub fn save_changes_every(mut self, interval: Duration) -> Self {
+        self.save_every = interval;
+        self
     }
 
     fn send(&self, change: Change) {
@@ -194,14 +282,19 @@ impl Recorder {
     pub fn observer<A: AuthProvider>(&self) -> impl FnMut(&Session<A>, &Event) + Send + use<A> {
         let changes = self.changes.clone();
         let mut touched = Instant::now();
+        let mut marks = Marks::new(self.save_every);
         move |session, event| {
-            for change in changes_for(session, event) {
+            let at = Instant::now();
+            marks.mark(event, at);
+            let world = session.world();
+            let due = marks.take_due(world, |id| session.node_name(id), at, now());
+            for change in due.into_iter().chain(changes_for(session, event)) {
                 let _ = changes.send(change);
             }
             if touched.elapsed() >= TOUCH_EVERY {
                 touched = Instant::now();
-                let loaded = session.world().blocks().map(|(pos, _)| pos).collect();
-                let _ = changes.send(Change::Touch(loaded, now()));
+                // a changed block is noted as seen when it is written
+                let _ = changes.send(Change::Touch(marks.unchanged(world), now()));
             }
         }
     }
@@ -223,18 +316,9 @@ impl Recorder {
     }
 }
 
-/// What an event adds to the memory.
+/// What an event adds to the memory, other than the blocks it changed.
 fn changes_for<A: AuthProvider>(session: &Session<A>, event: &Event) -> Vec<Change> {
-    let capture = |pos: V3s16| {
-        let block = session.world().block(pos)?;
-        let stored = StoredBlock::capture(block, |id| session.node_name(id), now());
-        Some(Change::Block(pos, Box::new(stored)))
-    };
     match event {
-        Event::BlockReceived { pos } => capture(*pos).into_iter().collect(),
-        Event::NodeChanged { pos, .. } | Event::NodeMetadataChanged { pos } => {
-            capture(block_pos_of(*pos)).into_iter().collect()
-        }
         Event::UnexplainedDamage { suspects, .. } => {
             // shared as `Hostility::observe_hit` shares it
             let blamed: BTreeSet<Subject> = suspects
@@ -262,6 +346,7 @@ fn changes_for<A: AuthProvider>(session: &Session<A>, event: &Event) -> Vec<Chan
 mod tests {
     use super::*;
     use ferris_luanti_proto::map::{MapBlock, Node};
+    use ferris_luanti_session::world::World;
 
     async fn memory(tag: &str) -> Arc<Memory> {
         let nanos = std::time::SystemTime::now()
@@ -278,6 +363,36 @@ mod tests {
     }
 
     const AT: V3s16 = V3s16 { x: 1, y: 2, z: 3 };
+
+    fn air(_: u16) -> Option<&'static str> {
+        Some("air")
+    }
+
+    #[test]
+    fn a_changed_block_is_captured_once_after_the_interval() {
+        let far = V3s16 { x: 9, y: 9, z: 9 };
+        let mut world = World::new();
+        world.insert_block(AT, MapBlock::filled(Node::new(7)));
+        world.insert_block(far, MapBlock::filled(Node::new(7)));
+        let start = Instant::now();
+        let mut marks = Marks::new(Duration::from_secs(15));
+        // a block, then nodes and metadata in it, 16 to 31 along x and so on
+        marks.mark(&Event::BlockReceived { pos: AT }, start);
+        for x in 16..20 {
+            let pos = V3s16 { x, y: 32, z: 48 };
+            let node = Node::new(1);
+            marks.mark(&Event::NodeChanged { pos, node }, start);
+            marks.mark(&Event::NodeMetadataChanged { pos }, start);
+        }
+        let later = |s| start + Duration::from_secs(s);
+        assert!(marks.take_due(&world, air, later(14), 5).is_empty());
+        // what is not waiting is what the periodic note of sightings covers
+        assert_eq!(marks.unchanged(&world), vec![far]);
+        let due = marks.take_due(&world, air, later(15), 5);
+        assert!(matches!(&due[..], [Change::Block(pos, _)] if *pos == AT));
+        assert!(marks.take_due(&world, air, later(99), 5).is_empty());
+        assert_eq!(marks.unchanged(&world).len(), 2);
+    }
 
     #[tokio::test]
     async fn changes_are_written_in_a_batch_after_the_interval() {

@@ -26,7 +26,8 @@ async fn live_the_map_a_bot_sees_is_remembered() {
     let path = std::env::temp_dir().join(format!("ferris-luanti-live-{nanos}.db"));
     let url = format!("sqlite:{}", path.display());
     let memory = Arc::new(Memory::open(&url, "test").await.unwrap());
-    let recorder = Recorder::start(memory.clone());
+    // changed blocks are written at once, as nothing here waits for them
+    let recorder = Recorder::start(memory.clone()).save_changes_every(Duration::ZERO);
 
     let mut config = Config::new(format!("m{}", nanos % 1_000_000_000));
     config.media = MediaPolicy::None;
