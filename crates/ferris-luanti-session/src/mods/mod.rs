@@ -54,6 +54,10 @@ pub(crate) fn positioned<'a>(
     }
 }
 
+/// A cell of a guide's grid while it is read: its row and column on the
+/// form, and what goes in it.
+pub(crate) type Placed = (i32, i32, Option<(Ingredient, u16)>);
+
 /// An item and count from an item string such as `default:stick 4`.
 pub(crate) fn stack(item: &str) -> (String, u16) {
     let mut words = item.split(' ');

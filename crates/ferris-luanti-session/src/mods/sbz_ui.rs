@@ -14,7 +14,7 @@ use std::collections::{HashSet, VecDeque};
 
 use ferris_luanti_proto::formspec::{Element, FieldKind, Formspec, Pos, TooltipTarget};
 
-use super::{Ingredient, ItemList, ModError, Recipe, plain, positioned, stack};
+use super::{Ingredient, ItemList, ModError, Placed, Recipe, plain, positioned, stack};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Event};
@@ -215,7 +215,7 @@ fn recipe_of(guide: &[(Pos, Element)], tips: &[(&str, String)]) -> Option<Recipe
             .map(|(_, t)| t.as_str())
     };
     let at = |v: f32| (v * 100.0).round() as i32;
-    let mut cells: Vec<(i32, i32, Option<(Ingredient, u16)>)> = Vec::new();
+    let mut cells: Vec<Placed> = Vec::new();
     let mut results: Vec<(i32, i32, (String, u16))> = Vec::new();
     let mut method = None;
     for (pos, element) in guide {
