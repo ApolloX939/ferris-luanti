@@ -7,6 +7,8 @@
 [1]: https://www.rust-lang.org/
 [2]: https://www.luanti.org/
 
+What it knows about the games and mods a bot may meet (which entities attack, which nodes hurt) is in [docs](docs/README.md).
+
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
