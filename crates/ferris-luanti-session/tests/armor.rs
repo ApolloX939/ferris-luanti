@@ -1,4 +1,5 @@
-//! Tests against `3d_armor`: need the `armor` server from `docker/mods-test`.
+//! Tests against `3d_armor`: need the `armor` server from `docker/mods-test`,
+//! and for the last one the `armor-ui` server, with `unified_inventory`.
 //!
 //! ```sh
 //! cargo test -p ferris-luanti-session --test armor -- --ignored --test-threads=1
@@ -12,7 +13,7 @@ use std::time::Duration;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::command::ReplyTiming;
 use ferris_luanti_session::mods::ModError;
-use ferris_luanti_session::mods::armor::{ARMOR_LIST, armor_tab, inventory_name};
+use ferris_luanti_session::mods::armor::{ARMOR_LIST, armor_button, armor_tab, inventory_name};
 use ferris_luanti_session::session::{Config, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -24,8 +25,24 @@ const CHESTPLATE: &str = "3d_armor:chestplate_steel";
 const OTHER_HELMET: &str = "3d_armor:helmet_wood";
 
 async fn join(tag: &str) -> TestClient {
-    let server = std::env::var("FERRIS_LUANTI_ARMOR_SERVER")
-        .unwrap_or_else(|_| "127.0.0.1:30013".to_string());
+    join_at(
+        "FERRIS_LUANTI_ARMOR_SERVER",
+        "127.0.0.1:30013",
+        tag,
+        |form| armor_tab(form).is_some(),
+    )
+    .await
+}
+
+/// Joins the server at the address in `variable` (or `default`) and waits
+/// for the inventory form that `ready` accepts.
+async fn join_at(
+    variable: &str,
+    default: &str,
+    tag: &str,
+    ready: impl Fn(&str) -> bool,
+) -> TestClient {
+    let server = std::env::var(variable).unwrap_or_else(|_| default.to_string());
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -46,9 +63,7 @@ async fn join(tag: &str) -> TestClient {
             .detached_inventory(&armor)
             .is_some_and(|i| i.list(ARMOR_LIST).is_some())
             && session.inventory().list("main").is_some()
-            && session
-                .inventory_formspec()
-                .is_some_and(|f| armor_tab(f).is_some())
+            && session.inventory_formspec().is_some_and(&ready)
     })
     .await;
     client
@@ -158,5 +173,29 @@ async fn live_reading_the_totals_leaves_the_inventory_page_as_it_was() {
         armor_tab(c.session().inventory_formspec().unwrap()).is_some_and(|t| t.open == before.open)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the armor-ui server from docker/mods-test"]
+async fn live_the_totals_are_read_from_unified_inventorys_page_too() {
+    let mut client = join_at(
+        "FERRIS_LUANTI_ARMOR_UI_SERVER",
+        "127.0.0.1:30014",
+        "ui",
+        |form| armor_button(form).is_some(),
+    )
+    .await;
+    let timing = ReplyTiming::default();
+    give(&mut client, HELMET).await;
+    let bare = client.armor().stats(timing).await.unwrap();
+    assert_eq!(bare.level, 0.0);
+    client.armor().equip(HELMET, timing).await.unwrap();
+    assert_eq!(client.armor().worn().unwrap().len(), 1);
+    // the page was left open, so the server brings its figures up to date
+    let helmet = client.armor().stats(timing).await.unwrap();
+    assert!(helmet.level > bare.level, "{helmet:?}");
+    client.armor().unequip(HELMET, timing).await.unwrap();
+    assert!(client.armor().worn().unwrap().is_empty());
     client.disconnect().await.unwrap();
 }

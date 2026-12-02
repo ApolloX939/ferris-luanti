@@ -4,8 +4,9 @@
 //! player, `<name>_armor`, with one list, `armor`. Putting a piece in with an
 //! inventory action wears it, and taking it out takes it off, as a player
 //! does by moving it in the inventory form. The totals (level, healing and so
-//! on) are only shown on the mod's page of `sfinv`, `minetest_game`'s
-//! inventory form, so reading them opens that page.
+//! on) are only shown on the mod's page of the inventory form, in
+//! `minetest_game`'s (`sfinv`) or in `unified_inventory`'s, so reading them
+//! opens that page.
 
 use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation};
@@ -144,6 +145,19 @@ pub fn armor_tab(formspec: &str) -> Option<ArmorTab> {
     })
 }
 
+/// The name of the button of `unified_inventory`'s armor page, if the form
+/// has it. Pressing it opens the page.
+pub fn armor_button(formspec: &str) -> Option<&'static str> {
+    const NAME: &str = "armor";
+    let formspec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&formspec.elements, &mut elements);
+    elements
+        .iter()
+        .any(|e| matches!(e, Element::ImageButton { name, .. } if name == NAME))
+        .then_some(NAME)
+}
+
 /// Which slots to move to wear `item`: from the `main` list to the first
 /// free slot of the armor list.
 fn plan_equip(main: &Inventory, armor: &Inventory, item: &str) -> Result<(u32, u32), ModError> {
@@ -275,14 +289,24 @@ impl<'a, A: AuthProvider> Armor<'a, A> {
     }
 
     /// The totals the mod reports for what is worn, read from its page of
-    /// the inventory form: the page is opened, as a player clicks its tab,
-    /// and the one that was open is put back after. Only `minetest_game`'s
-    /// inventory form (`sfinv`) has the page, under the name `Armor`;
-    /// otherwise [`ModError::NotAvailable`]. A page that is open already is
-    /// read as the server last sent it.
+    /// the inventory form: the page is opened, as a player clicks its tab or
+    /// button. Two inventory forms have the page: `minetest_game`'s (`sfinv`,
+    /// where it is the tab called `Armor`, and the tab that was open is put
+    /// back after) and `unified_inventory`'s (where it is the button `armor`,
+    /// and the page stays open, as it does after the other calls of
+    /// [`UnifiedInventory`](super::unified_inventory::UnifiedInventory));
+    /// with neither it is [`ModError::NotAvailable`]. A page that is open
+    /// already is read as the server last sent it.
     pub async fn stats(&mut self, timing: ReplyTiming) -> Result<ArmorStats, ClientError> {
         let form = self.client.session().inventory_formspec().unwrap_or("");
-        let tab = armor_tab(form).ok_or(ModError::NotAvailable)?;
+        let Some(tab) = armor_tab(form) else {
+            let button = armor_button(form).ok_or(ModError::NotAvailable)?;
+            let form = self
+                .client
+                .inventory_form_after(&[(button, "")], timing, |f| armor_stats(f).is_some())
+                .await?;
+            return Ok(armor_stats(&form).ok_or(ModError::NotAvailable)?);
+        };
         let number = tab.number.to_string();
         let form = self
             .client
@@ -320,6 +344,31 @@ mod tests {
              list[detached:probe1_armor;armor;0,0.5;2,3;]\
              listring[current_player;main]listring[detached:probe1_armor;armor]"
         )
+    }
+
+    /// `unified_inventory`'s armor page: its figures have two spaces after the
+    /// colon, and its sidebar has the button for the page.
+    const UI_PAGE: &str = "formspec_version[4]size[17.75,12.25]         image_button[0.85,0;0.75,0.75;ui_craftguide_icon.png;craftguide;]         image_button[7.65,0;0.75,0.75;inventory_plus_armor.png;armor;]         list[detached:probe3_armor;armor;0.43,0.73;2,3;]         label[6.0,0.9;(T@3d_armor_ui)LevelE: 10]         label[6.0,1.4;(T@3d_armor_ui)HealE:  2]         label[6.0,1.9;(T@3d_armor_ui)FireE:  0]";
+
+    /// Another page of the same form: the crafting grid.
+    const UI_CRAFT: &str = "formspec_version[4]size[17.75,12.25]         image_button[7.65,0;0.75,0.75;inventory_plus_armor.png;armor;]         list[current_player;craft;2.93,1.28;3,3;]";
+
+    #[test]
+    fn the_unified_inventory_page_is_read_and_its_button_found() {
+        let stats = armor_stats(UI_PAGE).unwrap();
+        assert_eq!(
+            (stats.level, stats.heal, stats.fire),
+            (10.0, 2.0, Some(0.0))
+        );
+        assert_eq!(armor_stats(UI_CRAFT), None);
+        assert_eq!(armor_button(UI_PAGE), Some("armor"));
+        assert_eq!(armor_button(UI_CRAFT), Some("armor"));
+        // a form without the button, such as sfinv's
+        assert_eq!(armor_button(CRAFTING), None);
+        assert_eq!(armor_button(""), None);
+        // some other button with the name in it is not the page's
+        let other = "image_button[0,0;1,1;x.png;armor_stand;]";
+        assert_eq!(armor_button(other), None);
     }
 
     /// The crafting page of the same form.

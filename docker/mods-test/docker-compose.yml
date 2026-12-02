@@ -46,3 +46,11 @@ services:
             MODS: 3d_armor
         ports:
             - "127.0.0.1:30013:30000/udp"
+
+    # the same with unified_inventory, whose inventory form has its own armor page
+    armor-ui:
+        <<: *mods
+        environment:
+            MODS: unified_inventory fakelib 3d_armor
+        ports:
+            - "127.0.0.1:30014:30000/udp"
