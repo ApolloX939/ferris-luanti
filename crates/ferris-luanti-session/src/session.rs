@@ -62,9 +62,10 @@ use crate::world::{ActiveObject, World};
 /// The name of the form that is the death screen (`builtin/game/death_screen.lua`).
 const DEATH_FORMNAME: &str = "__builtin:death";
 
-/// The formspec language version Ferris Luanti reports in `CLIENT_READY`. Ferris Luanti
-/// does not render formspecs, so it asks for the oldest (1), which is what
-/// the server assumes for clients that send none (`handleCommand_ClientReady`,
+/// The formspec language version Ferris Luanti reports in `CLIENT_READY`
+/// unless [`Config::formspec_version`] says otherwise. Ferris Luanti does not
+/// render formspecs, so it asks for the oldest (1), which is what the server
+/// assumes for clients that send none (`handleCommand_ClientReady`,
 /// verified).
 pub const FORMSPEC_API_VERSION: u16 = 1;
 
@@ -411,6 +412,11 @@ pub struct Config {
     /// later with [`Session::set_view_range`]. Only blocks in view are sent
     /// (see [`Session::set_look`]).
     pub view_range: u8,
+    /// The formspec language version reported in `CLIENT_READY`: the newest
+    /// the program can read, as a server shapes its forms by it. Defaults to
+    /// [`FORMSPEC_API_VERSION`], the oldest (1). Some mods refuse the oldest:
+    /// `i3` asks for 6 and shows a form that kicks otherwise.
+    pub formspec_version: u16,
 }
 
 impl Config {
@@ -430,6 +436,7 @@ impl Config {
             track_map: true,
             block_margin: Some(2),
             view_range: 4,
+            formspec_version: FORMSPEC_API_VERSION,
         }
     }
 }
@@ -2989,7 +2996,7 @@ impl<A: AuthProvider> Session<A> {
             minor: part(env!("CARGO_PKG_VERSION_MINOR")),
             patch: part(env!("CARGO_PKG_VERSION_PATCH")),
             version: format!("ferris-luanti {}", env!("CARGO_PKG_VERSION")),
-            formspec_api: FORMSPEC_API_VERSION,
+            formspec_api: self.config.formspec_version,
         };
         self.send(&ready)?;
         self.state = State::Ready;
@@ -4297,6 +4304,22 @@ mod tests {
         drain(&mut s);
         events(&mut s);
         s
+    }
+
+    #[test]
+    fn the_formspec_version_asked_for_is_the_one_the_server_is_told() {
+        let version_sent = |configure: fn(&mut Config)| {
+            let mut s = joining_with(configure);
+            feed(&mut s, &defs(0x3d, &EMPTY_ITEMS));
+            feed(&mut s, &defs(0x3a, &EMPTY_NODES));
+            feed(&mut s, &announce(&[], ""));
+            let sent = drain(&mut s);
+            assert_eq!(command_of(&sent[0]), 0x43);
+            sent[0].payload[sent[0].payload.len() - 2..].to_vec()
+        };
+        // the oldest, unless the program wants a newer one
+        assert_eq!(version_sent(|_| {}), [0, 1]);
+        assert_eq!(version_sent(|c| c.formspec_version = 8), [0, 8]);
     }
 
     #[test]
