@@ -26,8 +26,9 @@
 //! they are read from a crafting guide are recorded. A block that changes
 //! is written at most once in
 //! [`save_changes_every`](Recorder::save_changes_every), whatever the number
-//! of changes, and the blocks that did not change are only noted as seen,
-//! all together, every 30 seconds.
+//! of changes, or when the client forgets it, if that comes first. The
+//! blocks that did not change are only noted as seen, all together, every 30
+//! seconds.
 //! What a program says about attackers is not: tell
 //! [`Memory::set_verdict`] as well.
 
@@ -79,6 +80,23 @@ impl Marks {
         }
     }
 
+    /// Notes what an event changed and returns the blocks to write now: those
+    /// it forgot, which the world no longer has so they come first, and the
+    /// rest if their time has come.
+    fn on_event<'a>(
+        &mut self,
+        event: &Event,
+        world: &World,
+        name_of: impl Fn(u16) -> Option<&'a str>,
+        at: Instant,
+        seen: u64,
+    ) -> Vec<Change> {
+        self.mark(event, at);
+        let mut changes = self.take_forgotten(event, &name_of, seen);
+        changes.extend(self.take_due(world, &name_of, at, seen));
+        changes
+    }
+
     /// Notes the block an event changed, if it did.
     fn mark(&mut self, event: &Event, at: Instant) {
         let pos = match event {
@@ -113,6 +131,32 @@ impl Marks {
                 Some(Change::Block(pos, Box::new(stored)))
             })
             .collect()
+    }
+
+    /// The marked blocks among those an event says were forgotten, captured
+    /// from the event, as the world no longer has them. They are no longer
+    /// marked.
+    fn take_forgotten<'a>(
+        &mut self,
+        event: &Event,
+        name_of: impl Fn(u16) -> Option<&'a str>,
+        seen: u64,
+    ) -> Vec<Change> {
+        let Event::BlocksForgotten { blocks } = event else {
+            return Vec::new();
+        };
+        let saved = blocks
+            .iter()
+            .filter(|(pos, _)| self.changed.remove(pos))
+            .map(|(pos, block)| {
+                let stored = StoredBlock::capture(block, &name_of, seen);
+                Change::Block(*pos, Box::new(stored))
+            })
+            .collect();
+        if self.changed.is_empty() {
+            self.due = None;
+        }
+        saved
     }
 
     /// The loaded blocks that are not marked: what is still as it was
@@ -285,10 +329,10 @@ impl Recorder {
         let mut marks = Marks::new(self.save_every);
         move |session, event| {
             let at = Instant::now();
-            marks.mark(event, at);
             let world = session.world();
-            let due = marks.take_due(world, |id| session.node_name(id), at, now());
-            for change in due.into_iter().chain(changes_for(session, event)) {
+            let name_of = |id| session.node_name(id);
+            let blocks = marks.on_event(event, world, name_of, at, now());
+            for change in blocks.into_iter().chain(changes_for(session, event)) {
                 let _ = changes.send(change);
             }
             if touched.elapsed() >= TOUCH_EVERY {
@@ -392,6 +436,43 @@ mod tests {
         assert!(matches!(&due[..], [Change::Block(pos, _)] if *pos == AT));
         assert!(marks.take_due(&world, air, later(99), 5).is_empty());
         assert_eq!(marks.unchanged(&world).len(), 2);
+    }
+
+    #[test]
+    fn a_changed_block_is_captured_when_it_is_forgotten() {
+        let far = V3s16 { x: 9, y: 9, z: 9 };
+        let start = Instant::now();
+        let mut marks = Marks::new(Duration::from_secs(15));
+        marks.mark(&Event::BlockReceived { pos: AT }, start);
+        // the world no longer has either block: the event does
+        let gone = MapBlock::filled(Node::new(7));
+        let forgotten = Event::BlocksForgotten {
+            blocks: vec![(AT, gone.clone()), (far, gone)],
+        };
+        let saved = marks.take_forgotten(&forgotten, air, 5);
+        // only what changed is written; the other was the same as remembered
+        assert!(matches!(&saved[..], [Change::Block(pos, _)] if *pos == AT));
+        // and it is not captured again from a world that has no block
+        let world = World::new();
+        let later = start + Duration::from_secs(99);
+        assert!(marks.take_due(&world, air, later, 5).is_empty());
+        assert!(marks.take_forgotten(&forgotten, air, 5).is_empty());
+    }
+
+    #[test]
+    fn a_block_forgotten_as_its_time_comes_is_not_lost() {
+        let mut world = World::new();
+        let start = Instant::now();
+        let mut marks = Marks::new(Duration::from_secs(15));
+        marks.mark(&Event::BlockReceived { pos: AT }, start);
+        let forgotten = Event::BlocksForgotten {
+            blocks: vec![(AT, MapBlock::filled(Node::new(7)))],
+        };
+        let later = start + Duration::from_secs(20);
+        let saved = marks.on_event(&forgotten, &world, air, later, 5);
+        assert!(matches!(&saved[..], [Change::Block(pos, _)] if *pos == AT));
+        world.insert_block(AT, MapBlock::filled(Node::new(7)));
+        assert!(marks.on_event(&forgotten, &world, air, later, 5).is_empty());
     }
 
     #[tokio::test]
