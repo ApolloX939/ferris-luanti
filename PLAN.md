@@ -130,6 +130,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
   - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. The same for `i3`'s guide (`Client::i3()`: `recipes` and `collect_recipes`, announced the same way, so the recorder keeps them)
 - Check against Mineclonia, hostile entities included
 - Check against Skyblock: Zero, most complex gameplay
+  - **done, 2026-12-01** Test server (`docker/skyblock-test`). Its inventory is `sbz_ui`, a fork of `unified_inventory` built with Flow, with buttons named by their place, so a program has to find them by their picture or tooltip. Not yet read by a mod module
 - Check against Minetest Game, simplest and most common (also tends to have additives, like `logistica`, `technic`, `techage`)
 
 ### 11. Older servers
