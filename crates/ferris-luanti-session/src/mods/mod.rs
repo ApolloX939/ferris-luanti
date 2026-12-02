@@ -1,6 +1,27 @@
 //! Typed access to what mods show in their forms.
 
+use ferris_luanti_proto::formspec::Element;
+use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
+
+pub mod armor;
 pub mod unified_inventory;
+
+/// Text from a form as it reads: translated, without colors.
+pub(crate) fn plain(text: &str) -> String {
+    unescape_enriched(&translate_without_catalog(text))
+}
+
+/// Every element, those inside containers too.
+pub(crate) fn flatten<'a>(elements: &'a [Element], into: &mut Vec<&'a Element>) {
+    for element in elements {
+        match element {
+            Element::Container { elements, .. } | Element::ScrollContainer { elements, .. } => {
+                flatten(elements, into);
+            }
+            other => into.push(other),
+        }
+    }
+}
 
 /// What goes in one cell of a recipe's grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +57,11 @@ pub enum ModError {
     NoAnswer,
     /// There is no recipe to use.
     NoRecipe,
+    /// The item is not where it has to be: not in the inventory to be worn,
+    /// or not worn to be taken off.
+    NoItem,
+    /// There is no free slot to move the item to.
+    NoRoom,
 }
 
 impl std::fmt::Display for ModError {
@@ -44,6 +70,8 @@ impl std::fmt::Display for ModError {
             Self::NotAvailable => "the server's inventory form is not the mod's",
             Self::NoAnswer => "the mod did not answer in time",
             Self::NoRecipe => "there is no recipe",
+            Self::NoItem => "the item is not there",
+            Self::NoRoom => "there is no free slot",
         })
     }
 }

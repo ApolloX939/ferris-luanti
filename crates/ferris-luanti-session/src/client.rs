@@ -39,6 +39,7 @@ use crate::command::{
 use crate::hostility::Hostility;
 use crate::http_media::{self, Msg};
 use crate::mods::ModError;
+use crate::mods::armor::Armor;
 use crate::mods::unified_inventory::UnifiedInventory;
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -782,6 +783,32 @@ impl<A: AuthProvider> Client<A> {
     /// [`mods::unified_inventory`](crate::mods::unified_inventory).
     pub fn unified_inventory(&mut self) -> UnifiedInventory<'_, A> {
         UnifiedInventory::new(self)
+    }
+
+    /// What the `3d_armor` mod offers. See
+    /// [`mods::armor`](crate::mods::armor).
+    pub fn armor(&mut self) -> Armor<'_, A> {
+        Armor::new(self)
+    }
+
+    /// Reads events, which are kept for [`next_event`](Self::next_event),
+    /// until the session is as `done` wants, or [`ModError::NoAnswer`] once
+    /// `limit` has passed.
+    pub(crate) async fn wait_until(
+        &mut self,
+        limit: std::time::Duration,
+        done: impl Fn(&Session<A>) -> bool,
+    ) -> Result<(), ClientError> {
+        self.hold_waiting_events();
+        let limit = Instant::now() + limit;
+        while !done(&self.session) {
+            let read = timeout_at(limit, self.read_event()).await;
+            let Some(event) = read.map_err(|_| ModError::NoAnswer)?? else {
+                return Err(ModError::NoAnswer.into());
+            };
+            self.held.push_back(event);
+        }
+        Ok(())
     }
 
     /// The inventory form once `done` accepts it: as it is, or after

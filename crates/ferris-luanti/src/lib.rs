@@ -50,6 +50,7 @@
 //! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
 //! | Recipes and item search | [`Client::unified_inventory`], on servers with that mod |
+//! | Armor worn, and the totals | [`Client::armor`], on servers with `3d_armor` |
 //! | What attacks | [`Session::hostility`], [`Session::is_hostile_object`], [`Event::UnexplainedDamage`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |

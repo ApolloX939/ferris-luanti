@@ -124,7 +124,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 - `3d_armor`, `unified_inventory`, `i3` and `unified_inventory_plus` support
   - **done, 2026-11-30** `unified_inventory` (search, recipes, usages, craft grid) and `unified_inventory_plus` (craft all, clear, rotate, organize)
-  - Left: `i3` and `3d_armor`
+  - **done, 2026-12-01** `3d_armor` (worn pieces, wearing and taking off, the totals from `sfinv`'s Armor page)
+  - Left: `i3`
 - Learn recipes from in-game crafting guides and store them
   - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. Left: the same for `i3`'s guide
 - Check against Mineclonia, hostile entities included

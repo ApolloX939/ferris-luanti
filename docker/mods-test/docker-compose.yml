@@ -4,9 +4,12 @@
 name: ferris-luanti-mods-test
 
 services:
-    # minetest_game with unified_inventory, in survival
-    unified-inventory:
+    # minetest_game with unified_inventory, in survival. The other services copy
+    # this one and change the mods in MODS (modpacks too) and the port.
+    unified-inventory: &mods
         image: ghcr.io/luanti-org/luanti:5.18.0
+        environment:
+            MODS: unified_inventory unified_inventory_plus fakelib
         entrypoint:
             - sh
             - -c
@@ -15,7 +18,7 @@ services:
                 mkdir -p ~/.minetest /tmp/world/worldmods
                 ln -s /games ~/.minetest/games
                 cp -r /test-mod /tmp/world/worldmods/ferris_test
-                for mod in unified_inventory unified_inventory_plus fakelib; do
+                for mod in $$MODS; do
                     cp -r /mods/$$mod /tmp/world/worldmods/
                 done
                 cp /world.mt /tmp/world/world.mt
@@ -35,3 +38,11 @@ services:
         logging:
             options:
                 max-size: 2m
+
+    # minetest_game with 3d_armor, in survival
+    armor:
+        <<: *mods
+        environment:
+            MODS: 3d_armor
+        ports:
+            - "127.0.0.1:30013:30000/udp"

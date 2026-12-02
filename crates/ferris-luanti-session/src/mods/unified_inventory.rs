@@ -7,9 +7,8 @@
 use std::collections::{HashSet, VecDeque};
 
 use ferris_luanti_proto::formspec::{Element, FieldKind, Formspec};
-use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
-use super::{Ingredient, ModError, Recipe};
+use super::{Ingredient, ModError, Recipe, flatten, plain};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Event};
@@ -41,22 +40,6 @@ pub struct ItemList {
     pub page: usize,
     /// How many pages there are.
     pub pages: usize,
-}
-
-fn plain(text: &str) -> String {
-    unescape_enriched(&translate_without_catalog(text))
-}
-
-/// Every element, those inside containers too.
-fn flatten<'a>(elements: &'a [Element], into: &mut Vec<&'a Element>) {
-    for element in elements {
-        match element {
-            Element::Container { elements, .. } | Element::ScrollContainer { elements, .. } => {
-                flatten(elements, into);
-            }
-            other => into.push(other),
-        }
-    }
 }
 
 /// The name of an item's button in the item browser.
