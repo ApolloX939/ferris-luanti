@@ -13,7 +13,7 @@ use std::collections::{HashSet, VecDeque};
 
 use ferris_luanti_proto::formspec::{Element, Formspec, Pos, TooltipTarget};
 
-use super::{Ingredient, ItemList, ModError, Recipe, flatten, plain, stack};
+use super::{Ingredient, ItemList, ModError, Placed, Recipe, flatten, plain, stack};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Event};
@@ -134,13 +134,26 @@ fn ingredient(name: &str) -> Option<Ingredient> {
     })
 }
 
+/// The count written on a cell that has no item to carry it: a label with a
+/// number at the cell's lower right, 0.8 across and 0.9 down. 1 without one.
+fn count_label(cell: Pos, elements: &[&Element]) -> u16 {
+    let here = |p: &Pos| (p.x - cell.x - 0.8).abs() < 0.05 && (p.y - cell.y - 0.9).abs() < 0.05;
+    elements
+        .iter()
+        .find_map(|e| match e {
+            Element::Label { pos, text, .. } if here(pos) => plain(text).trim().parse().ok(),
+            _ => None,
+        })
+        .unwrap_or(1)
+}
+
 /// The recipe a panel shows, around its arrow: the cells to the left, the
 /// output to the right. `None` if there is no output (what an item burns for
 /// shows only the item).
 fn recipe_at(arrow: Pos, elements: &[&Element]) -> Option<Recipe> {
     let near = |pos: &Pos| (pos.y - arrow.y).abs() <= PANEL_REACH;
     let at = |v: f32| (v * 100.0).round() as i32;
-    let mut cells: Vec<(i32, i32, Option<Ingredient>)> = Vec::new();
+    let mut cells: Vec<Placed> = Vec::new();
     let mut output = None;
     let mut method = None;
     for element in elements {
@@ -149,7 +162,15 @@ fn recipe_at(arrow: Pos, elements: &[&Element]) -> Option<Recipe> {
                 pos, item, name, ..
             } if near(pos) => {
                 if pos.x < arrow.x {
-                    cells.push((at(pos.y), at(pos.x), ingredient(name)));
+                    // the count is after the item, but a group cell drawn
+                    // as an animation shows no item
+                    let count = if item.is_empty() {
+                        count_label(*pos, elements)
+                    } else {
+                        stack(item).1
+                    };
+                    let wanted = ingredient(name).map(|i| (i, count));
+                    cells.push((at(pos.y), at(pos.x), wanted));
                 } else if !item.is_empty() {
                     output.get_or_insert_with(|| stack(item));
                 }
@@ -179,7 +200,7 @@ fn recipe_at(arrow: Pos, elements: &[&Element]) -> Option<Recipe> {
         method: method.unwrap_or_else(|| "Crafting".to_string()),
         output: output?,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
     })
 }
 
@@ -754,6 +775,37 @@ mod tests {
         assert!(read.item.ends_with("..."));
         assert!(read.is_about(long));
         assert!(!read.is_about("stairs:stair_outer_desert_stone_block"));
+    }
+
+    #[test]
+    fn the_counts_of_the_cells_are_read() {
+        // a plain cell has its count after the item; a group cell that is
+        // drawn as an animation shows no item, and its count in a label at
+        // its lower right, beside the `G`
+        let cells = [
+            cell(11.73, 2.9, "default:cobble 2", "default:cobble"),
+            group(12.93, 2.9, "wood", "default:wood"),
+            "label[13.38,3.08;
+G]label[13.73,3.8;3]"
+                .to_string(),
+        ]
+        .concat();
+        let out = cell(15.54, 2.9, "default:furnace", "_default:furnace");
+        let recipe = panel(1.75, "Recipe", 1, 1, &cells, &out);
+        let form = page("default:furnace", &recipe, &hoe());
+        let read = item_page(&form).unwrap();
+        assert_eq!(
+            read.recipes.recipe.unwrap().ingredients,
+            vec![
+                Some((Ingredient::Item("default:cobble".into()), 2)),
+                Some((Ingredient::Group("wood".into()), 3)),
+            ]
+        );
+        // a group cell with no number takes one
+        assert_eq!(
+            read.usages.recipe.unwrap().ingredients[0],
+            group_of("stone")
+        );
     }
 
     #[test]
