@@ -6,6 +6,7 @@ Throwaway Luanti 5.18.0 servers for Ferris Luanti's tests against mods that are 
 |---|---|---|
 | `unified-inventory` | `127.0.0.1:30012/udp` | `minetest_game`, `unified_inventory`, `unified_inventory_plus`, `fakelib`, in survival |
 | `armor` | `127.0.0.1:30013/udp` | `minetest_game`, `3d_armor`, in survival |
+| `i3` | `127.0.0.1:30015/udp` | `minetest_game`, `i3`, in survival |
 | `armor-ui` | `127.0.0.1:30014/udp` | the same with `unified_inventory` and `fakelib`, whose inventory form has its own armor page |
 
 ## One-time setup
@@ -17,9 +18,10 @@ git clone --depth 1 https://github.com/minetest-mods/unified_inventory mods/unif
 git clone --depth 1 https://github.com/mt-mods/unified_inventory_plus mods/unified_inventory_plus
 git clone --depth 1 https://github.com/OgelGames/fakelib mods/fakelib
 git clone --depth 1 https://github.com/minetest-mods/3d_armor mods/3d_armor
+git clone --depth 1 https://github.com/minetest-mods/i3 mods/i3
 ```
 
-The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) and `a4f311c` (`3d_armor`).
+The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) `a4f311c` (`3d_armor`) and `9437545` (`i3`).
 
 ## Use
 
@@ -34,6 +36,7 @@ cargo test -p ferris-luanti-session --test unified_inventory -- --ignored --test
 
 ```sh
 cargo test -p ferris-luanti-session --test armor -- --ignored --test-threads=1
+cargo test -p ferris-luanti-session --test i3 -- --ignored --test-threads=1
 ```
 
 The test that stores a looked-up recipe is with the storage crate:
@@ -42,4 +45,4 @@ The test that stores a looked-up recipe is with the storage crate:
 cargo test -p ferris-luanti-storage --test recorder live_a_recipe -- --ignored
 ```
 
-Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER` or `FERRIS_LUANTI_ARMOR_UI_SERVER` to use a different address.
+Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER`, `FERRIS_LUANTI_ARMOR_UI_SERVER` or `FERRIS_LUANTI_I3_SERVER` to use a different address.

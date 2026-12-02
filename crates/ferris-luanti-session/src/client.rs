@@ -40,6 +40,7 @@ use crate::hostility::Hostility;
 use crate::http_media::{self, Msg};
 use crate::mods::ModError;
 use crate::mods::armor::Armor;
+use crate::mods::i3::I3;
 use crate::mods::unified_inventory::UnifiedInventory;
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -783,6 +784,13 @@ impl<A: AuthProvider> Client<A> {
     /// [`mods::unified_inventory`](crate::mods::unified_inventory).
     pub fn unified_inventory(&mut self) -> UnifiedInventory<'_, A> {
         UnifiedInventory::new(self)
+    }
+
+    /// What the `i3` mod offers. See [`mods::i3`](crate::mods::i3). The
+    /// server only shows its forms to a client that reads formspec version 6
+    /// or newer ([`Config::formspec_version`]).
+    pub fn i3(&mut self) -> I3<'_, A> {
+        I3::new(self)
     }
 
     /// What the `3d_armor` mod offers. See

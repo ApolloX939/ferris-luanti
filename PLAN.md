@@ -125,9 +125,9 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - `3d_armor`, `unified_inventory`, `i3` and `unified_inventory_plus` support
   - **done, 2026-11-30** `unified_inventory` (search, recipes, usages, craft grid) and `unified_inventory_plus` (craft all, clear, rotate, organize)
   - **done, 2026-12-01** `3d_armor` (worn pieces, wearing and taking off, the totals from the Armor page of `sfinv` and of `unified_inventory`)
-  - Left: `i3`
+  - **done, 2026-12-01** `i3` (item search, recipes and usages, quick crafting; it needs `Config::formspec_version` of 6 or more)
 - Learn recipes from in-game crafting guides and store them
-  - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. Left: the same for `i3`'s guide
+  - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. The same for `i3`'s guide (`Client::i3()`: `recipes` and `collect_recipes`, announced the same way, so the recorder keeps them)
 - Check against Mineclonia, hostile entities included
 - Check against Skyblock: Zero, most complex gameplay
 - Check against Minetest Game, simplest and most common (also tends to have additives, like `logistica`, `technic`, `techage`)

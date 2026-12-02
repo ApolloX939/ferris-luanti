@@ -4,6 +4,7 @@ use ferris_luanti_proto::formspec::Element;
 use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
 pub mod armor;
+pub mod i3;
 pub mod unified_inventory;
 
 /// Text from a form as it reads: translated, without colors.
@@ -21,6 +22,27 @@ pub(crate) fn flatten<'a>(elements: &'a [Element], into: &mut Vec<&'a Element>) 
             other => into.push(other),
         }
     }
+}
+
+/// An item and count from an item string such as `default:stick 4`.
+pub(crate) fn stack(item: &str) -> (String, u16) {
+    let mut words = item.split(' ');
+    let name = words.next().unwrap_or("").to_string();
+    let count = words.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+    (name, count)
+}
+
+/// What an item browser shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemList {
+    /// The search in effect; empty for none.
+    pub filter: String,
+    /// The items on this page.
+    pub items: Vec<String>,
+    /// The page, counting from 1.
+    pub page: usize,
+    /// How many pages there are.
+    pub pages: usize,
 }
 
 /// What goes in one cell of a recipe's grid.

@@ -54,3 +54,11 @@ services:
             MODS: unified_inventory fakelib 3d_armor
         ports:
             - "127.0.0.1:30014:30000/udp"
+
+    # minetest_game with i3, in survival
+    i3:
+        <<: *mods
+        environment:
+            MODS: i3
+        ports:
+            - "127.0.0.1:30015:30000/udp"

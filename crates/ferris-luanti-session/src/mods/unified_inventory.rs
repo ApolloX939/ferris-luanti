@@ -8,7 +8,8 @@ use std::collections::{HashSet, VecDeque};
 
 use ferris_luanti_proto::formspec::{Element, FieldKind, Formspec};
 
-use super::{Ingredient, ModError, Recipe, flatten, plain};
+pub use super::ItemList;
+use super::{Ingredient, ModError, Recipe, flatten, plain, stack};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Event};
@@ -27,19 +28,6 @@ pub struct GuidePage {
     pub alternates: usize,
     /// The recipe shown.
     pub recipe: Option<Recipe>,
-}
-
-/// What the item browser shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemList {
-    /// The search in effect; empty for none.
-    pub filter: String,
-    /// The items on this page.
-    pub items: Vec<String>,
-    /// The page, counting from 1.
-    pub page: usize,
-    /// How many pages there are.
-    pub pages: usize,
 }
 
 /// The name of an item's button in the item browser.
@@ -78,14 +66,6 @@ fn unmangle(text: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// An item and count from an item string such as `default:stick 4`.
-fn stack(item: &str) -> (String, u16) {
-    let mut words = item.split(' ');
-    let name = words.next().unwrap_or("").to_string();
-    let count = words.next().and_then(|n| n.parse().ok()).unwrap_or(1);
-    (name, count)
 }
 
 /// `i of n` after `prefix`.
