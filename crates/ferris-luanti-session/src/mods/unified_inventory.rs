@@ -9,7 +9,7 @@ use std::collections::{HashSet, VecDeque};
 use ferris_luanti_proto::formspec::{Element, FieldKind, Formspec};
 
 pub use super::ItemList;
-use super::{Ingredient, ModError, Recipe, flatten, plain, stack};
+use super::{Ingredient, ModError, Placed, Recipe, flatten, plain, stack};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Event};
@@ -167,7 +167,7 @@ pub fn guide_page(formspec: &str) -> Option<GuidePage> {
 
     let mut output = None;
     // each cell of the grid: where it is, and what goes in it
-    let mut cells: Vec<(i32, i32, Option<Ingredient>)> = Vec::new();
+    let mut cells: Vec<Placed> = Vec::new();
     let at = |v: f32| (v * 100.0).round() as i32;
     for element in &elements {
         match element {
@@ -189,7 +189,9 @@ pub fn guide_page(formspec: &str) -> Option<GuidePage> {
                         Some(group) => Ingredient::Group(group.to_string()),
                         None => Ingredient::Item(wanted),
                     };
-                    cells.push((at(pos.y), at(pos.x), Some(ingredient)));
+                    // the button's name says what goes in the cell, and the
+                    // item on it how many
+                    cells.push((at(pos.y), at(pos.x), Some((ingredient, stack(item).1))));
                 }
             }
             Element::ImageButton { pos, texture, .. }
@@ -208,7 +210,7 @@ pub fn guide_page(formspec: &str) -> Option<GuidePage> {
         method,
         output,
         width: columns.len(),
-        ingredients: cells.into_iter().map(|(.., i)| i.map(|i| (i, 1))).collect(),
+        ingredients: cells.into_iter().map(|(.., i)| i).collect(),
     });
     Some(GuidePage {
         item,
@@ -573,7 +575,13 @@ mod tests {
             format!("textarea[7.2,2.55;3.1,0.75;;;{}]", t("Crafting")),
             cell(3.3, 1.15, "default:wood", "3311_item_button_group_58_wood"),
             cell(4.55, 1.15, "default:wood", "4511_item_button_group_58_wood"),
-            cell(5.8, 1.15, "default:wood", "5811_item_button_group_58_wood"),
+            // a cell that takes several, written after the item
+            cell(
+                5.8,
+                1.15,
+                "default:wood 3",
+                "5811_item_button_group_58_wood",
+            ),
             blank(3.3, 2.4),
             cell(
                 4.55,
@@ -586,7 +594,7 @@ mod tests {
             cell(
                 4.55,
                 3.65,
-                "default:stick",
+                "default:stick 2",
                 "4536_item_button_default_58_stick",
             ),
             blank(5.8, 3.65),
@@ -603,21 +611,21 @@ mod tests {
         assert_eq!(page.item, "default:pick_wood");
         assert!(page.shows_recipes);
         assert_eq!((page.alternate, page.alternates), (1, 2));
-        let wood = Some((Ingredient::Group("wood".into()), 1));
-        let stick = Some((Ingredient::Item("default:stick".into()), 1));
+        let wood = |count| Some((Ingredient::Group("wood".into()), count));
+        let stick = |count| Some((Ingredient::Item("default:stick".into()), count));
         let expected = Recipe {
             method: "Crafting".into(),
             output: ("default:pick_wood".into(), 1),
             width: 3,
             ingredients: vec![
-                wood.clone(),
-                wood.clone(),
-                wood,
+                wood(1),
+                wood(1),
+                wood(3),
                 None,
-                stick.clone(),
+                stick(1),
                 None,
                 None,
-                stick,
+                stick(2),
                 None,
             ],
         };
