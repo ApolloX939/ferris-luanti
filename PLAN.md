@@ -115,7 +115,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - **done, 2026-11-30** Storage interface with SQLite and PostgreSQL backends
   - Kept per server name. A SQLite file serves one bot; a PostgreSQL database can be shared
 - **done, 2026-11-30** Remember the world, and let the pathfinder use it
-  - Map blocks with node names and when last seen, recorded in batches as they arrive
+  - Map blocks with node names and when last seen. A changed block is written once every 15 seconds at most, and when the client forgets it or disconnects; blocks that did not change are noted as seen together
 - **done, 2026-11-30** Remember inventories by location
 - **done, 2026-11-30** Remember which entities and players are hostile
   - Blame is recorded automatically; what a program marks it has to store too

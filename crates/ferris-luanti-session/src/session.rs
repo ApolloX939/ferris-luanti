@@ -754,7 +754,8 @@ pub enum Event {
     /// as it is. Only a client's observer gets this one, so that it can save
     /// what it keeps: [`Client::next_event`] never returns it, and the
     /// session never queues it. A connection that ends otherwise (the
-    /// server closes it, it times out) does not give it.
+    /// server closes it, it times out) does not give it by itself, but
+    /// calling `disconnect` afterwards does: the session is still there.
     ///
     /// [`Client::disconnect`]: crate::client::Client::disconnect
     /// [`Client::next_event`]: crate::client::Client::next_event

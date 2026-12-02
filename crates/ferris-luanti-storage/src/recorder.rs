@@ -17,6 +17,9 @@
 //! memory.restore_hostility(client.hostility_mut()).await?;
 //! client.set_observer(recorder.observer());
 //! while client.next_event().await?.is_some() {}
+//! // saves what changed in the last moments, even if the server closed the
+//! // connection
+//! client.disconnect().await?;
 //! recorder.finish().await?;
 //! # Ok(())
 //! # }
@@ -26,9 +29,14 @@
 //! they are read from a crafting guide are recorded. A block that changes
 //! is written at most once in
 //! [`save_changes_every`](Recorder::save_changes_every), whatever the number
-//! of changes, or when the client forgets it, if that comes first. The
-//! blocks that did not change are only noted as seen, all together, every 30
-//! seconds.
+//! of changes, or when the client forgets it or [`Client::disconnect`]s, if
+//! that comes first. So call `disconnect` when the events end too, whatever
+//! the reason: it still finds the world. Without it, the changes of the last
+//! [`save_changes_every`](Recorder::save_changes_every) are lost with the
+//! connection. The blocks that did not change are only noted as seen, all
+//! together, every 30 seconds.
+//!
+//! [`Client::disconnect`]: ferris_luanti_session::client::Client::disconnect
 //! What a program says about attackers is not: tell
 //! [`Memory::set_verdict`] as well.
 
@@ -82,7 +90,7 @@ impl Marks {
 
     /// Notes what an event changed and returns the blocks to write now: those
     /// it forgot, which the world no longer has so they come first, and the
-    /// rest if their time has come.
+    /// rest if their time has come, or the client is leaving.
     fn on_event<'a>(
         &mut self,
         event: &Event,
@@ -92,6 +100,10 @@ impl Marks {
         seen: u64,
     ) -> Vec<Change> {
         self.mark(event, at);
+        if matches!(event, Event::Disconnecting) {
+            // the last chance: what waits is due now
+            self.due = self.due.map(|_| at);
+        }
         let mut changes = self.take_forgotten(event, &name_of, seen);
         changes.extend(self.take_due(world, &name_of, at, seen));
         changes
@@ -473,6 +485,24 @@ mod tests {
         assert!(matches!(&saved[..], [Change::Block(pos, _)] if *pos == AT));
         world.insert_block(AT, MapBlock::filled(Node::new(7)));
         assert!(marks.on_event(&forgotten, &world, air, later, 5).is_empty());
+    }
+
+    #[test]
+    fn what_changed_is_captured_before_a_disconnect_whatever_the_time() {
+        let mut world = World::new();
+        world.insert_block(AT, MapBlock::filled(Node::new(7)));
+        let start = Instant::now();
+        let mut marks = Marks::new(Duration::from_secs(15));
+        marks.mark(&Event::BlockReceived { pos: AT }, start);
+        let soon = start + Duration::from_secs(1);
+        let saved = marks.on_event(&Event::Disconnecting, &world, air, soon, 5);
+        assert!(matches!(&saved[..], [Change::Block(pos, _)] if *pos == AT));
+        // and nothing, when nothing changed
+        assert!(
+            marks
+                .on_event(&Event::Disconnecting, &world, air, soon, 5)
+                .is_empty()
+        );
     }
 
     #[tokio::test]
