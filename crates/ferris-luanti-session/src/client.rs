@@ -574,7 +574,8 @@ impl<A: AuthProvider> Client<A> {
     /// [`next_event`](Self::next_event) returns it, and also for events read
     /// while an action such as [`run_command`](Self::run_command) waits.
     /// It runs on the connection's task, so it should be quick. It replaces
-    /// any observer set before.
+    /// any observer set before. It is also told [`Event::Disconnecting`], by
+    /// [`disconnect`](Self::disconnect) alone.
     pub fn set_observer(&mut self, observer: impl FnMut(&Session<A>, &Event) + Send + 'static) {
         self.observer = Some(Observer(Box::new(observer)));
     }
@@ -1095,6 +1096,9 @@ impl<A: AuthProvider> Client<A> {
     pub async fn disconnect(&mut self) -> Result<(), ClientError> {
         // leaving on purpose: nothing is to be tried again
         self.retry = None;
+        if let Some(observer) = self.observer.as_mut() {
+            (observer.0)(&self.session, &Event::Disconnecting);
+        }
         self.transport.disconnect().await?;
         Ok(())
     }
@@ -1581,6 +1585,23 @@ mod tests {
         let got = event(&mut client).await;
         assert!(matches!(got, Err(ClientError::Denied { .. })), "{got:?}");
         assert!(event(&mut client).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_observer_is_told_of_a_disconnect_with_the_session_still_there() {
+        let (mut client, _server) = pair().await;
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = told.clone();
+        client.set_observer(move |session, event| {
+            log.lock().unwrap().push((event.clone(), session.state()));
+        });
+        client.disconnect().await.unwrap();
+        let states: Vec<_> = told.lock().unwrap().drain(..).collect();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].0, Event::Disconnecting);
+        // the observer's alone: it is not an event to read
+        let next = timeout(LIMIT, client.next_event()).await.unwrap();
+        assert!(!matches!(next, Ok(Some(Event::Disconnecting))));
     }
 
     #[tokio::test]

@@ -750,6 +750,15 @@ pub enum Event {
         /// The blocks, with their positions in blocks, in order of position.
         blocks: Vec<(V3s16, MapBlock)>,
     },
+    /// [`Client::disconnect`] is about to leave the server, with the session
+    /// as it is. Only a client's observer gets this one, so that it can save
+    /// what it keeps: [`Client::next_event`] never returns it, and the
+    /// session never queues it. A connection that ends otherwise (the
+    /// server closes it, it times out) does not give it.
+    ///
+    /// [`Client::disconnect`]: crate::client::Client::disconnect
+    /// [`Client::next_event`]: crate::client::Client::next_event
+    Disconnecting,
     /// The server moved the player: a teleport, a respawn, a correction
     /// after it rejected a move, or the first placement after joining. The
     /// player's position and look are updated ([`Session::player`]).
