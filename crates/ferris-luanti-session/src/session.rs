@@ -63,11 +63,12 @@ use crate::world::{ActiveObject, World};
 const DEATH_FORMNAME: &str = "__builtin:death";
 
 /// The formspec language version Ferris Luanti reports in `CLIENT_READY`
-/// unless [`Config::formspec_version`] says otherwise. Ferris Luanti does not
-/// render formspecs, so it asks for the oldest (1), which is what the server
-/// assumes for clients that send none (`handleCommand_ClientReady`,
-/// verified).
-pub const FORMSPEC_API_VERSION: u16 = 1;
+/// unless [`Config::formspec_version`] says otherwise: the one Luanti 5.18.0's
+/// own client reports (`FORMSPEC_API_VERSION` in `networkprotocol.cpp`,
+/// sent by `Client::sendReady`, verified in the 5.18.0 source). A server
+/// shapes its forms by it, so a mod may show less to an older one, or, like
+/// `i3`, refuse it.
+pub const FORMSPEC_API_VERSION: u16 = 12;
 
 /// How long a join may go without progress before it is abandoned, unless
 /// [`Config::join_timeout`] says otherwise. This is Ferris Luanti's own policy: it
@@ -414,8 +415,9 @@ pub struct Config {
     pub view_range: u8,
     /// The formspec language version reported in `CLIENT_READY`: the newest
     /// the program can read, as a server shapes its forms by it. Defaults to
-    /// [`FORMSPEC_API_VERSION`], the oldest (1). Some mods refuse the oldest:
-    /// `i3` asks for 6 and shows a form that kicks otherwise.
+    /// [`FORMSPEC_API_VERSION`], what Luanti 5.18.0's own client reports.
+    /// Some mods refuse an old one: `i3` wants 6 or newer and shows a form
+    /// that kicks otherwise.
     pub formspec_version: u16,
 }
 
@@ -3847,7 +3849,7 @@ mod tests {
         assert_eq!((sent[0].channel, sent[0].reliable), (1, true));
         // major, minor, patch, reserved, string, then the formspec version
         assert_eq!(sent[0].payload[5], 0);
-        assert_eq!(sent[0].payload[sent[0].payload.len() - 2..], [0, 1]);
+        assert_eq!(sent[0].payload[sent[0].payload.len() - 2..], [0, 12]);
 
         assert_eq!(
             events(&mut s),
@@ -4317,8 +4319,9 @@ mod tests {
             assert_eq!(command_of(&sent[0]), 0x43);
             sent[0].payload[sent[0].payload.len() - 2..].to_vec()
         };
-        // the oldest, unless the program wants a newer one
-        assert_eq!(version_sent(|_| {}), [0, 1]);
+        // what Luanti 5.18.0's own client says, unless the program says another
+        assert_eq!(version_sent(|_| {}), [0, 12]);
+        assert_eq!(version_sent(|c| c.formspec_version = 1), [0, 1]);
         assert_eq!(version_sent(|c| c.formspec_version = 8), [0, 8]);
     }
 

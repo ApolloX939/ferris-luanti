@@ -5,8 +5,9 @@
 //! page about it: its recipes (how to make it) above, and its usages (what it
 //! is an ingredient of) below, each shown one at a time. The server must be
 //! told the client reads formspec version 6 or newer
-//! ([`Config::formspec_version`](crate::session::Config::formspec_version)),
-//! or the mod shows a form that kicks the player.
+//! ([`Config::formspec_version`](crate::session::Config::formspec_version),
+//! which is what a client reports unless set lower), or the mod shows a form
+//! that kicks the player.
 
 use std::collections::{HashSet, VecDeque};
 

@@ -788,7 +788,7 @@ impl<A: AuthProvider> Client<A> {
 
     /// What the `i3` mod offers. See [`mods::i3`](crate::mods::i3). The
     /// server only shows its forms to a client that reads formspec version 6
-    /// or newer ([`Config::formspec_version`]).
+    /// or newer, which [`Config::formspec_version`] is unless set lower.
     pub fn i3(&mut self) -> I3<'_, A> {
         I3::new(self)
     }

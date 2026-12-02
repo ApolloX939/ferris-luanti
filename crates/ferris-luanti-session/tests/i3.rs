@@ -29,8 +29,6 @@ async fn join(tag: &str) -> TestClient {
     let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
     config.media = MediaPolicy::None;
     config.view_range = 1;
-    // i3 shows a form that kicks to a client that reads less than 6
-    config.formspec_version = 6;
     let mut client = Client::connect(server, config, SrpLogin::new("pw"))
         .await
         .expect("could not reach the server; is docker/mods-test running?");
