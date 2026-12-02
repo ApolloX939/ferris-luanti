@@ -22,6 +22,7 @@ type TestClient = Client<SrpLogin>;
 
 const HELMET: &str = "3d_armor:helmet_steel";
 const CHESTPLATE: &str = "3d_armor:chestplate_steel";
+const BOOTS: &str = "3d_armor:boots_steel";
 const OTHER_HELMET: &str = "3d_armor:helmet_wood";
 
 async fn join(tag: &str) -> TestClient {
@@ -120,6 +121,25 @@ async fn live_pieces_are_put_on_and_taken_off_and_the_totals_follow() {
 
     client.armor().equip(CHESTPLATE, timing).await.unwrap();
     assert_eq!(client.armor().worn().unwrap().len(), 2);
+    // each in the slot of its part of the body, whichever are free before it
+    give(&mut client, BOOTS).await;
+    client.armor().equip(BOOTS, timing).await.unwrap();
+    let slots: Vec<_> = client
+        .armor()
+        .worn()
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.slot, w.item))
+        .collect();
+    assert_eq!(
+        slots,
+        vec![
+            (0, HELMET.to_string()),
+            (1, CHESTPLATE.to_string()),
+            (3, BOOTS.to_string())
+        ]
+    );
+    client.armor().unequip(BOOTS, timing).await.unwrap();
     let both = client.armor().stats(timing).await.unwrap();
     assert!(both.level > helmet.level, "{both:?}");
 
@@ -146,8 +166,8 @@ async fn live_what_cannot_be_done_is_said() {
     assert_eq!(refused(e), ModError::NoItem);
     let e = client.armor().unequip(HELMET, timing).await.unwrap_err();
     assert_eq!(refused(e), ModError::NoItem);
-    // the mod allows one piece for each part of the body: the server says
-    // nothing to a second helmet, and it stays in the inventory
+    // the mod allows one piece for each part of the body: the slot for the
+    // head is taken, and the second helmet stays in the inventory
     give(&mut client, HELMET).await;
     give(&mut client, OTHER_HELMET).await;
     client.armor().equip(HELMET, timing).await.unwrap();
@@ -156,7 +176,7 @@ async fn live_what_cannot_be_done_is_said() {
         .equip(OTHER_HELMET, timing)
         .await
         .unwrap_err();
-    assert_eq!(refused(e), ModError::NoAnswer);
+    assert_eq!(refused(e), ModError::NoRoom);
     assert!(carries(&client, OTHER_HELMET));
     assert_eq!(client.armor().worn().unwrap().len(), 1);
     client.disconnect().await.unwrap();

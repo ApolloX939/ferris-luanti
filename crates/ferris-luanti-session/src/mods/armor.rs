@@ -8,6 +8,8 @@
 //! `minetest_game`'s (`sfinv`) or in `unified_inventory`'s, so reading them
 //! opens that page.
 
+use std::collections::BTreeMap;
+
 use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation};
 
@@ -160,7 +162,12 @@ pub fn armor_button(formspec: &str) -> Option<&'static str> {
 
 /// Which slots to move to wear `item`: from the `main` list to the first
 /// free slot of the armor list.
-fn plan_equip(main: &Inventory, armor: &Inventory, item: &str) -> Result<(u32, u32), ModError> {
+fn plan_equip(
+    main: &Inventory,
+    armor: &Inventory,
+    item: &str,
+    slot: Option<usize>,
+) -> Result<(u32, u32), ModError> {
     let worn = armor.list(ARMOR_LIST).ok_or(ModError::NotAvailable)?;
     let carried = main.list("main").ok_or(ModError::NotAvailable)?;
     let from = carried
@@ -168,12 +175,32 @@ fn plan_equip(main: &Inventory, armor: &Inventory, item: &str) -> Result<(u32, u
         .iter()
         .position(|s| !s.is_empty() && s.name == item)
         .ok_or(ModError::NoItem)?;
-    let to = worn
-        .items
-        .iter()
-        .position(|s| s.is_empty())
-        .ok_or(ModError::NoRoom)?;
+    let to = match slot.and_then(|i| worn.items.get(i).map(|s| (i, s))) {
+        // the slot for its part of the body, which is not to be swapped
+        Some((i, taken)) => (taken.is_empty()).then_some(i).ok_or(ModError::NoRoom)?,
+        None => worn
+            .items
+            .iter()
+            .position(|s| s.is_empty())
+            .ok_or(ModError::NoRoom)?,
+    };
     Ok((from as u32, to as u32))
+}
+
+/// The slot of the armor list that is for a part of the body, from the
+/// groups of the piece: head, torso, legs, feet, shield. `None` for what is
+/// not a part of a set.
+fn slot_of(groups: &BTreeMap<String, i16>) -> Option<usize> {
+    const PARTS: [&str; 5] = [
+        "armor_head",
+        "armor_torso",
+        "armor_legs",
+        "armor_feet",
+        "armor_shield",
+    ];
+    PARTS
+        .iter()
+        .position(|part| groups.get(*part).is_some_and(|&rating| rating > 0))
 }
 
 /// Which slots to move to take `item` off: from the armor list to the first
@@ -223,16 +250,26 @@ impl<'a, A: AuthProvider> Armor<'a, A> {
     }
 
     /// Puts on the piece called `item` that the player carries (in `main`),
-    /// in the first free slot. The mod allows one piece for each part of the
-    /// body.
+    /// in the slot for its part of the body (head, torso, legs, feet, shield,
+    /// the first five), or in the first free one if it has none by its
+    /// groups. The mod allows one piece for each part of the body: if
+    /// its slot is taken, [`ModError::NoRoom`], and the one worn is to come
+    /// off first.
     pub async fn equip(&mut self, item: &str, timing: ReplyTiming) -> Result<(), ClientError> {
         let armor = self.inventory();
         let session = self.client.session();
         let worn = session.detached_inventory(&armor);
+        // the slot of its part of the body: `i3` keeps a slot for each, and
+        // moves what is in the wrong one, or turns it away
+        let slot = session
+            .item_defs()
+            .and_then(|defs| defs.get(item).ok().flatten())
+            .and_then(|def| slot_of(&def.groups));
         let (from, to) = plan_equip(
             session.inventory(),
             worn.ok_or(ModError::NotAvailable)?,
             item,
+            slot,
         )?;
         self.client
             .inventory_action(InventoryAction::Move {
@@ -464,23 +501,68 @@ mod tests {
         let main = list("main", &["default:dirt", "", "3d_armor:helmet_steel"]);
         let armor = list(ARMOR_LIST, &["3d_armor:boots_steel", "", ""]);
         assert_eq!(
-            plan_equip(&main, &armor, "3d_armor:helmet_steel"),
+            plan_equip(&main, &armor, "3d_armor:helmet_steel", None),
             Ok((2, 1))
         );
         assert_eq!(
-            plan_equip(&main, &armor, "3d_armor:helmet_wood"),
+            plan_equip(&main, &armor, "3d_armor:helmet_wood", None),
             Err(ModError::NoItem)
         );
         let full = list(ARMOR_LIST, &["a", "b"]);
         assert_eq!(
-            plan_equip(&main, &full, "3d_armor:helmet_steel"),
+            plan_equip(&main, &full, "3d_armor:helmet_steel", None),
             Err(ModError::NoRoom)
         );
         // no armor inventory at all: the mod is not there
         assert_eq!(
-            plan_equip(&main, &Inventory::new(), "3d_armor:helmet_steel"),
+            plan_equip(&main, &Inventory::new(), "3d_armor:helmet_steel", None),
             Err(ModError::NotAvailable)
         );
+    }
+
+    #[test]
+    fn a_piece_goes_to_the_slot_of_its_part_of_the_body_if_it_has_one() {
+        let main = list("main", &["3d_armor:boots_steel"]);
+        let armor = list(ARMOR_LIST, &["", "", "", "", "", ""]);
+        // the boots are the fourth, whatever is free before it
+        assert_eq!(
+            plan_equip(&main, &armor, "3d_armor:boots_steel", Some(3)),
+            Ok((0, 3))
+        );
+        // a slot that is taken is not swapped
+        let worn = list(ARMOR_LIST, &["", "", "", "3d_armor:boots_wood"]);
+        assert_eq!(
+            plan_equip(&main, &worn, "3d_armor:boots_steel", Some(3)),
+            Err(ModError::NoRoom)
+        );
+        // and one past the end of the list is not a slot: the first free
+        let short = list(ARMOR_LIST, &["3d_armor:helmet_steel", ""]);
+        assert_eq!(
+            plan_equip(&main, &short, "3d_armor:boots_steel", Some(3)),
+            Ok((0, 1))
+        );
+    }
+
+    #[test]
+    fn the_slot_follows_from_the_groups_of_the_item() {
+        let groups = |names: &[(&str, i16)]| -> BTreeMap<String, i16> {
+            names.iter().map(|&(n, v)| (n.to_string(), v)).collect()
+        };
+        assert_eq!(slot_of(&groups(&[("armor_head", 1)])), Some(0));
+        assert_eq!(
+            slot_of(&groups(&[("armor_torso", 1), ("armor_heal", 6)])),
+            Some(1)
+        );
+        assert_eq!(slot_of(&groups(&[("armor_legs", 3)])), Some(2));
+        assert_eq!(slot_of(&groups(&[("armor_feet", 1)])), Some(3));
+        assert_eq!(slot_of(&groups(&[("armor_shield", 1)])), Some(4));
+        // a group that is there but not set, and the groups that are not a part
+        assert_eq!(slot_of(&groups(&[("armor_head", 0)])), None);
+        assert_eq!(
+            slot_of(&groups(&[("armor_heal", 6), ("flammable", 1)])),
+            None
+        );
+        assert_eq!(slot_of(&BTreeMap::new()), None);
     }
 
     #[test]
