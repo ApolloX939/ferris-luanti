@@ -105,3 +105,149 @@ async fn live_a_client_joins_and_is_given_the_games_inventory() {
     );
     client.disconnect().await.unwrap();
 }
+
+use ferris_luanti_session::command::ReplyTiming;
+use ferris_luanti_session::mods::ModError;
+use ferris_luanti_session::mods::sbz_ui::item_list;
+use ferris_luanti_session::session::Event;
+
+type TestClient = Client<SrpLogin>;
+
+async fn join(tag: &str) -> TestClient {
+    let server = std::env::var("FERRIS_LUANTI_SKYBLOCK_SERVER")
+        .unwrap_or_else(|_| "127.0.0.1:30020".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
+    config.media = MediaPolicy::None;
+    config.view_range = 1;
+    let mut client = Client::connect(server, config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the server; is docker/skyblock-test running?");
+    client.wait_ready().await.unwrap();
+    timeout(Duration::from_secs(30), async {
+        while !client
+            .session()
+            .inventory_formspec()
+            .is_some_and(|f| item_list(f).is_some())
+        {
+            client.next_event().await.unwrap().expect("closed");
+        }
+    })
+    .await
+    .expect("the inventory form never came");
+    client
+}
+
+#[tokio::test]
+#[ignore = "needs the Skyblock: Zero server from docker/skyblock-test"]
+async fn live_items_are_searched_for_across_pages() {
+    let mut client = join("search").await;
+    let timing = ReplyTiming::default();
+    let found = client.sbz_ui().search_items("stone", timing).await.unwrap();
+    assert!(
+        found.contains(&"sbz_resources:stone".to_string()),
+        "{found:?}"
+    );
+    // everything, which takes several pages of 72
+    let all = client.sbz_ui().search_items("", timing).await.unwrap();
+    assert!(all.len() > 300, "{}", all.len());
+    assert!(all.contains(&"sbz_resources:stone".to_string()));
+    assert!(all.len() > found.len());
+    // the same search again, and one that finds nothing
+    let again = client.sbz_ui().search_items("stone", timing).await.unwrap();
+    assert_eq!(again, found);
+    let none = client
+        .sbz_ui()
+        .search_items("no_such_item_zzz", timing)
+        .await
+        .unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the Skyblock: Zero server from docker/skyblock-test"]
+async fn live_recipes_and_usages_are_read_and_announced() {
+    let mut client = join("recipes").await;
+    let timing = ReplyTiming::default();
+    let stone = client
+        .sbz_ui()
+        .recipes("sbz_resources:stone", timing)
+        .await
+        .unwrap();
+    assert!(stone.len() > 1, "{stone:?}");
+    assert!(stone.iter().all(|r| r.output.0 == "sbz_resources:stone"));
+    assert!(stone.iter().any(|r| r.method == "Compressing"), "{stone:?}");
+    // the read is announced, for a recorder. The game sends events all the
+    // time, so this looks for the one and not for a pause
+    let announced = timeout(Duration::from_secs(5), async {
+        loop {
+            let event = client.next_event().await.unwrap().expect("closed");
+            if let Event::RecipesRead { item, recipes } = event {
+                return (item, recipes);
+            }
+        }
+    })
+    .await
+    .expect("not announced");
+    assert_eq!(announced, ("sbz_resources:stone".to_string(), stone));
+
+    // what an item goes into, after recipes: the page is turned round
+    let used = client
+        .sbz_ui()
+        .usages("sbz_resources:rock", timing)
+        .await
+        .unwrap();
+    assert!(!used.is_empty());
+    assert!(
+        used.iter().any(|r| r.output.0 == "sbz_resources:stone"),
+        "{used:?}"
+    );
+    // and recipes again, from the page that shows usages
+    let again = client
+        .sbz_ui()
+        .recipes("sbz_resources:rock", timing)
+        .await
+        .unwrap();
+    assert!(
+        again.iter().all(|r| r.output.0 == "sbz_resources:rock"),
+        "{again:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the Skyblock: Zero server from docker/skyblock-test"]
+async fn live_what_is_not_listed_is_said_and_many_recipes_are_collected() {
+    let mut client = join("collect").await;
+    let timing = ReplyTiming::default();
+    let e = client.sbz_ui().recipes("no_mod:no_item", timing).await;
+    assert!(
+        matches!(
+            e,
+            Err(ferris_luanti_session::client::ClientError::Mod(
+                ModError::NoItem
+            ))
+        ),
+        "{e:?}"
+    );
+    // nothing makes the rift, and the page that says so is not a recipe
+    let none = client
+        .sbz_ui()
+        .recipes("sbz_abyss:abyssal_rift", timing)
+        .await
+        .unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    let collected = client
+        .sbz_ui()
+        .collect_recipes(|item| item != "sbz_resources:stone", timing)
+        .await
+        .unwrap();
+    let names: Vec<_> = collected.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["sbz_resources:stone"]);
+    assert!(collected[0].1.len() > 1);
+    client.disconnect().await.unwrap();
+}

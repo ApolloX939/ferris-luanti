@@ -1,10 +1,11 @@
 //! Typed access to what mods show in their forms.
 
-use ferris_luanti_proto::formspec::Element;
+use ferris_luanti_proto::formspec::{Element, Pos};
 use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
 pub mod armor;
 pub mod i3;
+pub mod sbz_ui;
 pub mod unified_inventory;
 
 /// Text from a form as it reads: translated, without colors.
@@ -20,6 +21,35 @@ pub(crate) fn flatten<'a>(elements: &'a [Element], into: &mut Vec<&'a Element>) 
                 flatten(elements, into);
             }
             other => into.push(other),
+        }
+    }
+}
+
+/// Every element with where it is in the form: what a container holds is
+/// placed from the container's own position, which adds up for containers in
+/// containers. An element with no position of its own is at the position of
+/// what holds it.
+pub(crate) fn positioned<'a>(
+    elements: &'a [Element],
+    origin: Pos,
+    into: &mut Vec<(Pos, &'a Element)>,
+) {
+    let shifted = |by: Pos| Pos {
+        x: origin.x + by.x,
+        y: origin.y + by.y,
+    };
+    for element in elements {
+        match element {
+            Element::Container { pos, elements } => positioned(elements, shifted(*pos), into),
+            Element::ScrollContainer { pos, elements, .. } => {
+                positioned(elements, shifted(*pos), into);
+            }
+            Element::ItemImageButton { pos, .. }
+            | Element::ImageButton { pos, .. }
+            | Element::Image { pos, .. }
+            | Element::Label { pos, .. }
+            | Element::Button { pos, .. } => into.push((shifted(*pos), element)),
+            other => into.push((origin, other)),
         }
     }
 }

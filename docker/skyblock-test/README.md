@@ -35,3 +35,7 @@ The inventory is the game's own `sbz_ui` (a fork of `unified_inventory` and `uni
 - A button the game did not name gets a name from its place in the form, `_#` and a number in hexadecimal (`_#0`, `_#1`, `_#e`), which changes as the form does.
 - What stays: the search field `searchbox`, the category buttons `category_<name>`, and, for every button, a `tooltip[name;text]` with what it is (`Crafting Grid`, `Crafting Guide`, `Armor`) and its picture.
 - An item in the browser is an `item_image_button` with the item's name in the item field.
+- The game's default list is its first category, `most`; the open category's button is drawn larger.
+- The words "No recipes" and "No usages" are on buttons, as text in a fixed-width type is.
+
+`Client::sbz_ui()` reads the browser and the guide this way. The last full pass read all 540 listed items: 4493 recipes and usages of 23 kinds, with none unreadable.

@@ -41,6 +41,7 @@ use crate::http_media::{self, Msg};
 use crate::mods::ModError;
 use crate::mods::armor::Armor;
 use crate::mods::i3::I3;
+use crate::mods::sbz_ui::SbzUi;
 use crate::mods::unified_inventory::UnifiedInventory;
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -791,6 +792,12 @@ impl<A: AuthProvider> Client<A> {
     /// or newer, which [`Config::formspec_version`] is unless set lower.
     pub fn i3(&mut self) -> I3<'_, A> {
         I3::new(self)
+    }
+
+    /// What the inventory of Skyblock: Zero offers. See
+    /// [`mods::sbz_ui`](crate::mods::sbz_ui).
+    pub fn sbz_ui(&mut self) -> SbzUi<'_, A> {
+        SbzUi::new(self)
     }
 
     /// What the `3d_armor` mod offers. See
