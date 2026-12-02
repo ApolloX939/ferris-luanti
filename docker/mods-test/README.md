@@ -7,6 +7,7 @@ Throwaway Luanti 5.18.0 servers for Ferris Luanti's tests against mods that are 
 | `unified-inventory` | `127.0.0.1:30012/udp` | `minetest_game`, `unified_inventory`, `unified_inventory_plus`, `fakelib`, in survival |
 | `armor` | `127.0.0.1:30013/udp` | `minetest_game`, `3d_armor`, in survival |
 | `i3` | `127.0.0.1:30015/udp` | `minetest_game`, `i3`, in survival |
+| `i3-armor` | `127.0.0.1:30016/udp` | the same with `i3` and `3d_armor` |
 | `armor-ui` | `127.0.0.1:30014/udp` | the same with `unified_inventory` and `fakelib`, whose inventory form has its own armor page |
 
 ## One-time setup
@@ -45,4 +46,4 @@ The test that stores a looked-up recipe is with the storage crate:
 cargo test -p ferris-luanti-storage --test recorder live_a_recipe -- --ignored
 ```
 
-Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER`, `FERRIS_LUANTI_ARMOR_UI_SERVER` or `FERRIS_LUANTI_I3_SERVER` to use a different address.
+Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER`, `FERRIS_LUANTI_ARMOR_UI_SERVER`, `FERRIS_LUANTI_I3_SERVER` or `FERRIS_LUANTI_I3_ARMOR_SERVER` to use a different address.

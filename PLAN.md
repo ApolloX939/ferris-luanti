@@ -124,7 +124,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 - `3d_armor`, `unified_inventory`, `i3` and `unified_inventory_plus` support
   - **done, 2026-11-30** `unified_inventory` (search, recipes, usages, craft grid) and `unified_inventory_plus` (craft all, clear, rotate, organize)
-  - **done, 2026-12-01** `3d_armor` (worn pieces, wearing and taking off, the totals from the Armor page of `sfinv` and of `unified_inventory`)
+  - **done, 2026-12-01** `3d_armor` (worn pieces, wearing and taking off, the totals from the Armor page of `sfinv`, `unified_inventory` and `i3`; `i3`'s page shows bars, read by the scales in the mod's code)
   - **done, 2026-12-01** `i3` (item search, recipes and usages, quick crafting; it refuses a `Config::formspec_version` below 6, and the default is 12, the 5.18.0 client's)
 - Learn recipes from in-game crafting guides and store them
   - Recipes looked up in `unified_inventory` are stored, and `collect_recipes` reads those of every item, items without one included. The same for `i3`'s guide (`Client::i3()`: `recipes` and `collect_recipes`, announced the same way, so the recorder keeps them)

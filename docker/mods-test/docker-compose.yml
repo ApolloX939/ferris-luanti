@@ -62,3 +62,11 @@ services:
             MODS: i3
         ports:
             - "127.0.0.1:30015:30000/udp"
+
+    # the same with 3d_armor, which i3 shows its own page for
+    i3-armor:
+        <<: *mods
+        environment:
+            MODS: i3 3d_armor
+        ports:
+            - "127.0.0.1:30016:30000/udp"

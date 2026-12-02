@@ -5,8 +5,9 @@
 //! inventory action wears it, and taking it out takes it off, as a player
 //! does by moving it in the inventory form. The totals (level, healing and so
 //! on) are only shown on the mod's page of the inventory form, in
-//! `minetest_game`'s (`sfinv`) or in `unified_inventory`'s, so reading them
-//! opens that page.
+//! `minetest_game`'s (`sfinv`), `unified_inventory`'s or `i3`'s, so reading
+//! them opens that page. `i3` keeps a slot for each part of the body, and
+//! [`Armor::equip`] puts a piece in its own.
 
 use std::collections::BTreeMap;
 
@@ -80,6 +81,12 @@ pub fn worn(armor: &Inventory) -> Vec<Worn> {
 }
 
 /// The totals on the armor page. `None` if the form is not that page.
+///
+/// `minetest_game`'s and `unified_inventory`'s pages write the figures. `i3`'s
+/// draws two bars, and what they are of is in the mod's code: 85 for the
+/// level and 60 for the healing, which this takes as they are (they are
+/// those of the version in the README of `docker/mods-test`), so those
+/// figures are as exact as a bar's length is, to two decimals.
 pub fn armor_stats(formspec: &str) -> Option<ArmorStats> {
     let formspec = Formspec::parse(formspec);
     let mut elements = Vec::new();
@@ -95,6 +102,51 @@ pub fn armor_stats(formspec: &str) -> Option<ArmorStats> {
     if !shows_armor {
         return None;
     }
+    written_stats(&elements).or_else(|| barred_stats(&elements))
+}
+
+/// The most `i3`'s bars show: its level bar is full at this, and its healing
+/// bar at the other (`src/gui.lua`, `box_len, max_level, max_heal`).
+const I3_MAX_LEVEL: f32 = 85.0;
+const I3_MAX_HEAL: f32 = 60.0;
+
+/// The figures of `i3`'s armor panel, from the length of each bar against
+/// the background it is drawn over, which is the label's row less 0.2.
+fn barred_stats(elements: &[&Element]) -> Option<ArmorStats> {
+    let figure = |label: &str, full: f32| -> Option<f32> {
+        let at = elements.iter().find_map(|e| match e {
+            Element::Label { pos, text, .. } if plain(text) == label => Some(pos.y - 0.2),
+            _ => None,
+        })?;
+        let row: Vec<_> = elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Box { pos, size, color } if (pos.y - at).abs() < 0.05 => {
+                    Some((size.w, color.is_empty()))
+                }
+                _ => None,
+            })
+            .collect();
+        // the background has a color, and the bar has none: a bar with no
+        // length is not drawn at all
+        let background = row
+            .iter()
+            .filter(|(_, bar)| !bar)
+            .map(|(w, _)| *w)
+            .reduce(f32::max)?;
+        let bar = row.iter().find(|(_, bar)| *bar).map_or(0.0, |(w, _)| *w);
+        (background > 0.0).then(|| (bar / background * full * 100.0).round() / 100.0)
+    };
+    Some(ArmorStats {
+        level: figure("Armor level", I3_MAX_LEVEL)?,
+        heal: figure("Armor healing", I3_MAX_HEAL)?,
+        fire: None,
+        other: Vec::new(),
+    })
+}
+
+/// The figures a page writes as `Name: value`.
+fn written_stats(elements: &[&Element]) -> Option<ArmorStats> {
     let (mut level, mut heal, mut fire) = (None, None, None);
     let mut other = Vec::new();
     for element in elements {
@@ -147,17 +199,27 @@ pub fn armor_tab(formspec: &str) -> Option<ArmorTab> {
     })
 }
 
-/// The name of the button of `unified_inventory`'s armor page, if the form
-/// has it. Pressing it opens the page.
+/// The name of the button of the armor page of `unified_inventory` (`armor`)
+/// or `i3` (`btn_armor`), if the form has one. Pressing it opens the page.
 pub fn armor_button(formspec: &str) -> Option<&'static str> {
-    const NAME: &str = "armor";
+    let formspec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&formspec.elements, &mut elements);
+    ["armor", "btn_armor"].into_iter().find(|wanted| {
+        elements
+            .iter()
+            .any(|e| matches!(e, Element::ImageButton { name, .. } if name == wanted))
+    })
+}
+
+/// Whether `i3`'s panel says `3d_armor` is not installed.
+fn not_installed(formspec: &str) -> bool {
     let formspec = Formspec::parse(formspec);
     let mut elements = Vec::new();
     flatten(&formspec.elements, &mut elements);
     elements
         .iter()
-        .any(|e| matches!(e, Element::ImageButton { name, .. } if name == NAME))
-        .then_some(NAME)
+        .any(|e| matches!(e, Element::Hypertext { name, .. } if name == "not_installed"))
 }
 
 /// Which slots to move to wear `item`: from the `main` list to the first
@@ -327,20 +389,25 @@ impl<'a, A: AuthProvider> Armor<'a, A> {
 
     /// The totals the mod reports for what is worn, read from its page of
     /// the inventory form: the page is opened, as a player clicks its tab or
-    /// button. Two inventory forms have the page: `minetest_game`'s (`sfinv`,
+    /// button. Three inventory forms have the page: `minetest_game`'s (`sfinv`,
     /// where it is the tab called `Armor`, and the tab that was open is put
-    /// back after) and `unified_inventory`'s (where it is the button `armor`,
-    /// and the page stays open, as it does after the other calls of
-    /// [`UnifiedInventory`](super::unified_inventory::UnifiedInventory));
-    /// with neither it is [`ModError::NotAvailable`]. A page that is open
-    /// already is read as the server last sent it.
+    /// back after), `unified_inventory`'s (where it is the button `armor`) and
+    /// `i3`'s (the button `btn_armor`, whose page shows only two bars, so the
+    /// figures are read from them: see [`armor_stats`]). The last two stay
+    /// open, as the other calls of
+    /// [`UnifiedInventory`](super::unified_inventory::UnifiedInventory) do
+    /// with their pages. With none of them, or `i3` without the mod, it is
+    /// [`ModError::NotAvailable`]. A page that is open already is read as the
+    /// server last sent it.
     pub async fn stats(&mut self, timing: ReplyTiming) -> Result<ArmorStats, ClientError> {
         let form = self.client.session().inventory_formspec().unwrap_or("");
         let Some(tab) = armor_tab(form) else {
             let button = armor_button(form).ok_or(ModError::NotAvailable)?;
             let form = self
                 .client
-                .inventory_form_after(&[(button, "")], timing, |f| armor_stats(f).is_some())
+                .inventory_form_after(&[(button, "")], timing, |f| {
+                    armor_stats(f).is_some() || not_installed(f)
+                })
                 .await?;
             return Ok(armor_stats(&form).ok_or(ModError::NotAvailable)?);
         };
@@ -389,6 +456,49 @@ mod tests {
 
     /// Another page of the same form: the crafting grid.
     const UI_CRAFT: &str = "formspec_version[4]size[17.75,12.25]         image_button[7.65,0;0.75,0.75;inventory_plus_armor.png;armor;]         list[current_player;craft;2.93,1.28;3,3;]";
+
+    /// `i3`'s armor panel as the mod draws it: each figure is a bar over a
+    /// background four wide, and what the bar is of is not written.
+    fn i3_panel(level_bar: f32, heal_bar: f32) -> String {
+        format!(
+            "formspec_version[6]size[18.23,12]             image_button[0.25,5.3;0.5,0.5;;btn_bag;]             image_button[1.43,5.3;0.5,0.5;;btn_armor;]             list[detached:a1_armor;armor;0,6.2;5,1;]             box[0.8,7.45;4,0.4;#101010]box[0.8,7.45;{level_bar:.6},0.4;]             label[1.1,7.65;(T@i3)Armor levelE]             box[0.8,8.05;4,0.4;#101010]box[0.8,8.05;{heal_bar:.6},0.4;]             label[1.1,8.25;(T@i3)Armor healingE]"
+        )
+    }
+
+    #[test]
+    fn the_bars_of_i3s_armor_panel_are_read_as_figures() {
+        // steel helmet and diamond boots, as the server drew them: 25 of 85,
+        // and 12 of 60
+        let stats = armor_stats(&i3_panel(1.176471, 0.8)).unwrap();
+        assert_eq!(
+            stats,
+            ArmorStats {
+                level: 25.0,
+                heal: 12.0,
+                fire: None,
+                other: Vec::new()
+            }
+        );
+        // nothing worn: bars with no length
+        let bare = armor_stats(&i3_panel(0.0, 0.0)).unwrap();
+        assert_eq!((bare.level, bare.heal), (0.0, 0.0));
+        // the panel without its bars, or without the armor list, is not one
+        let no_bars = "list[detached:a1_armor;armor;0,6.2;5,1;]";
+        assert_eq!(armor_stats(no_bars), None);
+        let crafting = "image_button[1.43,5.3;0.5,0.5;;btn_armor;]";
+        assert_eq!(armor_stats(crafting), None);
+    }
+
+    #[test]
+    fn i3s_button_for_the_panel_is_found_and_a_missing_mod_is_told() {
+        assert_eq!(armor_button(&i3_panel(0.0, 0.0)), Some("btn_armor"));
+        assert_eq!(armor_button("image_button[0,0;1,1;;btn_bag;]"), None);
+        // the panel of a server without the mod says so, in place of bars
+        let missing = "image_button[1.43,5.3;0.5,0.5;;btn_armor;]             hypertext[0,0.9;5.7,0.6;not_installed;<center>3d_armor not installed</center>]";
+        assert!(not_installed(missing));
+        assert_eq!(armor_stats(missing), None);
+        assert!(!not_installed(&i3_panel(0.0, 0.0)));
+    }
 
     #[test]
     fn the_unified_inventory_page_is_read_and_its_button_found() {

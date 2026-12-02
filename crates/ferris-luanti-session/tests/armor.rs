@@ -23,6 +23,7 @@ type TestClient = Client<SrpLogin>;
 const HELMET: &str = "3d_armor:helmet_steel";
 const CHESTPLATE: &str = "3d_armor:chestplate_steel";
 const BOOTS: &str = "3d_armor:boots_steel";
+const DIAMOND_BOOTS: &str = "3d_armor:boots_diamond";
 const OTHER_HELMET: &str = "3d_armor:helmet_wood";
 
 async fn join(tag: &str) -> TestClient {
@@ -35,14 +36,9 @@ async fn join(tag: &str) -> TestClient {
     .await
 }
 
-/// Joins the server at the address in `variable` (or `default`) and waits
-/// for the inventory form that `ready` accepts.
-async fn join_at(
-    variable: &str,
-    default: &str,
-    tag: &str,
-    ready: impl Fn(&str) -> bool,
-) -> TestClient {
+/// Joins the server at the address in `variable` (or `default`) as a new
+/// player, and returns it with the player's name.
+async fn connect_to(variable: &str, default: &str, tag: &str) -> (TestClient, String) {
     let server = std::env::var(variable).unwrap_or_else(|_| default.to_string());
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -56,6 +52,18 @@ async fn join_at(
         .await
         .expect("could not reach the server; is docker/mods-test running?");
     client.wait_ready().await.unwrap();
+    (client, name)
+}
+
+/// Joins the server at the address in `variable` (or `default`) and waits
+/// for the armor inventory and the inventory form that `ready` accepts.
+async fn join_at(
+    variable: &str,
+    default: &str,
+    tag: &str,
+    ready: impl Fn(&str) -> bool,
+) -> TestClient {
+    let (mut client, name) = connect_to(variable, default, tag).await;
     let armor = inventory_name(&name);
     wait_until(&mut client, |c| {
         let session = c.session();
@@ -217,5 +225,65 @@ async fn live_the_totals_are_read_from_unified_inventorys_page_too() {
     assert!(helmet.level > bare.level, "{helmet:?}");
     client.armor().unequip(HELMET, timing).await.unwrap();
     assert!(client.armor().worn().unwrap().is_empty());
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the i3-armor server from docker/mods-test"]
+async fn live_under_i3_pieces_go_to_their_slots_and_the_bars_are_read() {
+    let mut client = join_at(
+        "FERRIS_LUANTI_I3_ARMOR_SERVER",
+        "127.0.0.1:30016",
+        "i3a",
+        |form| armor_button(form) == Some("btn_armor"),
+    )
+    .await;
+    let timing = ReplyTiming::default();
+    give(&mut client, HELMET).await;
+    give(&mut client, DIAMOND_BOOTS).await;
+    let bare = client.armor().stats(timing).await.unwrap();
+    assert_eq!((bare.level, bare.heal, bare.fire), (0.0, 0.0, None));
+    // the boots are not turned away from the first slot, which is the head's
+    client.armor().equip(DIAMOND_BOOTS, timing).await.unwrap();
+    client.armor().equip(HELMET, timing).await.unwrap();
+    let slots: Vec<_> = client
+        .armor()
+        .worn()
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.slot, w.item))
+        .collect();
+    assert_eq!(
+        slots,
+        vec![(0, HELMET.to_string()), (3, DIAMOND_BOOTS.to_string())]
+    );
+    // the figures are what the mod's definitions say: the steel helmet
+    // protects 10 and heals 0, the diamond boots 15 and 12 (`armor_steel`
+    // and `armor_diamond`), which also shows the scales of the bars are right
+    let both = client.armor().stats(timing).await.unwrap();
+    assert_eq!((both.level, both.heal), (25.0, 12.0), "{both:?}");
+    client.armor().unequip(DIAMOND_BOOTS, timing).await.unwrap();
+    let helmet = client.armor().stats(timing).await.unwrap();
+    assert_eq!((helmet.level, helmet.heal), (10.0, 0.0), "{helmet:?}");
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the i3 server from docker/mods-test"]
+async fn live_under_i3_without_the_mod_there_is_no_armor() {
+    let (mut client, _) = connect_to("FERRIS_LUANTI_I3_SERVER", "127.0.0.1:30015", "i3n").await;
+    wait_until(&mut client, |c| {
+        let form = c.session().inventory_formspec();
+        form.is_some_and(|f| armor_button(f).is_some())
+    })
+    .await;
+    // the armor inventory never comes
+    assert_eq!(client.armor().worn(), Err(ModError::NotAvailable));
+    let e = client
+        .armor()
+        .stats(ReplyTiming::default())
+        .await
+        .unwrap_err();
+    assert_eq!(refused(e), ModError::NotAvailable);
     client.disconnect().await.unwrap();
 }
