@@ -5,6 +5,7 @@ use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
 pub mod armor;
 pub mod i3;
+pub mod logistica;
 pub mod sbz_ui;
 pub mod unified_inventory;
 

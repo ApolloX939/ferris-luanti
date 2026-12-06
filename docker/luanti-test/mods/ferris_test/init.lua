@@ -437,3 +437,67 @@ core.register_chatcommand("ft_find_node", {
 		return true
 	end,
 })
+
+-- A small Logistica network for the tests, where the mod is loaded: each
+-- call builds a new one, further along, placed as by the calling player
+-- (who then owns it), and reports its corner. From the corner (x, y, z),
+-- on the ground:
+--   controller (x, y, z), cables from x+1 to x+6 along z,
+--   and on the z+1 side of the cables:
+--   x+1 access point; x+2 mass storage reserved for cobble, dirt and wood
+--   and holding 50, 30 and 20; x+3 bulk requester filling a chest at z+2;
+--   x+4 passive supplier chest with 10 apples; x+5 tool chest with a
+--   steel pick.
+-- The player is to stand at (x+3, y, z+4).
+if core.get_modpath("logistica") then
+	local LOGISTICA_ORIGIN = vector.new(-150, 9, -150)
+	local networks_built = 0
+
+	core.register_chatcommand("ft_logistica", {
+		description = "Build a new small Logistica network",
+		func = function(name)
+			local player = core.get_player_by_name(name)
+			if not player then
+				return false, "ferris_test: no player"
+			end
+			local at = LOGISTICA_ORIGIN:offset(0, 0, -8 * networks_built)
+			networks_built = networks_built + 1
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(9, 4, 6), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				local function place(dx, dz, node, param2)
+					core.place_node(at:offset(dx, 0, dz), { name = node, param2 = param2 or 0 }, player)
+				end
+				place(0, 0, "logistica:simple_controller")
+				for dx = 1, 6 do
+					place(dx, 0, "logistica:optic_cable")
+				end
+				place(1, 1, "logistica:access_point")
+				place(2, 1, "logistica:mass_storage_basic")
+				place(3, 2, "default:chest")
+				-- facing -z, so it fills what is behind it, at +z
+				place(3, 1, "logistica:requester_stack", 0)
+				place(4, 1, "logistica:passive_supplier")
+				place(5, 1, "logistica:item_storage")
+
+				local storage = at:offset(2, 0, 1)
+				local inv = core.get_meta(storage):get_inventory()
+				for i, item in ipairs({ "default:cobble", "default:dirt", "default:wood" }) do
+					inv:set_stack("filter", i, ItemStack(item))
+				end
+				logistica.update_cache_at_pos(storage, LOG_CACHE_MASS_STORAGE)
+				for _, stack in ipairs({ "default:cobble 50", "default:dirt 30", "default:wood 20" }) do
+					logistica.insert_item_into_mass_storage(storage, inv, ItemStack(stack))
+				end
+				local supplier = at:offset(4, 0, 1)
+				core.get_meta(supplier):get_inventory():set_stack("main", 1, ItemStack("default:apple 10"))
+				logistica.update_cache_at_pos(supplier, LOG_CACHE_SUPPLIER)
+				core.get_meta(at:offset(5, 0, 1)):get_inventory():set_stack("main", 1, ItemStack("default:pick_steel"))
+
+				core.chat_send_player(name, ("ferris_test: logistica network at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
+end

@@ -794,6 +794,12 @@ impl<A: AuthProvider> Client<A> {
         I3::new(self)
     }
 
+    /// What the `logistica` mod's machines offer. See
+    /// [`mods::logistica`](crate::mods::logistica).
+    pub fn logistica(&mut self) -> crate::mods::logistica::Logistica<'_, A> {
+        crate::mods::logistica::Logistica::new(self)
+    }
+
     /// What the inventory of Skyblock: Zero offers. See
     /// [`mods::sbz_ui`](crate::mods::sbz_ui).
     pub fn sbz_ui(&mut self) -> SbzUi<'_, A> {
@@ -849,6 +855,37 @@ impl<A: AuthProvider> Client<A> {
             self.held.push_back(event);
             if changed && let Some(form) = self.session.inventory_formspec().filter(|f| done(f)) {
                 return Ok(form.to_string());
+            }
+        }
+    }
+
+    /// Reads events until the server shows a form named `formname` that
+    /// `done` accepts, and returns it. Every event read, the form included,
+    /// still comes from [`next_event`](Self::next_event). Call it after
+    /// whatever makes the server show the form.
+    pub(crate) async fn shown_form(
+        &mut self,
+        formname: &str,
+        timing: ReplyTiming,
+        done: impl Fn(&str) -> bool,
+    ) -> Result<String, ClientError> {
+        let limit = Instant::now() + timing.limit;
+        loop {
+            // reading takes what the session has already first
+            let read = timeout_at(limit, self.read_event()).await;
+            let Some(event) = read.map_err(|_| ModError::NoAnswer)?? else {
+                return Err(ModError::NoAnswer.into());
+            };
+            let found = match &event {
+                Event::ShowFormspec {
+                    formname: name,
+                    formspec,
+                } if name == formname && done(formspec) => Some(formspec.clone()),
+                _ => None,
+            };
+            self.held.push_back(event);
+            if let Some(form) = found {
+                return Ok(form);
             }
         }
     }

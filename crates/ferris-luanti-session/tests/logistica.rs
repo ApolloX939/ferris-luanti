@@ -1,0 +1,157 @@
+//! Integration tests against the `logistica` test server from
+//! `docker/mods-test`: Minetest Game with Logistica, in survival.
+//!
+//! These are opt-in (`#[ignore]`):
+//!
+//! ```sh
+//! cargo test -p ferris-luanti-session --test logistica -- --ignored --test-threads=1
+//! ```
+//!
+//! Set `FERRIS_LUANTI_LOGISTICA_SERVER` to override the address (default
+//! `127.0.0.1:30018`). Only ever point this at a throwaway server.
+
+// Test code: panicking on unexpected results is the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::Duration;
+
+use ferris_luanti_proto::wire::V3s16;
+use ferris_luanti_session::client::Client;
+use ferris_luanti_session::session::{Config, Event, MediaPolicy};
+use ferris_luanti_session::srp::SrpLogin;
+use tokio::time::timeout;
+
+type TestClient = Client<SrpLogin>;
+
+fn server_addr() -> String {
+    std::env::var("FERRIS_LUANTI_LOGISTICA_SERVER")
+        .unwrap_or_else(|_| "127.0.0.1:30018".to_string())
+}
+
+/// Joins under a name no earlier run used, and waits to be placed.
+async fn join(tag: &str) -> TestClient {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
+    config.media = MediaPolicy::None;
+    config.view_range = 2;
+    let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the logistica server; is docker/mods-test running?");
+    client.wait_ready().await.expect("join");
+    wait_until(&mut client, "a position and an inventory", |c| {
+        c.session().player().position().is_some() && c.session().inventory().list("main").is_some()
+    })
+    .await;
+    client
+}
+
+/// Reads events until `done` says the client has what the test waits for.
+async fn wait_until(
+    client: &mut TestClient,
+    what: &str,
+    mut done: impl FnMut(&TestClient) -> bool,
+) {
+    timeout(Duration::from_secs(30), async {
+        while !done(client) {
+            client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("the connection closed");
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+fn node_at(client: &TestClient, pos: V3s16) -> Option<String> {
+    let node = client.session().world().node(pos)?;
+    client.session().node_name(node.content).map(str::to_string)
+}
+
+/// The places in a network the test mod builds (`/ft_logistica`), from its
+/// corner.
+struct Network {
+    corner: V3s16,
+}
+
+impl Network {
+    fn at(&self, dx: i16, dz: i16) -> V3s16 {
+        V3s16 {
+            x: self.corner.x + dx,
+            y: self.corner.y,
+            z: self.corner.z + dz,
+        }
+    }
+
+    fn access_point(&self) -> V3s16 {
+        self.at(1, 1)
+    }
+}
+
+/// Has the test mod build a new network, goes to stand by it, and waits for
+/// it to be in sight.
+async fn new_network(client: &mut TestClient) -> Network {
+    client.send_command("ft_logistica", "").await.unwrap();
+    let line = timeout(Duration::from_secs(30), async {
+        loop {
+            let event = client.next_event().await.unwrap().unwrap();
+            if let Event::Chat { message, .. } = event
+                && let Some(rest) = message.strip_prefix("ferris_test: logistica network at ")
+            {
+                return rest.to_string();
+            }
+        }
+    })
+    .await
+    .expect("no network built");
+    let n: Vec<i16> = line.split(' ').map(|w| w.parse().unwrap()).collect();
+    let network = Network {
+        corner: V3s16 {
+            x: n[0],
+            y: n[1],
+            z: n[2],
+        },
+    };
+    let stand = network.at(3, 4);
+    client
+        .send_command("teleport", &format!("{},{},{}", stand.x, stand.y, stand.z))
+        .await
+        .unwrap();
+    let ap = network.access_point();
+    wait_until(client, "the network", |c| {
+        node_at(c, ap).as_deref() == Some("logistica:access_point")
+    })
+    .await;
+    network
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_lists_what_the_network_holds() {
+    let mut client = join("ap").await;
+    let network = new_network(&mut client).await;
+
+    let ap = client
+        .logistica()
+        .open_access_point(network.access_point())
+        .await
+        .unwrap();
+    let count = |name: &str| {
+        ap.items
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| (i.count, i.rounded))
+    };
+    // the mass storage, the supplier chest and the tool chest
+    assert_eq!(count("default:cobble"), Some((50, false)), "{ap:?}");
+    assert_eq!(count("default:dirt"), Some((30, false)));
+    assert_eq!(count("default:wood"), Some((20, false)));
+    assert_eq!(count("default:apple"), Some((10, false)));
+    assert_eq!(count("default:pick_steel"), Some((1, false)));
+    assert_eq!((ap.page, ap.pages), (1, 1));
+    client.disconnect().await.unwrap();
+}
