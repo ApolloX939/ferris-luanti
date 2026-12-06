@@ -19,7 +19,8 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
-    AccessPoint, Filter, MassStorage, PageTurn, SlotSettings, Sort, mass_storage,
+    AUTOCRAFTING_UPGRADE, AccessPoint, Filter, MassStorage, PageTurn, RECURSIVE_UPGRADE,
+    SlotSettings, Sort, mass_storage,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -810,6 +811,72 @@ async fn live_a_mass_storage_takes_swaps_and_gives_back_upgrades() {
     })
     .await;
     let error = client.logistica().remove_upgrade(pos, 0).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_takes_and_gives_back_a_crafting_upgrade() {
+    let mut client = join("apupg").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.access_point();
+    assert_eq!(client.logistica().access_point_upgrade(pos), None);
+
+    let from = give_one(&mut client, AUTOCRAFTING_UPGRADE).await;
+    let upgrade = client
+        .logistica()
+        .add_access_point_upgrade(pos, from)
+        .await
+        .unwrap();
+    assert_eq!(upgrade.as_deref(), Some(AUTOCRAFTING_UPGRADE));
+    wait_until(&mut client, "the upgrade to go", |c| {
+        count_of(c, AUTOCRAFTING_UPGRADE) == 0
+    })
+    .await;
+
+    // one at a time
+    let from = give_one(&mut client, RECURSIVE_UPGRADE).await;
+    let error = client
+        .logistica()
+        .add_access_point_upgrade(pos, from)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotEmpty)),
+        "{error:?}"
+    );
+
+    let upgrade = client
+        .logistica()
+        .remove_access_point_upgrade(pos)
+        .await
+        .unwrap();
+    assert_eq!(upgrade, None);
+    wait_until(&mut client, "the upgrade back", |c| {
+        count_of(c, AUTOCRAFTING_UPGRADE) == 1
+    })
+    .await;
+    let error = client
+        .logistica()
+        .remove_access_point_upgrade(pos)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
+
+    // only a crafting upgrade goes in
+    let from = give_one(&mut client, "default:stick").await;
+    let error = client
+        .logistica()
+        .add_access_point_upgrade(pos, from)
+        .await
+        .unwrap_err();
     assert!(
         matches!(error, ClientError::Mod(ModError::NoItem)),
         "{error:?}"

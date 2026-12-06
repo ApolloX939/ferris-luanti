@@ -103,6 +103,17 @@ const DEMAND_FIELD: &str = "demand";
 const DEMAND_CRAFTING_FIELD: &str = "demand_crafting";
 const SAVE_SLOT: &str = "save";
 
+/// The upgrade that lets an access point craft from what the network holds,
+/// on its Easy Crafting tab.
+pub const AUTOCRAFTING_UPGRADE: &str = "logistica:autocrafting_upgrade";
+
+/// The upgrade that lets an access point also craft, first, the
+/// ingredients the network lacks.
+pub const RECURSIVE_UPGRADE: &str = "logistica:autocrafting_recursive_upgrade";
+
+/// An access point's list for its crafting upgrade, one slot.
+const AP_UPGRADE_LIST: &str = "ac_upg";
+
 /// The prefix of a mass storage's form buttons that pick the slot its
 /// front shows, or with the one picked, none; `ico1` is the first.
 const PICK_FRONT_IMAGE: &str = "ico";
@@ -346,6 +357,14 @@ pub struct SlotSettings {
     pub demand: u32,
     /// Whether to pull from suppliers that craft too.
     pub demand_crafting: bool,
+}
+
+/// The crafting upgrade in an access point, from its node metadata: `None`
+/// if the metadata is not an access point's, else whether it has one.
+#[allow(clippy::option_option)]
+fn upgrade_of(_pos: V3s16, metadata: &NodeMetadata) -> Option<Option<String>> {
+    metadata.inventory.list(AP_UPGRADE_LIST)?;
+    item_names(metadata, AP_UPGRADE_LIST, 1).pop()
 }
 
 /// How many of `item` a mass storage holds, in all its slots.
@@ -714,6 +733,63 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
     #[must_use]
     pub fn requester(&self, pos: V3s16) -> Option<Requester> {
         requester(pos, self.client.session().world().metadata(pos)?)
+    }
+
+    /// The crafting upgrade in the access point at `pos`, from the map the
+    /// client has: [`AUTOCRAFTING_UPGRADE`] or [`RECURSIVE_UPGRADE`]. `None`
+    /// if it has none, or the client has no access point there.
+    #[must_use]
+    pub fn access_point_upgrade(&self, pos: V3s16) -> Option<String> {
+        upgrade_of(pos, self.client.session().world().metadata(pos)?).flatten()
+    }
+
+    /// Puts the crafting upgrade in slot `from` of the player's main list
+    /// into the access point at `pos`. Opens it (with a right click, so it
+    /// must be in reach) and waits until the client sees it there.
+    /// [`ModError::NoItem`] if slot `from` holds no crafting upgrade;
+    /// [`ModError::NotEmpty`] if the access point has one.
+    pub async fn add_access_point_upgrade(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+    ) -> Result<Option<String>, ClientError> {
+        let item = self.main_item(from)?;
+        if item != AUTOCRAFTING_UPGRADE && item != RECURSIVE_UPGRADE {
+            return Err(ModError::NoItem.into());
+        }
+        if self.access_point_upgrade(pos).is_some() {
+            return Err(ModError::NotEmpty.into());
+        }
+        self.open(pos, ACCESS_POINT_FORM).await?;
+        self.move_one_in(pos, from, AP_UPGRADE_LIST, 0).await?;
+        self.wait_for(pos, upgrade_of, |u| u.as_deref() == Some(item.as_str()))
+            .await
+    }
+
+    /// Takes the crafting upgrade out of the access point at `pos`, into the
+    /// player's main list. Opens it, as
+    /// [`add_access_point_upgrade`](Self::add_access_point_upgrade) does.
+    /// [`ModError::NoItem`] if it has none. The access point keeps it while
+    /// its crafting output holds items: the server then does not answer,
+    /// [`ModError::NoAnswer`].
+    pub async fn remove_access_point_upgrade(
+        &mut self,
+        pos: V3s16,
+    ) -> Result<Option<String>, ClientError> {
+        if self.access_point_upgrade(pos).is_none() {
+            return Err(ModError::NoItem.into());
+        }
+        self.open(pos, ACCESS_POINT_FORM).await?;
+        let action = InventoryAction::MoveSomewhere {
+            count: 1,
+            from: InventoryLocation::NodeMeta(pos),
+            from_list: AP_UPGRADE_LIST.to_string(),
+            from_index: 0,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, upgrade_of, Option::is_none).await
     }
 
     /// What the mass storage at `pos` holds and is set to, from the map the
