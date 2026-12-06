@@ -12,6 +12,8 @@
 //! holds, once the access point has a crafting upgrade: it searches for
 //! items, shows their recipes (which ingredients the network has, and how
 //! many times it can craft one), and crafts into an output list of its own.
+//! With the recursive upgrade it also crafts, first, the ingredients the
+//! network lacks, one step at a time.
 //! The access point keeps each player's tab, search and recipes until they
 //! leave the server; [`Logistica::open_access_point`] and
 //! [`Logistica::open_crafting`] switch to the tab they read.
@@ -160,6 +162,22 @@ const OUTPUT_LIST: &str = "ac_output";
 
 /// What the crafting tab's status says after crafting.
 const CRAFTED: &str = "Crafted: ";
+
+/// The crafting tab's buttons that plan a recursive craft and do one, and
+/// the list of the plan's lines.
+const CHECK_RECURSIVE: &str = "ac_rec_chk";
+const CRAFT_RECURSIVE: &str = "ac_rec_cft";
+const PLAN_LIST: &str = "ac_rec_tl";
+
+/// What a recursive craft's plan says while it crafts.
+const CRAFTING: &str = "Crafting: ";
+
+/// An access point's metadata fields for the recursive craft it is doing:
+/// the queue of crafts, empty when it is done; where it is in the queue;
+/// and how many it has left of the current one.
+const QUEUE: &str = "ac_queue";
+const QUEUE_POS: &str = "ac_queue_pos";
+const QUEUE_COUNT: &str = "ac_queue_cur_count";
 
 /// The colors the crafting tab marks an ingredient the network has enough
 /// of with, and one it lacks.
@@ -468,6 +486,14 @@ pub struct CraftingTab {
     /// What it has crafted, for anyone to take: the access point keeps it,
     /// up to 12 stacks.
     pub output: Vec<OutputStack>,
+    /// Whether it has the recursive upgrade, which crafts the ingredients
+    /// the network lacks first.
+    pub recursive: bool,
+    /// What the last recursive check or craft said: the plan (`Will craft:
+    /// <item> x<n>`, then what it takes from the network), what is missing
+    /// (`NOT ENOUGH FOR: ...`), or how it ended (`Crafted: ...`, `Failed:
+    /// ...`).
+    pub plan: Vec<String>,
     /// The detached inventory the output is listed in.
     output_inventory: Option<String>,
 }
@@ -949,6 +975,16 @@ pub fn crafting_tab<'i>(
         can_go_forward: button(HISTORY_FORWARD),
         output: output_stacks(output_inventory.as_deref().and_then(&detached)),
         output_inventory,
+        recursive: button(CHECK_RECURSIVE),
+        plan: elements
+            .iter()
+            .find_map(|e| match e {
+                Element::TextList { name, items, .. } if name == PLAN_LIST => {
+                    Some(items.iter().map(|i| plain(i)).collect())
+                }
+                _ => None,
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -1109,6 +1145,69 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             output: self.wait_for_output(&inventory, &before).await?,
             ..tab.clone()
         })
+    }
+
+    /// Plans a recursive craft of the recipe `tab` shows, once, and gives
+    /// the plan in [`CraftingTab::plan`]. [`ModError::NotAvailable`] if the
+    /// access point has no recursive upgrade.
+    pub async fn check_recursive(&mut self, tab: &CraftingTab) -> Result<CraftingTab, ClientError> {
+        if !tab.recursive {
+            return Err(ModError::NotAvailable.into());
+        }
+        self.ask_crafting(tab, &[(CHECK_RECURSIVE, "")]).await
+    }
+
+    /// Crafts the recipe `tab` shows once, crafting the ingredients the
+    /// network lacks first, one step of the plan at a time. Waits as long
+    /// as the craft goes on, then opens the tab again (with a right click,
+    /// so the access point must be in reach) to read how it ended, in
+    /// [`CraftingTab::plan`]; what it made is in the output list.
+    /// [`ModError::NotAvailable`] if the access point has no recursive
+    /// upgrade; [`ModError::NoAnswer`] if the craft stops for longer than
+    /// [`ReplyTiming::limit`].
+    pub async fn craft_recursive(&mut self, tab: &CraftingTab) -> Result<CraftingTab, ClientError> {
+        if !tab.recursive {
+            return Err(ModError::NotAvailable.into());
+        }
+        let pos = tab.pos;
+        let read = self.ask_crafting(tab, &[(CRAFT_RECURSIVE, "")]).await?;
+        if !read.plan.first().is_some_and(|l| l.starts_with(CRAFTING)) {
+            // it found it could not
+            return Ok(read);
+        }
+        let inventory = read
+            .output_inventory
+            .clone()
+            .ok_or(ModError::NotAvailable)?;
+        let output_before = read.output.clone();
+        // the queue, as the client sees it, and the output list
+        let state = |s: &crate::session::Session<A>| {
+            let field = |name| {
+                s.world()
+                    .metadata(pos)
+                    .and_then(|m| meta_field(m, name))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (
+                field(QUEUE),
+                field(QUEUE_POS),
+                field(QUEUE_COUNT),
+                output_stacks(s.detached_inventory(&inventory)),
+            )
+        };
+        let mut seen_queue = false;
+        loop {
+            let now = state(self.client.session());
+            seen_queue |= !now.0.is_empty();
+            if now.3 != output_before || (seen_queue && now.0.is_empty()) {
+                break;
+            }
+            self.client
+                .wait_until(ReplyTiming::default().limit, |s| state(s) != now)
+                .await?;
+        }
+        self.open_crafting(pos).await
     }
 
     /// Searches the crafting tab for `item` by the words of its name, turns
@@ -2266,6 +2365,24 @@ mod tests {
         let crafted = format!("{bare}label[6.6,5.9;Crafted: 3]");
         let tab = crafting_tab(pos, &crafted, |_| None).unwrap();
         assert_eq!(tab.crafted(), Some(3));
+        assert!(!tab.recursive);
+        assert!(tab.plan.is_empty());
+
+        // with the recursive upgrade, after a check
+        let recursive = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
+            label[10.1,2.2;Recursive Crafting]\
+            button[10.1,2.7;2.3,0.65;ac_rec_chk;Check]\
+            button[12.5,2.7;2.3,0.65;ac_rec_cft;Craft]\
+            textlist[10.1,3.45;4.9,1.3;ac_rec_tl;Will craft: Wooden Ladder x5,2x Apple Wood Planks;0;false]";
+        let tab = crafting_tab(pos, recursive, |_| None).unwrap();
+        assert!(tab.recursive);
+        assert_eq!(
+            tab.plan,
+            ["Will craft: Wooden Ladder x5", "2x Apple Wood Planks"]
+        );
+        let without = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
+            label[10.1,3.0;Insert Recursive Crafting Upgrade to enable]";
+        assert!(!crafting_tab(pos, without, |_| None).unwrap().recursive);
     }
 
     #[test]

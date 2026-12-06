@@ -930,6 +930,7 @@ async fn live_an_access_point_finds_and_shows_recipes() {
 
     let tab = client.logistica().open_crafting(pos).await.unwrap();
     assert!(tab.enabled, "{tab:?}");
+    assert!(!tab.recursive);
     assert!(tab.recipe.is_none());
 
     // sticks, from any wood: the network's 20 planks make 20 crafts
@@ -1125,6 +1126,45 @@ async fn live_an_access_point_crafts_from_the_network_and_the_player() {
         matches!(error, ClientError::Mod(ModError::NoRecipe)),
         "{error:?}"
     );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_crafts_what_a_recipe_lacks_first() {
+    let mut client = join("recursive").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.access_point();
+    upgrade_access_point(&mut client, &network, RECURSIVE_UPGRADE).await;
+    let tab = client.logistica().open_crafting(pos).await.unwrap();
+    assert!(tab.enabled && tab.recursive, "{tab:?}");
+
+    // a ladder is all sticks, which the network lacks: it has planks
+    let tab = show_recipe(
+        &mut client,
+        &tab,
+        "default ladder wood",
+        "default:ladder_wood",
+    )
+    .await;
+    assert_eq!(shown(&tab).can_craft, Some(0));
+    let tab = client.logistica().check_recursive(&tab).await.unwrap();
+    assert!(
+        tab.plan[0].starts_with("Will craft: ") && tab.plan[0].ends_with(" x5"),
+        "{tab:?}"
+    );
+    // 7 sticks take 2 planks
+    assert!(tab.plan.iter().any(|l| l.starts_with("2x ")), "{tab:?}");
+
+    let tab = client.logistica().craft_recursive(&tab).await.unwrap();
+    assert_eq!(tab.plan.len(), 1, "{tab:?}");
+    assert!(tab.plan[0].starts_with("Crafted: "), "{tab:?}");
+    assert_eq!(output_of(&tab, "default:ladder_wood"), 5);
+
+    // nor does it have coal, which nothing crafts
+    let tab = show_recipe(&mut client, &tab, "default torch", "default:torch").await;
+    let tab = client.logistica().check_recursive(&tab).await.unwrap();
+    assert!(tab.plan[0].starts_with("NOT ENOUGH FOR: "), "{tab:?}");
     client.disconnect().await.unwrap();
 }
 
