@@ -22,6 +22,11 @@
 //! reach. Each reader is a function of the node's name and
 //! metadata, for use where only the session is at hand, and a method of
 //! [`Technic`] that looks the node up.
+//!
+//! A battery box also charges a **power tool** in its charge slot from what
+//! it holds, and takes the charge of one in its discharge slot
+//! ([`Technic::charge_tool`], [`Technic::discharge_tool`]). [`tool_charge`]
+//! reads what a power tool holds.
 
 use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation, ItemStack};
 use ferris_luanti_proto::nodemeta::NodeMetadata;
@@ -31,6 +36,10 @@ use super::{ModError, plain};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Session};
+
+mod tools;
+
+pub use tools::{Charge, max_charge, tool_charge};
 
 /// The switching station's node.
 const STATION: &str = "technic:switching_station";
@@ -58,6 +67,11 @@ const UPGRADE_LISTS: [&str; 2] = ["upgrade1", "upgrade2"];
 
 /// The list a generator burns its fuel from.
 const FUEL_LIST: &str = "src";
+
+/// A battery box's lists for the power tool it charges and the one it takes
+/// the charge of, one slot each.
+const CHARGE_LIST: &str = "src";
+const DISCHARGE_LIST: &str = "dst";
 
 /// How the infotexts of a switching station and a power monitor end when
 /// they are on no network; how a station's starts while it finds the
@@ -186,6 +200,10 @@ pub struct BatteryBox {
     pub supply: u32,
     /// What is in its two upgrade slots.
     pub upgrades: [Option<String>; 2],
+    /// The power tool it charges, if it holds one.
+    pub charging: Option<ItemStack>,
+    /// The power tool it takes the charge of, if it holds one.
+    pub discharging: Option<ItemStack>,
 }
 
 /// A power monitor, which shows the figures of the switching station that
@@ -454,6 +472,8 @@ pub fn battery_box(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Ba
         demand: number(metadata, &tier.field("EU_demand")),
         supply: number(metadata, &tier.field("EU_supply")),
         upgrades,
+        charging: item_in(metadata, CHARGE_LIST),
+        discharging: item_in(metadata, DISCHARGE_LIST),
     })
 }
 
@@ -534,9 +554,9 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
         from: u32,
         count: u16,
     ) -> Result<Machine, ClientError> {
-        let machine = self.known_machine(pos)?;
+        let current = self.known(pos, machine)?;
         let stack = self.main_stack(from)?;
-        let to = machine
+        let to = current
             .input
             .iter()
             .position(|s| s.as_ref().is_none_or(|(name, _)| *name == stack.name))
@@ -564,9 +584,11 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
         })
         .await?;
         // the machine's lists come after the player's
-        let before = machine.input.get(to).cloned().flatten();
-        self.wait_for_machine(pos, |m| m.input.get(to).cloned().flatten() != before)
-            .await
+        let before = current.input.get(to).cloned().flatten();
+        self.wait_for(pos, machine, |m| {
+            m.input.get(to).cloned().flatten() != before
+        })
+        .await
     }
 
     /// Takes everything out of the output of the machine at `pos`, into the
@@ -575,9 +597,9 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
     /// does not answer, [`ModError::NoAnswer`]. [`ModError::NotAvailable`]
     /// if the client has no machine there.
     pub async fn take_output(&mut self, pos: V3s16) -> Result<Machine, ClientError> {
-        let machine = self.known_machine(pos)?;
+        let current = self.known(pos, machine)?;
         let mut expected: Vec<(String, u32)> = Vec::new();
-        for (slot, stack) in machine.output.iter().enumerate() {
+        for (slot, stack) in current.output.iter().enumerate() {
             let Some((name, count)) = stack else { continue };
             let action = InventoryAction::MoveSomewhere {
                 count: *count,
@@ -607,10 +629,10 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
         // the machine's lists come after the player's, at the end of the
         // server's step: wait for each slot taken from to change, as the
         // machine may already fill it again
-        self.wait_for_machine(pos, |m| {
+        self.wait_for(pos, machine, |m| {
             m.output
                 .iter()
-                .zip(&machine.output)
+                .zip(&current.output)
                 .all(|(now, before)| before.is_none() || now != before)
         })
         .await
@@ -629,12 +651,12 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
         from: u32,
         slot: usize,
     ) -> Result<Machine, ClientError> {
-        let machine = self.upgradable(pos)?;
+        let current = self.upgradable(pos)?;
         let item = self.main_stack(from)?.name;
         if ![BATTERY, CONTROL_LOGIC_UNIT, CHEST].contains(&item.as_str()) {
             return Err(ModError::NoItem.into());
         }
-        if machine
+        if current
             .upgrades
             .get(slot)
             .ok_or(ModError::NoItem)?
@@ -652,8 +674,10 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
             to_index: 0,
         };
         self.client.inventory_action(action).await?;
-        self.wait_for_machine(pos, |m| m.upgrades[slot].as_deref() == Some(item.as_str()))
-            .await
+        self.wait_for(pos, machine, |m| {
+            m.upgrades[slot].as_deref() == Some(item.as_str())
+        })
+        .await
     }
 
     /// Takes the upgrade out of upgrade slot `slot` (0 or 1) of the MV or HV
@@ -666,8 +690,8 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
         pos: V3s16,
         slot: usize,
     ) -> Result<Machine, ClientError> {
-        let machine = self.upgradable(pos)?;
-        if machine
+        let current = self.upgradable(pos)?;
+        if current
             .upgrades
             .get(slot)
             .ok_or(ModError::NoItem)?
@@ -684,21 +708,130 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
             to_list: "main".to_string(),
         };
         self.client.inventory_action(action).await?;
-        self.wait_for_machine(pos, |m| m.upgrades[slot].is_none())
+        self.wait_for(pos, machine, |m| m.upgrades[slot].is_none())
             .await
     }
 
-    /// The machine at `pos`, as the client has it.
-    /// [`ModError::NotAvailable`] if the client has none there.
-    fn known_machine(&self, pos: V3s16) -> Result<Machine, ClientError> {
-        self.machine(pos)
+    /// Puts the power tool in slot `from` of the player's main list into the
+    /// battery box at `pos` to charge, and waits until the client sees it
+    /// there. The box charges it each second from what it holds.
+    /// [`ModError::NotAvailable`] if the client has no battery box there;
+    /// [`ModError::NoItem`] if slot `from` holds no power tool;
+    /// [`ModError::NotEmpty`] if the box charges one already.
+    pub async fn charge_tool(&mut self, pos: V3s16, from: u32) -> Result<BatteryBox, ClientError> {
+        self.put_tool(pos, from, CHARGE_LIST).await
+    }
+
+    /// Puts the power tool in slot `from` of the player's main list into the
+    /// battery box at `pos` for the box to take its charge, and waits until
+    /// the client sees it there. Errors as for
+    /// [`charge_tool`](Self::charge_tool).
+    pub async fn discharge_tool(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+    ) -> Result<BatteryBox, ClientError> {
+        self.put_tool(pos, from, DISCHARGE_LIST).await
+    }
+
+    /// Takes the power tools out of the battery box at `pos`, into the
+    /// player's main list, and waits until the client sees the box without
+    /// them. [`ModError::NotAvailable`] if the client has no battery box
+    /// there.
+    pub async fn take_tools(&mut self, pos: V3s16) -> Result<BatteryBox, ClientError> {
+        let battery = self.known(pos, battery_box)?;
+        for (list, tool) in [
+            (CHARGE_LIST, &battery.charging),
+            (DISCHARGE_LIST, &battery.discharging),
+        ] {
+            if tool.is_none() {
+                continue;
+            }
+            let action = InventoryAction::MoveSomewhere {
+                count: 1,
+                from: InventoryLocation::NodeMeta(pos),
+                from_list: list.to_string(),
+                from_index: 0,
+                to: InventoryLocation::CurrentPlayer,
+                to_list: "main".to_string(),
+            };
+            self.client.inventory_action(action).await?;
+        }
+        // the box's lists come after the player's
+        self.wait_for(pos, battery_box, |b| {
+            b.charging.is_none() && b.discharging.is_none()
+        })
+        .await
+    }
+
+    /// Puts the power tool in slot `from` of the player's main list into
+    /// `list` of the battery box at `pos`. See
+    /// [`charge_tool`](Self::charge_tool).
+    async fn put_tool(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+        list: &'static str,
+    ) -> Result<BatteryBox, ClientError> {
+        let battery = self.known(pos, battery_box)?;
+        let tool = self.main_stack(from)?;
+        if max_charge(&tool.name).is_none() {
+            return Err(ModError::NoItem.into());
+        }
+        let slot = |b: &BatteryBox| {
+            if list == CHARGE_LIST {
+                b.charging.clone()
+            } else {
+                b.discharging.clone()
+            }
+        };
+        if slot(&battery).is_some() {
+            return Err(ModError::NotEmpty.into());
+        }
+        let action = InventoryAction::Move {
+            count: 1,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: from,
+            to: InventoryLocation::NodeMeta(pos),
+            to_list: list.to_string(),
+            to_index: 0,
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, battery_box, |b| slot(b).is_some()).await
+    }
+
+    /// The node at `pos` as `reader` reads it, from the map the client has.
+    /// [`ModError::NotAvailable`] if `reader` finds none there.
+    fn known<T>(
+        &self,
+        pos: V3s16,
+        reader: fn(V3s16, &str, &NodeMetadata) -> Option<T>,
+    ) -> Result<T, ClientError> {
+        self.read(pos, reader)
             .ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// Waits until the node at `pos`, as `reader` reads it from the map the
+    /// client has, is as `done` says, at most [`ReplyTiming::limit`].
+    async fn wait_for<T>(
+        &mut self,
+        pos: V3s16,
+        reader: fn(V3s16, &str, &NodeMetadata) -> Option<T>,
+        done: impl Fn(&T) -> bool,
+    ) -> Result<T, ClientError> {
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                read_in(s, pos, reader).is_some_and(|t| done(&t))
+            })
+            .await?;
+        self.known(pos, reader)
     }
 
     /// The MV or HV machine at `pos`. [`ModError::NotAvailable`] if the
     /// client has none there.
     fn upgradable(&self, pos: V3s16) -> Result<Machine, ClientError> {
-        let machine = self.known_machine(pos)?;
+        let machine = self.known(pos, machine)?;
         if machine.tier == Tier::Lv {
             return Err(ModError::NotAvailable.into());
         }
@@ -744,21 +877,6 @@ impl<'a, A: AuthProvider> Technic<'a, A> {
                 s.inventory().list("main").is_some_and(|l| done(&l.items))
             })
             .await
-    }
-
-    /// Waits until the machine at `pos` is as `done` says, as the client
-    /// sees it, at most [`ReplyTiming::limit`].
-    async fn wait_for_machine(
-        &mut self,
-        pos: V3s16,
-        done: impl Fn(&Machine) -> bool,
-    ) -> Result<Machine, ClientError> {
-        self.client
-            .wait_until(ReplyTiming::default().limit, |s| {
-                read_in(s, pos, machine).is_some_and(|m| done(&m))
-            })
-            .await?;
-        self.known_machine(pos)
     }
 }
 
@@ -869,6 +987,12 @@ mod tests {
             .inventory
             .set_list(list("upgrade1", Some(ItemStack::new(BATTERY, 1))));
         box_meta.inventory.set_list(list("upgrade2", None));
+        let tool = ItemStack {
+            wear: 1,
+            ..ItemStack::new("technic:battery", 1)
+        };
+        box_meta.inventory.set_list(list("src", Some(tool.clone())));
+        box_meta.inventory.set_list(list("dst", None));
         let read = battery_box(POS, "technic:lv_battery_box3", &box_meta).unwrap();
         assert_eq!(
             read,
@@ -881,6 +1005,8 @@ mod tests {
                 demand: 1000,
                 supply: 0,
                 upgrades: [Some(BATTERY.to_string()), None],
+                charging: Some(tool),
+                discharging: None,
             }
         );
         // before it has run

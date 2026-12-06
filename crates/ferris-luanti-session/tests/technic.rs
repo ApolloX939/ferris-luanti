@@ -22,8 +22,8 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
-    BATTERY, MachineKind, MachineStatus, StationStatus, Tier, battery_box, machine, power_monitor,
-    switching_station,
+    BATTERY, Charge, MachineKind, MachineStatus, StationStatus, Tier, battery_box, machine,
+    power_monitor, switching_station, tool_charge,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -493,5 +493,71 @@ async fn live_a_battery_upgrade_lowers_an_mv_machines_demand() {
         read(c, pos, machine).is_some_and(|m| m.status == MachineStatus::Active && m.demand == 600)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+/// The charge of the first `name` in the player's main list.
+fn charge_of(client: &TestClient, name: &str) -> Option<Charge> {
+    let list = client.session().inventory().list("main")?;
+    tool_charge(list.items.iter().find(|i| i.name == name)?)
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_battery_box_charges_a_tool_and_takes_a_tools_charge() {
+    let mut client = join(Server::Technic, "tools").await;
+    let network = new_network(&mut client, "charged").await;
+    let pos = network.battery_box();
+
+    // a new battery is empty; an LV box charges it 500 EU a second
+    let from = give(&mut client, BATTERY, 1).await;
+    assert!(charge_of(&client, BATTERY).unwrap().is_empty());
+    let battery = client.technic().charge_tool(pos, from).await.unwrap();
+    assert_eq!(
+        battery.charging.as_ref().map(|t| t.name.as_str()),
+        Some(BATTERY),
+        "{battery:?}"
+    );
+    wait_until(&mut client, "the battery to charge", |c| {
+        read(c, pos, battery_box)
+            .and_then(|b| tool_charge(b.charging.as_ref()?))
+            .is_some_and(Charge::is_full)
+    })
+    .await;
+    let battery = client.technic().take_tools(pos).await.unwrap();
+    assert!(battery.charging.is_none(), "{battery:?}");
+    assert_eq!(
+        charge_of(&client, BATTERY),
+        Some(Charge {
+            charge: 10_000,
+            max: 10_000
+        })
+    );
+
+    // and takes 800 EU a second from one it discharges
+    let from = slot_of(&client, BATTERY);
+    let battery = client.technic().discharge_tool(pos, from).await.unwrap();
+    assert!(battery.discharging.is_some(), "{battery:?}");
+    let start = battery.charge;
+    wait_until(&mut client, "the battery to run down", |c| {
+        read(c, pos, battery_box).is_some_and(|b| {
+            b.charge > start
+                && b.discharging
+                    .as_ref()
+                    .and_then(tool_charge)
+                    .is_some_and(Charge::is_empty)
+        })
+    })
+    .await;
+    client.technic().take_tools(pos).await.unwrap();
+    assert!(charge_of(&client, BATTERY).unwrap().is_empty());
+
+    // a box charges only power tools
+    let from = give(&mut client, "default:cobble", 1).await;
+    let error = client.technic().charge_tool(pos, from).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
     client.disconnect().await.unwrap();
 }
