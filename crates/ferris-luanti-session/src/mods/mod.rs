@@ -1,14 +1,54 @@
 //! Typed access to what mods show in their forms.
 
 use ferris_luanti_proto::formspec::{Element, Pos};
+use ferris_luanti_proto::nodemeta::NodeMetadata;
+use ferris_luanti_proto::wire::V3s16;
+
+use crate::session::{AuthProvider, Session};
 use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
 pub mod armor;
 pub mod i3;
 pub mod logistica;
 pub mod sbz_ui;
+pub mod techage;
 pub mod technic;
 pub mod unified_inventory;
+
+/// The text of the metadata field `name`, if it has one.
+pub(crate) fn field<'m>(metadata: &'m NodeMetadata, name: &str) -> Option<&'m str> {
+    std::str::from_utf8(metadata.field(name)?).ok()
+}
+
+/// The number in the metadata field `name`, 0 if it has none.
+pub(crate) fn number(metadata: &NodeMetadata, name: &str) -> u32 {
+    field(metadata, name)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The stacks of `list`, slot by slot.
+pub(crate) fn stacks(metadata: &NodeMetadata, list: &str) -> Vec<Option<(String, u16)>> {
+    metadata.inventory.list(list).map_or_else(Vec::new, |l| {
+        l.items
+            .iter()
+            .map(|s| (!s.name.is_empty()).then(|| (s.name.clone(), s.count)))
+            .collect()
+    })
+}
+
+/// The name a node's own form (in its metadata) is answered with.
+pub(crate) const NODE_FORM: &str = "";
+
+/// Reads the node at `pos` with `reader`, from the map `session` has.
+pub(crate) fn read_in<A: AuthProvider, T>(
+    session: &Session<A>,
+    pos: V3s16,
+    reader: fn(V3s16, &str, &NodeMetadata) -> Option<T>,
+) -> Option<T> {
+    let name = session.node_name(session.world().node(pos)?.content)?;
+    reader(pos, name, session.world().metadata(pos)?)
+}
 
 /// Text from a form as it reads: translated, without colors.
 pub(crate) fn plain(text: &str) -> String {

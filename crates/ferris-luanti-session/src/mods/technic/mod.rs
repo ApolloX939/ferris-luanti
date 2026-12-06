@@ -35,10 +35,10 @@ use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation, ItemSta
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
-use super::{ModError, plain};
+use super::{ModError, field, number, plain, read_in, stacks};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
-use crate::session::{AuthProvider, Session};
+use crate::session::AuthProvider;
 
 mod chests;
 mod tools;
@@ -296,18 +296,6 @@ pub struct Machine {
     pub upgrades: [Option<String>; 2],
 }
 
-/// The text of the metadata field `name`, if it has one.
-fn field<'m>(metadata: &'m NodeMetadata, name: &str) -> Option<&'m str> {
-    std::str::from_utf8(metadata.field(name)?).ok()
-}
-
-/// The number in the metadata field `name`, 0 if it has none.
-fn number(metadata: &NodeMetadata, name: &str) -> u32 {
-    field(metadata, name)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 /// The lines of a node's infotext, as it reads.
 fn infotext(metadata: &NodeMetadata) -> Vec<String> {
     plain(field(metadata, "infotext").unwrap_or(""))
@@ -349,16 +337,6 @@ fn item_in(metadata: &NodeMetadata, list: &str) -> Option<ItemStack> {
         .cloned()
 }
 
-/// The stacks of `list`, slot by slot.
-fn stacks(metadata: &NodeMetadata, list: &str) -> Vec<Option<(String, u16)>> {
-    metadata.inventory.list(list).map_or_else(Vec::new, |l| {
-        l.items
-            .iter()
-            .map(|s| (!s.name.is_empty()).then(|| (s.name.clone(), s.count)))
-            .collect()
-    })
-}
-
 /// Reads a processing machine from its node name and metadata. `None` if
 /// the node is not one.
 #[must_use]
@@ -389,16 +367,6 @@ pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machin
         output: stacks(metadata, OUTPUT_LIST),
         upgrades: UPGRADE_LISTS.map(|list| item_in(metadata, list).map(|s| s.name)),
     })
-}
-
-/// Reads the node at `pos` with `reader`, from the map `session` has.
-fn read_in<A: AuthProvider, T>(
-    session: &Session<A>,
-    pos: V3s16,
-    reader: fn(V3s16, &str, &NodeMetadata) -> Option<T>,
-) -> Option<T> {
-    let name = session.node_name(session.world().node(pos)?.content)?;
-    reader(pos, name, session.world().metadata(pos)?)
 }
 
 /// Reads a switching station from its node name and metadata. `None` if the

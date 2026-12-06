@@ -800,6 +800,12 @@ impl<A: AuthProvider> Client<A> {
         crate::mods::logistica::Logistica::new(self)
     }
 
+    /// What the `techage` modpack's machines offer. See
+    /// [`mods::techage`](crate::mods::techage).
+    pub fn techage(&mut self) -> crate::mods::techage::Techage<'_, A> {
+        crate::mods::techage::Techage::new(self)
+    }
+
     /// What the `technic` modpack's machines offer. See
     /// [`mods::technic`](crate::mods::technic).
     pub fn technic(&mut self) -> crate::mods::technic::Technic<'_, A> {

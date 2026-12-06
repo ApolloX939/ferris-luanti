@@ -850,4 +850,47 @@ if core.get_modpath("techage") then
 			return true
 		end,
 	})
+
+	-- A stone floor in the air, further along each call, cleared above, from
+	-- (x-1, y-1, z-1) to (x+width, y-1, z+depth); calls `build(at)` once it
+	-- is there and reports its corner (x, y, z) as `ferris_test: <what> at`.
+	local floors_built = 0
+	local FLOORS_ORIGIN = vector.new(-60, 20, 0)
+	local function on_a_floor(name, what, width, depth, build)
+		local at = FLOORS_ORIGIN:offset(0, 0, 16 * floors_built)
+		floors_built = floors_built + 1
+		core.emerge_area(at:offset(-2, -2, -2), at:offset(width + 1, 4, depth + 1), function(_, _, calls_remaining)
+			if calls_remaining > 0 then
+				return
+			end
+			for dx = -1, width do
+				for dz = -1, depth do
+					core.set_node(at:offset(dx, -1, dz), { name = "default:stone" })
+					for dy = 0, 3 do
+						core.remove_node(at:offset(dx, dy, dz))
+					end
+				end
+			end
+			build(at)
+			core.chat_send_player(name, ("ferris_test: %s at %d %d %d"):format(what, at.x, at.y, at.z))
+		end)
+	end
+
+	-- Machines with no power, placed as by the calling player: a TA2 grinder
+	-- at (x, y, z) and a TA3 grinder at (x+2, y, z). The player is to stand at
+	-- (x+1, y, z+3).
+	core.register_chatcommand("ft_ta_machines", {
+		description = "Place techage machines with no power, and say where",
+		func = function(name)
+			local player = core.get_player_by_name(name)
+			if not player then
+				return false, "ferris_test: no player"
+			end
+			on_a_floor(name, "techage machines", 6, 4, function(at)
+				core.place_node(at, { name = "techage:ta2_grinder_pas" }, player)
+				core.place_node(at:offset(2, 0, 0), { name = "techage:ta3_grinder_pas" }, player)
+			end)
+			return true
+		end,
+	})
 end

@@ -1,0 +1,344 @@
+//! The machines of the `techage` modpack, through its five ages: TA1 (iron)
+//! to TA5 (future).
+//!
+//! Most of techage's machines share one way of working: each is stopped,
+//! running, standing by (nothing to do), blocked (no room for what it
+//! makes), without power, or at fault, and its form has a button that starts
+//! and stops it, whose image shows the state. Its infotext names it, with its
+//! number from TA3 on (by which other machines send it commands), and says
+//! what it is doing, sometimes why. A [`Machine`] is that, read from the map
+//! the client has: techage keeps much of a machine's data on the server
+//! only, but the state, form and lists are in its node metadata.
+
+use ferris_luanti_proto::nodemeta::NodeMetadata;
+use ferris_luanti_proto::wire::V3s16;
+
+use ferris_luanti_proto::formspec::{Element, Formspec};
+
+use super::{ModError, NODE_FORM, field, flatten, plain, read_in, stacks};
+use crate::client::{Client, ClientError};
+use crate::command::ReplyTiming;
+use crate::session::AuthProvider;
+
+/// The mods of the techage modpack, whose nodes' names start with theirs.
+const MODPACK: [&str; 10] = [
+    "techage",
+    "signs_bot",
+    "hyperloop",
+    "minecart",
+    "towercrane",
+    "ta4_addons",
+    "ta4_jetpack",
+    "autobahn",
+    "compost",
+    "techpack_stairway",
+];
+
+/// The start/stop button of a machine's form.
+const STATE_BUTTON: &str = "state_button";
+
+/// What a techage machine is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineState {
+    /// It works.
+    Running,
+    /// It has no room for what it makes.
+    Blocked,
+    /// It has nothing to do, such as no input.
+    Standby,
+    /// It is started but has no power.
+    NoPower,
+    /// Something is wrong that the player can put right, such as the wrong
+    /// input.
+    Fault,
+    /// It is turned off.
+    Stopped,
+}
+
+impl MachineState {
+    /// Each state by the image of the start/stop button that shows it.
+    const IMAGES: [(&str, Self); 6] = [
+        ("techage_inv_button_on.png", Self::Running),
+        ("techage_inv_button_warning.png", Self::Blocked),
+        ("techage_inv_button_standby.png", Self::Standby),
+        ("techage_inv_button_nopower.png", Self::NoPower),
+        ("techage_inv_button_error.png", Self::Fault),
+        ("techage_inv_button_off.png", Self::Stopped),
+    ];
+}
+
+/// A slot of a list: an item and how many, `None` if it is empty.
+pub type Slot = Option<(String, u16)>;
+
+/// A techage machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    /// Where it is.
+    pub pos: V3s16,
+    /// Its node's name, such as `techage:ta2_grinder_pas`.
+    pub node: String,
+    /// Its age, 1 to 5, from its node's name (`techage:ta3_...`). `None` for
+    /// a node whose name does not say.
+    pub age: Option<u8>,
+    /// Its number, by which other machines send it commands. TA2 machines
+    /// have none.
+    pub number: Option<String>,
+    /// What it says it is doing, after its name and number in its infotext,
+    /// such as `running` or `no power`.
+    pub status: String,
+    /// Its state, from the image of its form's start/stop button. `None` if
+    /// its form has none.
+    pub state: Option<MachineState>,
+    /// Its lists by name, such as `src` and `dst`, slot by slot: an item and
+    /// how many, `None` for an empty slot.
+    pub lists: Vec<(String, Vec<Slot>)>,
+}
+
+impl Machine {
+    /// The list `name`, slot by slot. `None` if it has none.
+    #[must_use]
+    pub fn list(&self, name: &str) -> Option<&[Slot]> {
+        self.lists
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, l)| l.as_slice())
+    }
+}
+
+/// Reads a techage machine from its node name and metadata: a node of
+/// `techage` (or a mod of its modpack) whose infotext reads `<name>
+/// <number>: <status>` or whose form has a start/stop button. `None` if
+/// the node is not one.
+#[must_use]
+pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machine> {
+    let (owner, rest) = name.split_once(':')?;
+    if !MODPACK.contains(&owner) {
+        return None;
+    }
+    let infotext = plain(field(metadata, "infotext").unwrap_or(""));
+    let first = infotext.lines().next().unwrap_or("");
+    // `<name> <number>: <status>`, the number `-` in TA2
+    let named = first.split_once(": ").and_then(|(head, status)| {
+        let (_, number) = head.rsplit_once(' ')?;
+        let digits = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+        (digits || number == "-").then(|| (digits.then(|| number.to_string()), status))
+    });
+    let state = field(metadata, "formspec").and_then(state_in);
+    if named.is_none() && state.is_none() {
+        return None;
+    }
+    let (number, status) = named.unwrap_or((None, first));
+    let age = rest
+        .strip_prefix("ta")
+        .and_then(|r| r.split_once('_'))
+        .and_then(|(n, _)| n.parse().ok())
+        .filter(|n| (1..=5).contains(n));
+    Some(Machine {
+        pos,
+        node: name.to_string(),
+        age,
+        number,
+        status: status.to_string(),
+        state,
+        lists: metadata
+            .inventory
+            .lists()
+            .iter()
+            .map(|l| (l.name.clone(), stacks(metadata, &l.name)))
+            .collect(),
+    })
+}
+
+/// The state a machine's form shows on its start/stop button.
+fn state_in(formspec: &str) -> Option<MachineState> {
+    let spec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&spec.elements, &mut elements);
+    elements.into_iter().find_map(|element| match element {
+        Element::ImageButton { texture, name, .. } if name == STATE_BUTTON => MachineState::IMAGES
+            .iter()
+            .find_map(|(image, state)| texture.starts_with(image).then_some(*state)),
+        _ => None,
+    })
+}
+
+/// What the `techage` modpack's machines offer. See
+/// [`mods::techage`](crate::mods::techage).
+pub struct Techage<'a, A> {
+    client: &'a mut Client<A>,
+}
+
+impl<'a, A: AuthProvider> Techage<'a, A> {
+    pub(crate) fn new(client: &'a mut Client<A>) -> Self {
+        Self { client }
+    }
+
+    /// The techage machine at `pos`. `None` if the client has none there.
+    #[must_use]
+    pub fn machine(&self, pos: V3s16) -> Option<Machine> {
+        read_in(self.client.session(), pos, machine)
+    }
+
+    /// Starts the machine at `pos` with its form's button, as a player does,
+    /// and waits until the client sees it change: to running, or without
+    /// power or at fault if it cannot run. If it is already running, without
+    /// power or at fault, it is left as it is. [`ModError::NotAvailable`] if
+    /// the client has no machine with a start/stop button there.
+    pub async fn start(&mut self, pos: V3s16) -> Result<Machine, ClientError> {
+        let current = self.with_button(pos)?;
+        let before = current.state;
+        if matches!(
+            before,
+            Some(MachineState::Running | MachineState::NoPower | MachineState::Fault)
+        ) {
+            return Ok(current);
+        }
+        self.press(pos, STATE_BUTTON).await?;
+        self.wait_for(pos, |m| m.state != before).await
+    }
+
+    /// Stops the machine at `pos` with its form's button, and waits until
+    /// the client sees it stopped. If it is stopped, standing by or blocked,
+    /// it is left as it is. [`ModError::NotAvailable`] as for
+    /// [`start`](Self::start).
+    pub async fn stop(&mut self, pos: V3s16) -> Result<Machine, ClientError> {
+        let current = self.with_button(pos)?;
+        if matches!(
+            current.state,
+            Some(MachineState::Stopped | MachineState::Standby | MachineState::Blocked)
+        ) {
+            return Ok(current);
+        }
+        self.press(pos, STATE_BUTTON).await?;
+        self.wait_for(pos, |m| m.state == Some(MachineState::Stopped))
+            .await
+    }
+
+    /// The machine at `pos`, which has a start/stop button.
+    /// [`ModError::NotAvailable`] if the client has none there.
+    fn with_button(&self, pos: V3s16) -> Result<Machine, ClientError> {
+        self.machine(pos)
+            .filter(|m| m.state.is_some())
+            .ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// Presses `button` in the form of the node at `pos`.
+    /// [`ModError::NotAvailable`] if the client has no form for it, or the
+    /// form has no such button.
+    async fn press(&mut self, pos: V3s16, button: &str) -> Result<(), ClientError> {
+        let mut form = self
+            .client
+            .session()
+            .node_formspec(pos)
+            .ok_or(ModError::NotAvailable)?;
+        let answer = form.press(button).ok_or(ModError::NotAvailable)?;
+        self.client.send_node_fields(pos, NODE_FORM, &answer).await
+    }
+
+    /// Waits until the machine at `pos` is as `done` says, as the client
+    /// sees it, at most [`ReplyTiming::limit`].
+    async fn wait_for(
+        &mut self,
+        pos: V3s16,
+        done: impl Fn(&Machine) -> bool,
+    ) -> Result<Machine, ClientError> {
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                read_in(s, pos, machine).is_some_and(|m| done(&m))
+            })
+            .await?;
+        self.machine(pos)
+            .ok_or_else(|| ModError::NotAvailable.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferris_luanti_proto::inventory::{InventoryList, ItemStack};
+
+    const POS: V3s16 = V3s16 { x: 1, y: 2, z: 3 };
+
+    fn metadata(fields: &[(&str, &str)]) -> NodeMetadata {
+        let mut metadata = NodeMetadata::default();
+        for (name, value) in fields {
+            metadata
+                .fields
+                .insert((*name).to_string(), value.as_bytes().to_vec());
+        }
+        metadata
+    }
+
+    fn form(button: &str) -> String {
+        format!(
+            "size[8,8]list[context;src;0,0;3,3;]\
+             image_button[3.5,2;1,1;{button};state_button;]\
+             list[context;dst;5,0;3,3;]"
+        )
+    }
+
+    #[test]
+    fn a_ta2_machines_infotext_and_form_give_its_state() {
+        let mut meta = metadata(&[
+            ("infotext", "TA2 Grinder -: no power"),
+            ("formspec", &form("techage_inv_button_nopower.png")),
+        ]);
+        meta.inventory.set_list(InventoryList {
+            name: "src".to_string(),
+            width: 0,
+            items: vec![ItemStack::new("default:cobble", 4), ItemStack::empty()],
+        });
+        meta.inventory.set_list(InventoryList {
+            name: "dst".to_string(),
+            width: 0,
+            items: vec![ItemStack::empty()],
+        });
+        let read = machine(POS, "techage:ta2_grinder_pas", &meta).unwrap();
+        assert_eq!(
+            read,
+            Machine {
+                pos: POS,
+                node: "techage:ta2_grinder_pas".to_string(),
+                age: Some(2),
+                number: None,
+                status: "no power".to_string(),
+                state: Some(MachineState::NoPower),
+                lists: vec![
+                    (
+                        "src".to_string(),
+                        vec![Some(("default:cobble".to_string(), 4)), None]
+                    ),
+                    ("dst".to_string(), vec![None]),
+                ],
+            }
+        );
+        assert_eq!(read.list("dst"), Some(&[None][..]));
+    }
+
+    #[test]
+    fn a_ta3_machine_has_a_number_and_each_button_image_a_state() {
+        for (image, state) in [
+            ("techage_inv_button_on.png", MachineState::Running),
+            ("techage_inv_button_warning.png", MachineState::Blocked),
+            ("techage_inv_button_standby.png", MachineState::Standby),
+            ("techage_inv_button_nopower.png", MachineState::NoPower),
+            ("techage_inv_button_error.png", MachineState::Fault),
+            ("techage_inv_button_off.png", MachineState::Stopped),
+        ] {
+            let meta = metadata(&[
+                ("infotext", "TA3 Gravel Sieve 1234: no gravel"),
+                ("formspec", &form(image)),
+            ]);
+            let read = machine(POS, "techage:ta3_gravelsieve_act", &meta).unwrap();
+            assert_eq!(read.state, Some(state), "{image}");
+            assert_eq!(read.number.as_deref(), Some("1234"));
+            assert_eq!(read.status, "no gravel");
+            assert_eq!(read.age, Some(3));
+        }
+        // not techage's, or nothing to read
+        let meta = metadata(&[("infotext", "Chest")]);
+        assert_eq!(machine(POS, "techage:ta3_grinder_pas", &meta), None);
+        let meta = metadata(&[("infotext", "TA3 Grinder 12: running")]);
+        assert_eq!(machine(POS, "default:furnace", &meta), None);
+    }
+}

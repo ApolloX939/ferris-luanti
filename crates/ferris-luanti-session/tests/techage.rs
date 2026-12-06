@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
+use ferris_luanti_session::mods::techage::{Machine, MachineState, machine};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -150,5 +151,49 @@ async fn live_techages_flames_hurt_and_its_oil_drowns() {
         c.session().player().hp().is_some_and(|hp| hp < 20)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+/// Reads the techage machine at `pos` from the map the client has.
+fn read_machine(client: &TestClient, pos: V3s16) -> Option<Machine> {
+    let name = node_at(client, pos)?;
+    machine(pos, &name, client.session().world().metadata(pos)?)
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_machine_is_read_started_and_stopped() {
+    let mut client = join("tamachine").await;
+    client.send_command("ft_ta_machines", "").await.unwrap();
+    let corner = reported(&mut client, "ferris_test: techage machines at ").await;
+    go_to(&mut client, offset(corner, 1, 0, 3)).await;
+    let ta3 = offset(corner, 2, 0, 0);
+    wait_until(&mut client, "the machines", |c| {
+        read_machine(c, corner).is_some() && read_machine(c, ta3).is_some()
+    })
+    .await;
+
+    let grinder = client.techage().machine(corner).unwrap();
+    assert_eq!(
+        (grinder.age, grinder.number.as_deref(), grinder.state),
+        (Some(2), None, Some(MachineState::Stopped)),
+        "{grinder:?}"
+    );
+    assert_eq!(grinder.status, "stopped");
+    assert_eq!(grinder.list("src").map(<[_]>::len), Some(9));
+    assert_eq!(grinder.list("dst").map(<[_]>::len), Some(9));
+
+    // nothing drives it
+    let grinder = client.techage().start(corner).await.unwrap();
+    assert_eq!(grinder.state, Some(MachineState::NoPower), "{grinder:?}");
+    assert_eq!(grinder.status, "no power");
+    let grinder = client.techage().stop(corner).await.unwrap();
+    assert_eq!(grinder.state, Some(MachineState::Stopped), "{grinder:?}");
+
+    // from TA3 on a machine has a number
+    let grinder = client.techage().machine(ta3).unwrap();
+    assert_eq!(grinder.age, Some(3));
+    let number = grinder.number.unwrap();
+    assert!(number.chars().all(|c| c.is_ascii_digit()), "{number}");
     client.disconnect().await.unwrap();
 }

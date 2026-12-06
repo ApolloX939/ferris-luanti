@@ -17,14 +17,11 @@ use ferris_luanti_proto::wire::V3s16;
 use super::{Technic, field, number, stacks};
 use crate::client::ClientError;
 use crate::command::ReplyTiming;
-use crate::mods::{ModError, plain};
+use crate::mods::{ModError, NODE_FORM, plain};
 use crate::session::{AuthProvider, Event, Session};
 
 /// A chest's list of what it holds.
 const MAIN_LIST: &str = "main";
-
-/// The name a node's own form is answered with.
-const NODE_FORM: &str = "";
 
 /// The colors a gold chest can be, as its node names end.
 const COLORS: [&str; 15] = [
