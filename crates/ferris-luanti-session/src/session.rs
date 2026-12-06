@@ -1332,7 +1332,12 @@ impl<A: AuthProvider> Session<A> {
     /// that never turns sees the ground around it only when it is near, and
     /// one that floats high and looks level gets no map of the ground
     /// below. Face the way you walk, a little downward (pitch 20 or so), as
-    /// the example bot does.
+    /// the example bot does. Nor does it send blocks hidden behind solid
+    /// ground (`server_side_occlusion_culling`), so a player inside a hill
+    /// gets little more than the blocks around it.
+    ///
+    /// When the server moves the player ([`Event::Moved`], a teleport
+    /// included), it sets the look as well, so set it again after.
     pub fn set_look(&mut self, pitch: f32, yaw: f32) {
         self.player.set_look(pitch, yaw);
         self.position_changed();
