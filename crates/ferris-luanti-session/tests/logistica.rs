@@ -1027,6 +1027,107 @@ async fn live_an_access_point_finds_and_shows_recipes() {
     client.disconnect().await.unwrap();
 }
 
+/// How many of `item` the crafting tab's output list holds.
+fn output_of(tab: &CraftingTab, item: &str) -> u32 {
+    tab.output
+        .iter()
+        .filter(|s| s.item == item)
+        .map(|s| s.count)
+        .sum()
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_crafts_from_the_network_and_the_player() {
+    let mut client = join("craft").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.access_point();
+    upgrade_access_point(&mut client, &network, AUTOCRAFTING_UPGRADE).await;
+
+    // sticks from the network's planks, by name: once, then 12 times
+    let (tab, crafted) = client
+        .logistica()
+        .craft(pos, "default:stick", 1)
+        .await
+        .unwrap();
+    assert_eq!(crafted, 1, "{tab:?}");
+    assert_eq!(tab.status.as_deref(), Some("Crafted: 1"));
+    assert_eq!(output_of(&tab, "default:stick"), 4);
+    let (tab, crafted) = client
+        .logistica()
+        .craft(pos, "default:stick", 12)
+        .await
+        .unwrap();
+    assert_eq!(crafted, 12, "{tab:?}");
+    assert_eq!(output_of(&tab, "default:stick"), 52);
+    assert_eq!(shown(&tab).can_craft, Some(7));
+
+    // a torch takes coal, which the network lacks; the sticks are in the
+    // output list, not the network
+    let (tab, crafted) = client
+        .logistica()
+        .craft(pos, "default:torch", 1)
+        .await
+        .unwrap();
+    assert_eq!(crafted, 0);
+    assert_eq!(tab.status.as_deref(), Some("Not enough materials"));
+
+    // with the sticks and coal of the player's own
+    let slot = tab
+        .output
+        .iter()
+        .find(|s| s.item == "default:stick")
+        .unwrap()
+        .slot;
+    let tab = client
+        .logistica()
+        .take_output(&tab, slot, 52)
+        .await
+        .unwrap();
+    assert_eq!(output_of(&tab, "default:stick"), 0);
+    wait_until(&mut client, "the sticks", |c| {
+        count_of(c, "default:stick") == 52
+    })
+    .await;
+    client
+        .send_command("giveme", "default:coal_lump 2")
+        .await
+        .unwrap();
+    wait_until(&mut client, "the coal", |c| {
+        count_of(c, "default:coal_lump") == 2
+    })
+    .await;
+    let tab = client
+        .logistica()
+        .set_use_player_inventory(&tab, true)
+        .await
+        .unwrap();
+    assert!(tab.use_player_inventory);
+    let (tab, crafted) = client
+        .logistica()
+        .craft(pos, "default:torch", 5)
+        .await
+        .unwrap();
+    assert_eq!(crafted, 2, "{tab:?}");
+    assert_eq!(output_of(&tab, "default:torch"), 8);
+    wait_until(&mut client, "the coal and sticks to go", |c| {
+        count_of(c, "default:coal_lump") == 0 && count_of(c, "default:stick") == 50
+    })
+    .await;
+
+    // nothing it does not know
+    let error = client
+        .logistica()
+        .craft(pos, "default:no_such_thing", 1)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoRecipe)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_a_requester_fills_the_list_it_is_set_to() {

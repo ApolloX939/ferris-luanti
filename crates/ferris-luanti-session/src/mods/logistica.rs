@@ -149,6 +149,18 @@ const HISTORY_FORWARD: &str = "ac_fw";
 /// The crafting tab's checkbox that crafts from the player's inventory too.
 const USE_PLAYER_INVENTORY: &str = "ac_plrinv";
 
+/// The crafting tab's buttons that craft the recipe shown once, and up to
+/// ten times.
+const CRAFT_ONCE: &str = "ac_craft1";
+const CRAFT_TEN: &str = "ac_craft10";
+
+/// The crafting tab's list of what it crafted, in a detached inventory of
+/// the access point's.
+const OUTPUT_LIST: &str = "ac_output";
+
+/// What the crafting tab's status says after crafting.
+const CRAFTED: &str = "Crafted: ";
+
 /// The colors the crafting tab marks an ingredient the network has enough
 /// of with, and one it lacks.
 const HAVE_COLOR: &str = "#2255EE88";
@@ -355,6 +367,42 @@ pub enum Step {
     Forward,
 }
 
+/// How many times to craft a recipe: the crafting tab's two buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Batch {
+    /// Once.
+    One,
+    /// Ten times, or as many as the network has what it takes for.
+    Ten,
+}
+
+impl Batch {
+    fn button(self) -> &'static str {
+        match self {
+            Self::One => CRAFT_ONCE,
+            Self::Ten => CRAFT_TEN,
+        }
+    }
+
+    fn times(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Ten => 10,
+        }
+    }
+}
+
+/// A stack in a crafting tab's output list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputStack {
+    /// Its slot, counting from 0.
+    pub slot: u32,
+    /// The item's name.
+    pub item: String,
+    /// How many.
+    pub count: u32,
+}
+
 /// An item a crafting tab's search found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftResult {
@@ -417,6 +465,43 @@ pub struct CraftingTab {
     pub can_go_back: bool,
     /// Whether it can go forward again, after going back.
     pub can_go_forward: bool,
+    /// What it has crafted, for anyone to take: the access point keeps it,
+    /// up to 12 stacks.
+    pub output: Vec<OutputStack>,
+    /// The detached inventory the output is listed in.
+    output_inventory: Option<String>,
+}
+
+impl CraftingTab {
+    /// How many times the last craft crafted, if it crafted any.
+    #[must_use]
+    pub fn crafted(&self) -> Option<u32> {
+        self.status
+            .as_deref()?
+            .strip_prefix(CRAFTED)?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+/// The stacks in an output list.
+fn output_stacks(inventory: Option<&Inventory>) -> Vec<OutputStack> {
+    inventory
+        .and_then(|i| i.list(OUTPUT_LIST))
+        .map(|l| {
+            l.items
+                .iter()
+                .zip(0..)
+                .filter(|(s, _)| !s.name.is_empty())
+                .map(|(s, slot)| OutputStack {
+                    slot,
+                    item: s.name.clone(),
+                    count: u32::from(s.count),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One of a requester's slots.
@@ -731,10 +816,15 @@ fn grid_slot(pos: ferris_luanti_proto::formspec::Pos) -> Option<usize> {
         .then(|| row as usize * 3 + column as usize)
 }
 
-/// Reads an access point's Easy Crafting tab from its form. `None` if the
-/// form shows another tab.
+/// Reads an access point's Easy Crafting tab from its form, and its output
+/// list from the detached inventory `detached` gives for a name. `None` if
+/// the form shows another tab.
 #[must_use]
-pub fn crafting_tab(pos: V3s16, formspec: &str) -> Option<CraftingTab> {
+pub fn crafting_tab<'i>(
+    pos: V3s16,
+    formspec: &str,
+    detached: impl Fn(&str) -> Option<&'i Inventory>,
+) -> Option<CraftingTab> {
     if shown_tab(formspec)? != CRAFTING_TAB {
         return None;
     }
@@ -780,6 +870,14 @@ pub fn crafting_tab(pos: V3s16, formspec: &str) -> Option<CraftingTab> {
         }
     }
     let (page, pages) = label_with("Page ").unwrap_or((0, 0));
+    let output_inventory = elements.iter().find_map(|e| match e {
+        Element::List {
+            location: ListLocation::Inventory(InventoryLocation::Detached(name)),
+            name: list,
+            ..
+        } if list == OUTPUT_LIST => Some(name.clone()),
+        _ => None,
+    });
 
     // each ingredient is a colored box, then its item; a group's has a
     // tooltip naming the group
@@ -849,6 +947,8 @@ pub fn crafting_tab(pos: V3s16, formspec: &str) -> Option<CraftingTab> {
         }),
         can_go_back: button(HISTORY_BACK),
         can_go_forward: button(HISTORY_FORWARD),
+        output: output_stacks(output_inventory.as_deref().and_then(&detached)),
+        output_inventory,
     })
 }
 
@@ -906,7 +1006,153 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let timing = ReplyTiming::default();
         let form = self.open(pos, ACCESS_POINT_FORM).await?;
         let form = self.show_tab(form, CRAFTING_TAB, timing).await?;
-        crafting_tab(pos, &form).ok_or_else(|| ModError::NotAvailable.into())
+        self.read_crafting(pos, &form)
+    }
+
+    /// Ticks or clears the crafting tab's "Also use player inventory", so
+    /// crafting takes from the player's main list what the network lacks.
+    /// The access point keeps it for the player.
+    pub async fn set_use_player_inventory(
+        &mut self,
+        tab: &CraftingTab,
+        on: bool,
+    ) -> Result<CraftingTab, ClientError> {
+        if tab.use_player_inventory == on {
+            return Ok(tab.clone());
+        }
+        let on = if on { "true" } else { "false" };
+        self.ask_crafting(tab, &[(USE_PLAYER_INVENTORY, on)]).await
+    }
+
+    /// Crafts the recipe `tab` shows, `batch` times or as many as there is
+    /// what it takes for, into the output list, and waits until the client
+    /// sees it there. [`CraftingTab::crafted`] gives how many times;
+    /// [`CraftingTab::status`] says why it crafted none.
+    /// [`ModError::NotAvailable`] if the access point has no crafting
+    /// upgrade; [`ModError::NoRecipe`] if it shows no recipe.
+    pub async fn craft_shown(
+        &mut self,
+        tab: &CraftingTab,
+        batch: Batch,
+    ) -> Result<CraftingTab, ClientError> {
+        if !tab.enabled {
+            return Err(ModError::NotAvailable.into());
+        }
+        if tab.recipe.is_none() {
+            return Err(ModError::NoRecipe.into());
+        }
+        self.ask_crafting(tab, &[(batch.button(), "")]).await
+    }
+
+    /// Crafts `item` `times` times, or as many as there is what it takes
+    /// for, with its first recipe, on the Easy Crafting tab of the access
+    /// point at `pos`: opens it, finds the item, and crafts ten at a time,
+    /// then one at a time. Gives the tab and how many times it crafted.
+    /// [`ModError::NoRecipe`] if the access point finds no recipe for
+    /// `item`; [`ModError::NotAvailable`] if it has no crafting upgrade.
+    pub async fn craft(
+        &mut self,
+        pos: V3s16,
+        item: &str,
+        times: u32,
+    ) -> Result<(CraftingTab, u32), ClientError> {
+        let tab = self.open_crafting(pos).await?;
+        if !tab.enabled {
+            return Err(ModError::NotAvailable.into());
+        }
+        let mut tab = self.find_recipe(&tab, item).await?;
+        let mut crafted = 0;
+        while crafted < times {
+            let batch = if times - crafted >= 10 {
+                Batch::Ten
+            } else {
+                Batch::One
+            };
+            tab = self.craft_shown(&tab, batch).await?;
+            let made = tab.crafted().unwrap_or(0);
+            crafted += made;
+            if made < batch.times() {
+                break;
+            }
+        }
+        Ok((tab, crafted))
+    }
+
+    /// Takes `count` items from slot `slot` (from 0) of the crafting tab's
+    /// output list, or all it holds if less, into the player's main list,
+    /// and waits until the client sees them go. [`ModError::NoItem`] if the
+    /// slot is empty.
+    pub async fn take_output(
+        &mut self,
+        tab: &CraftingTab,
+        slot: u32,
+        count: u16,
+    ) -> Result<CraftingTab, ClientError> {
+        let inventory = tab.output_inventory.clone().ok_or(ModError::NotAvailable)?;
+        let held = tab
+            .output
+            .iter()
+            .find(|s| s.slot == slot)
+            .ok_or(ModError::NoItem)?
+            .count;
+        let before = tab.output.clone();
+        let action = InventoryAction::MoveSomewhere {
+            count: count.min(u16::try_from(held).unwrap_or(u16::MAX)),
+            from: InventoryLocation::Detached(inventory.clone()),
+            from_list: OUTPUT_LIST.to_string(),
+            from_index: slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        Ok(CraftingTab {
+            output: self.wait_for_output(&inventory, &before).await?,
+            ..tab.clone()
+        })
+    }
+
+    /// Searches the crafting tab for `item` by the words of its name, turns
+    /// the pages of results until one is `item`, and shows its recipe.
+    /// [`ModError::NoRecipe`] if none is.
+    async fn find_recipe(
+        &mut self,
+        tab: &CraftingTab,
+        item: &str,
+    ) -> Result<CraftingTab, ClientError> {
+        let words = item.replace([':', '_'], " ");
+        let mut tab = self.search_recipes(tab, &words).await?;
+        for _ in 0..tab.pages.max(1) {
+            if let Some(index) = tab.results.iter().position(|r| r.item == item) {
+                return self.pick_result(&tab, index).await;
+            }
+            if tab.pages <= 1 {
+                break;
+            }
+            tab = self.turn_results(&tab, Step::Forward).await?;
+        }
+        Err(ModError::NoRecipe.into())
+    }
+
+    /// Waits until the output list in the detached inventory `inventory`
+    /// is not `before`, at most [`ReplyTiming::limit`], and gives it.
+    async fn wait_for_output(
+        &mut self,
+        inventory: &str,
+        before: &[OutputStack],
+    ) -> Result<Vec<OutputStack>, ClientError> {
+        let read = |s: &crate::session::Session<A>| output_stacks(s.detached_inventory(inventory));
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| read(s) != before)
+            .await?;
+        Ok(read(self.client.session()))
+    }
+
+    /// Reads the crafting tab from `form`, with the output list the client
+    /// has.
+    fn read_crafting(&self, pos: V3s16, form: &str) -> Result<CraftingTab, ClientError> {
+        let session = self.client.session();
+        crafting_tab(pos, form, |name| session.detached_inventory(name))
+            .ok_or_else(|| ModError::NotAvailable.into())
     }
 
     /// Searches the crafting tab `tab` shows for items whose description,
@@ -1009,11 +1255,21 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let fields: Vec<(&str, String)> =
             fields.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
         self.send(ACCESS_POINT_FORM, &fields).await?;
+        let timing = ReplyTiming::default();
         let form = self
             .client
-            .shown_form(ACCESS_POINT_FORM, ReplyTiming::default(), |_| true)
+            .shown_form(ACCESS_POINT_FORM, timing, |_| true)
             .await?;
-        crafting_tab(tab.pos, &form).ok_or_else(|| ModError::NotAvailable.into())
+        let read = self.read_crafting(tab.pos, &form)?;
+        // what it crafted comes in the output list after the form, at the
+        // end of the server's step
+        if read.crafted().is_some_and(|n| n > 0)
+            && let Some(inventory) = read.output_inventory.clone()
+        {
+            self.wait_for_output(&inventory, &tab.output).await?;
+            return self.read_crafting(tab.pos, &form);
+        }
+        Ok(read)
     }
 
     /// Switches the access point's form, `form`, to tab `tab` unless it
@@ -1934,9 +2190,25 @@ mod tests {
             label[6.6,5.9;Not enough materials]\
             checkbox[6.6,6.85;ac_plrinv;Also use player inventory;true]\
             button[6.6,7.45;1.8,0.65;ac_craft1;Craft]\
-            image_button[7.0,8.45;0.65,0.65;logistica_icon_prev.png;ac_bk;;false;false;]";
+            image_button[7.0,8.45;0.65,0.65;logistica_icon_prev.png;ac_bk;;false;false;]\
+            label[10.1,6.3;Output:]\
+            list[detached:Logistica_AP_Out_42;ac_output;10.1,6.5;4,3;0]";
         let pos = V3s16 { x: 1, y: 2, z: 3 };
-        let tab = crafting_tab(pos, form).unwrap();
+        let mut output = Inventory::new();
+        let mut items = vec![ItemStack::empty(); 12];
+        items[1] = ItemStack::new("default:stick", 8);
+        output.set_list(list("ac_output", items));
+        let detached = |name: &str| (name == "Logistica_AP_Out_42").then_some(&output);
+        let tab = crafting_tab(pos, form, detached).unwrap();
+        assert_eq!(
+            tab.output,
+            [OutputStack {
+                slot: 1,
+                item: "default:stick".to_string(),
+                count: 8
+            }]
+        );
+        assert_eq!(tab.crafted(), None);
         assert!(tab.enabled);
         assert_eq!(tab.search, "default t");
         assert_eq!((tab.page, tab.pages), (2, 3));
@@ -1984,11 +2256,16 @@ mod tests {
             field[0.2,7.45;4.3,0.65;ac_srch;;]\
             label[0.2,6.6;Enter 2+ characters to search]\
             label[7.3,4.0;Insert Autocrafting Upgrade to enable]";
-        let tab = crafting_tab(pos, bare).unwrap();
+        let tab = crafting_tab(pos, bare, |_| None).unwrap();
         assert!(!tab.enabled);
         assert_eq!((tab.page, tab.pages, tab.results.len()), (0, 0, 0));
         assert!(tab.recipe.is_none());
-        assert!(crafting_tab(pos, "tabheader[0,0;ap_tab;a,b,c,d;1;false;true]").is_none());
+        assert!(tab.output.is_empty());
+        let other_tab = "tabheader[0,0;ap_tab;a,b,c,d;1;false;true]";
+        assert!(crafting_tab(pos, other_tab, |_| None).is_none());
+        let crafted = format!("{bare}label[6.6,5.9;Crafted: 3]");
+        let tab = crafting_tab(pos, &crafted, |_| None).unwrap();
+        assert_eq!(tab.crafted(), Some(3));
     }
 
     #[test]
