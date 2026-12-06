@@ -8,6 +8,14 @@
 //! What it lists can be searched, filtered and sorted. The access point keeps
 //! those settings, and the page, for everyone who opens it.
 //!
+//! An access point's **Easy Crafting** tab crafts from what the network
+//! holds, once the access point has a crafting upgrade: it searches for
+//! items, shows their recipes (which ingredients the network has, and how
+//! many times it can craft one), and crafts into an output list of its own.
+//! The access point keeps each player's tab, search and recipes until they
+//! leave the server; [`Logistica::open_access_point`] and
+//! [`Logistica::open_crafting`] switch to the tab they read.
+//!
 //! A **requester** keeps the inventory behind it (a chest, a furnace's fuel)
 //! stocked from the network: each of its slots names an item and how many
 //! to keep. The server sends every client what a requester is set to, in its
@@ -113,6 +121,50 @@ pub const RECURSIVE_UPGRADE: &str = "logistica:autocrafting_recursive_upgrade";
 
 /// An access point's list for its crafting upgrade, one slot.
 const AP_UPGRADE_LIST: &str = "ac_upg";
+
+/// An access point's tabs, and the tabs of its Main list and Easy Crafting,
+/// counting from 1.
+const AP_TABS: &str = "ap_tab";
+const MAIN_TAB: usize = 1;
+const CRAFTING_TAB: usize = 4;
+
+/// The crafting tab's search box and button; the prefix of its result
+/// buttons, `ac_res_1` the first; and its buttons that turn the results'
+/// pages.
+const RECIPE_SEARCH_FIELD: &str = "ac_srch";
+const RECIPE_SEARCH: &str = "ac_srch_go";
+const RESULT: &str = "ac_res_";
+const PREVIOUS_RESULTS: &str = "ac_res_p";
+const NEXT_RESULTS: &str = "ac_res_n";
+
+/// The prefix of the crafting tab's ingredient buttons, `ac_rcp_1` the
+/// first; its buttons that turn to an item's other recipes; and its buttons
+/// that go back and forward through the recipes shown.
+const INGREDIENT: &str = "ac_rcp_";
+const PREVIOUS_RECIPE: &str = "ac_rcp_p";
+const NEXT_RECIPE: &str = "ac_rcp_n";
+const HISTORY_BACK: &str = "ac_bk";
+const HISTORY_FORWARD: &str = "ac_fw";
+
+/// The crafting tab's checkbox that crafts from the player's inventory too.
+const USE_PLAYER_INVENTORY: &str = "ac_plrinv";
+
+/// The colors the crafting tab marks an ingredient the network has enough
+/// of with, and one it lacks.
+const HAVE_COLOR: &str = "#2255EE88";
+const MISSING_COLOR: &str = "#EE333388";
+
+/// Where the crafting tab's recipe grid starts, and how far apart its
+/// slots are.
+const GRID_X: f32 = 6.6;
+const GRID_Y: f32 = 1.5;
+const GRID_STEP: f32 = 1.1;
+
+/// Where the crafting tab writes what the last craft did.
+const STATUS_AT: (f32, f32) = (6.6, 5.9);
+
+/// Where the crafting tab writes the name of the recipe it shows.
+const RECIPE_NAME_AT: (f32, f32) = (6.6, 0.95);
 
 /// The prefix of a mass storage's form buttons that pick the slot its
 /// front shows, or with the one picked, none; `ico1` is the first.
@@ -291,6 +343,80 @@ pub struct AccessPoint {
     pub error: Option<String>,
     /// The detached inventory the items are listed in.
     inventory: String,
+}
+
+/// Which way to go through a crafting tab's results, an item's recipes, or
+/// the recipes it has shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The one before; from the first, the last (but history stops).
+    Back,
+    /// The one after; from the last, the first (but history stops).
+    Forward,
+}
+
+/// An item a crafting tab's search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftResult {
+    /// The item's name, such as `default:torch`.
+    pub item: String,
+    /// Its description, as the tab shows it.
+    pub description: String,
+}
+
+/// One slot of a recipe a crafting tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ingredient {
+    /// The item it takes: for a group, the one the network has most of.
+    pub item: String,
+    /// The group it takes any item of, such as `wood`, if it takes a group.
+    pub group: Option<String>,
+    /// Whether the network has enough of it for one craft.
+    pub have: bool,
+}
+
+/// The recipe a crafting tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownRecipe {
+    /// The description of the item it makes.
+    pub description: String,
+    /// Which of the item's recipes it is, counting from 1.
+    pub recipe: usize,
+    /// How many recipes the item has.
+    pub recipes: usize,
+    /// How many times the network has what it takes, if the access point is
+    /// on a network.
+    pub can_craft: Option<u32>,
+    /// Its 3 by 3 grid, row by row.
+    pub grid: Vec<Option<Ingredient>>,
+}
+
+/// What an access point's Easy Crafting tab shows. It keeps all this for
+/// each player, until they leave the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftingTab {
+    /// Where the access point is.
+    pub pos: V3s16,
+    /// Whether it has a crafting upgrade, without which it only searches.
+    pub enabled: bool,
+    /// What it searched for. It searches for 2 characters or more.
+    pub search: String,
+    /// What it found, on the page shown, at most 5.
+    pub results: Vec<CraftResult>,
+    /// The page of results shown, counting from 1; 0 with none.
+    pub page: usize,
+    /// How many pages of results there are.
+    pub pages: usize,
+    /// The recipe shown, if any.
+    pub recipe: Option<ShownRecipe>,
+    /// What the last thing done did, such as `Crafted: 4`.
+    pub status: Option<String>,
+    /// Whether it crafts from the player's inventory too.
+    pub use_player_inventory: bool,
+    /// Whether it can go back to a recipe shown before.
+    pub can_go_back: bool,
+    /// Whether it can go forward again, after going back.
+    pub can_go_forward: bool,
 }
 
 /// One of a requester's slots.
@@ -573,6 +699,159 @@ pub fn access_point<'i>(
     })
 }
 
+/// The tab an access point's form shows, counting from 1.
+fn shown_tab(formspec: &str) -> Option<usize> {
+    let spec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&spec.elements, &mut elements);
+    elements.iter().find_map(|e| match e {
+        Element::TabHeader { name, current, .. } if name == AP_TABS => Some(*current),
+        _ => None,
+    })
+}
+
+/// Whether `pos` is at `at`, as near as a form writes it.
+fn is_at(pos: ferris_luanti_proto::formspec::Pos, at: (f32, f32)) -> bool {
+    (pos.x - at.0).abs() < 0.01 && (pos.y - at.1).abs() < 0.01
+}
+
+/// The two numbers of a label `<prefix><a> / <b>`.
+fn fraction(text: &str, prefix: &str) -> Option<(usize, usize)> {
+    let (a, b) = text.strip_prefix(prefix)?.split_once(" / ")?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// The slot of the recipe grid at `pos`, counting from 0, row by row.
+fn grid_slot(pos: ferris_luanti_proto::formspec::Pos) -> Option<usize> {
+    let column = ((pos.x - GRID_X) / GRID_STEP).round();
+    let row = ((pos.y - GRID_Y) / GRID_STEP).round();
+    // the grid is 3 by 3: both are small whole numbers
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    ((0.0..3.0).contains(&column) && (0.0..3.0).contains(&row))
+        .then(|| row as usize * 3 + column as usize)
+}
+
+/// Reads an access point's Easy Crafting tab from its form. `None` if the
+/// form shows another tab.
+#[must_use]
+pub fn crafting_tab(pos: V3s16, formspec: &str) -> Option<CraftingTab> {
+    if shown_tab(formspec)? != CRAFTING_TAB {
+        return None;
+    }
+    let spec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&spec.elements, &mut elements);
+    let labels: Vec<(ferris_luanti_proto::formspec::Pos, String)> = elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Label { pos, text, .. } => Some((*pos, plain(text))),
+            _ => None,
+        })
+        .collect();
+    let label_at = |at| {
+        labels
+            .iter()
+            .find(|(p, _)| is_at(*p, at))
+            .map(|(_, t)| t.clone())
+    };
+    let label_with = |prefix: &str| labels.iter().find_map(|(_, t)| fraction(t, prefix));
+
+    // each result is an item image, then its button
+    let mut results = Vec::new();
+    let mut last_image = None;
+    for element in &elements {
+        match element {
+            Element::ItemImage { item, pos, .. } if pos.x < GRID_X - 1.0 => {
+                last_image = Some(item.clone());
+            }
+            Element::Button { name, label, .. }
+                if name
+                    .strip_prefix(RESULT)
+                    .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+            {
+                if let Some(item) = last_image.take() {
+                    results.push(CraftResult {
+                        item,
+                        description: plain(label),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let (page, pages) = label_with("Page ").unwrap_or((0, 0));
+
+    // each ingredient is a colored box, then its item; a group's has a
+    // tooltip naming the group
+    let mut grid: Vec<Option<Ingredient>> = vec![None; 9];
+    let mut have = None;
+    let mut last_slot = None;
+    for element in &elements {
+        match element {
+            Element::Box { color, .. } if color == HAVE_COLOR || color == MISSING_COLOR => {
+                have = Some(color == HAVE_COLOR);
+            }
+            Element::ItemImageButton { item, pos, .. } | Element::ItemImage { item, pos, .. } => {
+                if let (Some(slot), Some(have)) = (grid_slot(*pos), have.take()) {
+                    grid[slot] = Some(Ingredient {
+                        item: item.clone(),
+                        group: None,
+                        have,
+                    });
+                    last_slot = Some(slot);
+                }
+            }
+            Element::Tooltip { text, .. } => {
+                if let (Some(group), Some(slot)) = (plain(text).strip_prefix("group:"), last_slot)
+                    && let Some(ingredient) = grid[slot].as_mut()
+                {
+                    ingredient.group = Some(group.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let recipe = label_with("Recipe ").map(|(recipe, recipes)| ShownRecipe {
+        description: label_at(RECIPE_NAME_AT).unwrap_or_default(),
+        recipe,
+        recipes,
+        can_craft: labels
+            .iter()
+            .find_map(|(_, t)| t.strip_prefix("Can craft: ")?.trim().parse().ok()),
+        grid,
+    });
+    let button = |wanted: &str| {
+        elements.iter().any(|e| {
+            matches!(e, Element::ImageButton { name, .. } | Element::Button { name, .. } if name == wanted)
+        })
+    };
+    Some(CraftingTab {
+        pos,
+        enabled: !labels
+            .iter()
+            .any(|(_, t)| t.starts_with("Insert Autocrafting Upgrade")),
+        search: elements
+            .iter()
+            .find_map(|e| match e {
+                Element::Field { name, default, .. } if name == RECIPE_SEARCH_FIELD => {
+                    Some(default.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default(),
+        results,
+        page,
+        pages,
+        recipe,
+        status: label_at(STATUS_AT),
+        use_player_inventory: elements.iter().any(|e| {
+            matches!(e, Element::Checkbox { name, selected: true, .. } if name == USE_PLAYER_INVENTORY)
+        }),
+        can_go_back: button(HISTORY_BACK),
+        can_go_forward: button(HISTORY_FORWARD),
+    })
+}
+
 /// What to send an access point.
 enum Ask<'b> {
     /// An inventory change, such as taking from its list.
@@ -617,7 +896,143 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             .client
             .shown_form(ACCESS_POINT_FORM, timing, |_| true)
             .await?;
+        let form = self.show_tab(form, MAIN_TAB, timing).await?;
         self.read_access_point(pos, &form, &before, timing).await
+    }
+
+    /// Opens the Easy Crafting tab of the access point at `pos` (with a
+    /// right click, so it must be in reach).
+    pub async fn open_crafting(&mut self, pos: V3s16) -> Result<CraftingTab, ClientError> {
+        let timing = ReplyTiming::default();
+        let form = self.open(pos, ACCESS_POINT_FORM).await?;
+        let form = self.show_tab(form, CRAFTING_TAB, timing).await?;
+        crafting_tab(pos, &form).ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// Searches the crafting tab `tab` shows for items whose description,
+    /// or name, has words that start with each word of `text`: `"default
+    /// torch"` finds `default:torch`.
+    pub async fn search_recipes(
+        &mut self,
+        tab: &CraftingTab,
+        text: &str,
+    ) -> Result<CraftingTab, ClientError> {
+        self.ask_crafting(tab, &[(RECIPE_SEARCH, ""), (RECIPE_SEARCH_FIELD, text)])
+            .await
+    }
+
+    /// Turns the crafting tab's page of results.
+    pub async fn turn_results(
+        &mut self,
+        tab: &CraftingTab,
+        step: Step,
+    ) -> Result<CraftingTab, ClientError> {
+        let button = match step {
+            Step::Back => PREVIOUS_RESULTS,
+            Step::Forward => NEXT_RESULTS,
+        };
+        self.ask_crafting(tab, &[(button, "")]).await
+    }
+
+    /// Shows the recipe of result `index` (from 0) of the page `tab` shows.
+    /// [`ModError::NoItem`] if it has no such result.
+    pub async fn pick_result(
+        &mut self,
+        tab: &CraftingTab,
+        index: usize,
+    ) -> Result<CraftingTab, ClientError> {
+        if index >= tab.results.len() {
+            return Err(ModError::NoItem.into());
+        }
+        let button = format!("{RESULT}{}", index + 1);
+        self.ask_crafting(tab, &[(&button, "")]).await
+    }
+
+    /// Turns to the shown item's next or previous recipe.
+    pub async fn turn_recipe(
+        &mut self,
+        tab: &CraftingTab,
+        step: Step,
+    ) -> Result<CraftingTab, ClientError> {
+        let button = match step {
+            Step::Back => PREVIOUS_RECIPE,
+            Step::Forward => NEXT_RECIPE,
+        };
+        self.ask_crafting(tab, &[(button, "")]).await
+    }
+
+    /// Shows the recipe of the ingredient in slot `slot` (from 0, row by
+    /// row) of the recipe `tab` shows. [`ModError::NoItem`] if the slot is
+    /// empty or takes a group, which has no one recipe.
+    pub async fn pick_ingredient(
+        &mut self,
+        tab: &CraftingTab,
+        slot: usize,
+    ) -> Result<CraftingTab, ClientError> {
+        let picked = tab
+            .recipe
+            .as_ref()
+            .and_then(|r| r.grid.get(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|i| i.group.is_none());
+        if !picked {
+            return Err(ModError::NoItem.into());
+        }
+        let button = format!("{INGREDIENT}{}", slot + 1);
+        self.ask_crafting(tab, &[(&button, "")]).await
+    }
+
+    /// Goes back to the recipe shown before, or forward again.
+    /// [`ModError::NoItem`] if there is none that way.
+    pub async fn step_history(
+        &mut self,
+        tab: &CraftingTab,
+        step: Step,
+    ) -> Result<CraftingTab, ClientError> {
+        let (button, can) = match step {
+            Step::Back => (HISTORY_BACK, tab.can_go_back),
+            Step::Forward => (HISTORY_FORWARD, tab.can_go_forward),
+        };
+        if !can {
+            return Err(ModError::NoItem.into());
+        }
+        self.ask_crafting(tab, &[(button, "")]).await
+    }
+
+    /// Answers the crafting tab `tab` shows with `fields`, which the access
+    /// point answers with its form again, and reads that.
+    async fn ask_crafting(
+        &mut self,
+        tab: &CraftingTab,
+        fields: &[(&str, &str)],
+    ) -> Result<CraftingTab, ClientError> {
+        let fields: Vec<(&str, String)> =
+            fields.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
+        self.send(ACCESS_POINT_FORM, &fields).await?;
+        let form = self
+            .client
+            .shown_form(ACCESS_POINT_FORM, ReplyTiming::default(), |_| true)
+            .await?;
+        crafting_tab(tab.pos, &form).ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// Switches the access point's form, `form`, to tab `tab` unless it
+    /// shows it, and gives the form that shows it. The access point keeps
+    /// each player's tab until they leave.
+    async fn show_tab(
+        &mut self,
+        form: String,
+        tab: usize,
+        timing: ReplyTiming,
+    ) -> Result<String, ClientError> {
+        if shown_tab(&form) == Some(tab) {
+            return Ok(form);
+        }
+        self.send(ACCESS_POINT_FORM, &[(AP_TABS, tab.to_string())])
+            .await?;
+        self.client
+            .shown_form(ACCESS_POINT_FORM, timing, |_| true)
+            .await
     }
 
     /// Takes up to `count` of `item` out of the network, into the player's
@@ -1266,8 +1681,8 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
 
     /// Right-clicks the machine at `pos`, which the server must have done
     /// before it takes an answer to the machine's form, and waits for its
-    /// form, `form`.
-    async fn open(&mut self, pos: V3s16, form: &str) -> Result<(), ClientError> {
+    /// form, `form`, which it gives.
+    async fn open(&mut self, pos: V3s16, form: &str) -> Result<String, ClientError> {
         let above = V3s16 {
             y: pos.y + 1,
             ..pos
@@ -1275,8 +1690,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         self.client.place(pos, above).await?;
         self.client
             .shown_form(form, ReplyTiming::default(), |_| true)
-            .await?;
-        Ok(())
+            .await
     }
 
     /// Answers the form `form` with `fields`.
@@ -1493,6 +1907,88 @@ mod tests {
             .set_list(list("storage", vec![ItemStack::empty(); 8]));
         let read = mass_storage(pos, &bare).unwrap();
         assert_eq!((read.capacity, read.front_image), (1024, None));
+    }
+
+    #[test]
+    fn an_access_points_crafting_tab_gives_its_results_and_recipe() {
+        let form = "formspec_version[4]size[15.2,16.05]\
+            tabheader[0,0;ap_tab; Main ,Mass Storage,Supply Chests,Easy Crafting;4;false;true]\
+            list[nodemeta:1,2,3;ac_upg;13.5,0.9;1,1;0]\
+            item_image[0.2,1;0.9,0.9;default:torch]\
+            tooltip[0.2,1;0.9,0.9;Torch]\
+            button[1.2,1;4.3,0.9;ac_res_1;Torch]\
+            item_image[0.2,2.1;0.9,0.9;default:stick]\
+            button[1.2,2.1;4.3,0.9;ac_res_2;Stick]\
+            image_button[0.2,6.5;0.65,0.65;logistica_icon_prev.png;ac_res_p;;false;false;]\
+            label[1.2,6.90;Page 2 / 3]\
+            field[0.2,7.45;4.3,0.65;ac_srch;;default t]\
+            label[6.6,0.95;Torch]\
+            box[6.54,1.44;1.12,1.12;#EE333388]\
+            item_image_button[6.60,1.50;1.00,1.00;default:coal_lump;ac_rcp_1;]\
+            box[7.64,1.44;1.12,1.12;#2255EE88]\
+            item_image[7.70,1.50;1.00,1.00;default:wood]\
+            label[8.08,2.08;G]\
+            tooltip[7.70,1.50;1.00,1.00;group:wood]\
+            label[7.45,5.43;Recipe 1 / 2]\
+            label[6.8,6.6;Can craft: 0]\
+            label[6.6,5.9;Not enough materials]\
+            checkbox[6.6,6.85;ac_plrinv;Also use player inventory;true]\
+            button[6.6,7.45;1.8,0.65;ac_craft1;Craft]\
+            image_button[7.0,8.45;0.65,0.65;logistica_icon_prev.png;ac_bk;;false;false;]";
+        let pos = V3s16 { x: 1, y: 2, z: 3 };
+        let tab = crafting_tab(pos, form).unwrap();
+        assert!(tab.enabled);
+        assert_eq!(tab.search, "default t");
+        assert_eq!((tab.page, tab.pages), (2, 3));
+        assert_eq!(
+            tab.results,
+            [
+                CraftResult {
+                    item: "default:torch".to_string(),
+                    description: "Torch".to_string()
+                },
+                CraftResult {
+                    item: "default:stick".to_string(),
+                    description: "Stick".to_string()
+                },
+            ]
+        );
+        let recipe = tab.recipe.unwrap();
+        assert_eq!(recipe.description, "Torch");
+        assert_eq!((recipe.recipe, recipe.recipes), (1, 2));
+        assert_eq!(recipe.can_craft, Some(0));
+        assert_eq!(recipe.grid.len(), 9);
+        assert_eq!(
+            recipe.grid[0],
+            Some(Ingredient {
+                item: "default:coal_lump".to_string(),
+                group: None,
+                have: false
+            })
+        );
+        assert_eq!(
+            recipe.grid[1],
+            Some(Ingredient {
+                item: "default:wood".to_string(),
+                group: Some("wood".to_string()),
+                have: true
+            })
+        );
+        assert!(recipe.grid[2..].iter().all(Option::is_none));
+        assert_eq!(tab.status.as_deref(), Some("Not enough materials"));
+        assert!(tab.use_player_inventory);
+        assert!((tab.can_go_back, tab.can_go_forward) == (true, false));
+
+        // with no upgrade, and on another tab
+        let bare = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
+            field[0.2,7.45;4.3,0.65;ac_srch;;]\
+            label[0.2,6.6;Enter 2+ characters to search]\
+            label[7.3,4.0;Insert Autocrafting Upgrade to enable]";
+        let tab = crafting_tab(pos, bare).unwrap();
+        assert!(!tab.enabled);
+        assert_eq!((tab.page, tab.pages, tab.results.len()), (0, 0, 0));
+        assert!(tab.recipe.is_none());
+        assert!(crafting_tab(pos, "tabheader[0,0;ap_tab;a,b,c,d;1;false;true]").is_none());
     }
 
     #[test]

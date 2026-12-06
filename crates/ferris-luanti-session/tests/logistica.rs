@@ -19,8 +19,8 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
-    AUTOCRAFTING_UPGRADE, AccessPoint, Filter, MassStorage, PageTurn, RECURSIVE_UPGRADE,
-    SlotSettings, Sort, mass_storage,
+    AUTOCRAFTING_UPGRADE, AccessPoint, CraftingTab, Filter, MassStorage, PageTurn,
+    RECURSIVE_UPGRADE, ShownRecipe, SlotSettings, Sort, Step, mass_storage,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -881,6 +881,149 @@ async fn live_an_access_point_takes_and_gives_back_a_crafting_upgrade() {
         matches!(error, ClientError::Mod(ModError::NoItem)),
         "{error:?}"
     );
+    client.disconnect().await.unwrap();
+}
+
+/// Gives the access point of `network` a crafting upgrade, `upgrade`.
+async fn upgrade_access_point(client: &mut TestClient, network: &Network, upgrade: &str) {
+    let from = give_one(client, upgrade).await;
+    client
+        .logistica()
+        .add_access_point_upgrade(network.access_point(), from)
+        .await
+        .unwrap();
+}
+
+/// Searches the crafting tab for `search` and picks the result for `item`.
+async fn show_recipe(
+    client: &mut TestClient,
+    tab: &CraftingTab,
+    search: &str,
+    item: &str,
+) -> CraftingTab {
+    let tab = client
+        .logistica()
+        .search_recipes(tab, search)
+        .await
+        .unwrap();
+    let index = tab
+        .results
+        .iter()
+        .position(|r| r.item == item)
+        .unwrap_or_else(|| panic!("no {item} in {tab:?}"));
+    client.logistica().pick_result(&tab, index).await.unwrap()
+}
+
+fn shown(tab: &CraftingTab) -> &ShownRecipe {
+    tab.recipe
+        .as_ref()
+        .unwrap_or_else(|| panic!("no recipe shown: {tab:?}"))
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_finds_and_shows_recipes() {
+    let mut client = join("recipes").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.access_point();
+    upgrade_access_point(&mut client, &network, AUTOCRAFTING_UPGRADE).await;
+
+    let tab = client.logistica().open_crafting(pos).await.unwrap();
+    assert!(tab.enabled, "{tab:?}");
+    assert!(tab.recipe.is_none());
+
+    // sticks, from any wood: the network's 20 planks make 20 crafts
+    let tab = show_recipe(&mut client, &tab, "default stick", "default:stick").await;
+    let recipe = shown(&tab);
+    assert_eq!(recipe.description, "Stick");
+    assert_eq!(recipe.can_craft, Some(20));
+    let wood = recipe.grid.iter().flatten().next().unwrap();
+    assert_eq!(
+        (wood.item.as_str(), wood.group.as_deref(), wood.have),
+        ("default:wood", Some("wood"), true)
+    );
+
+    // a torch: the network has no coal, nor sticks
+    let tab = show_recipe(&mut client, &tab, "default torch", "default:torch").await;
+    let recipe = shown(&tab);
+    assert_eq!(recipe.can_craft, Some(0));
+    let ingredients: Vec<_> = recipe
+        .grid
+        .iter()
+        .flatten()
+        .map(|i| (i.item.as_str(), i.have))
+        .collect();
+    assert_eq!(
+        ingredients,
+        [("default:coal_lump", false), ("default:stick", false)]
+    );
+
+    // the stick's recipe, from the torch's, and back again
+    let slot = recipe
+        .grid
+        .iter()
+        .position(|i| i.as_ref().is_some_and(|i| i.item == "default:stick"))
+        .unwrap();
+    let tab = client
+        .logistica()
+        .pick_ingredient(&tab, slot)
+        .await
+        .unwrap();
+    assert_eq!(shown(&tab).description, "Stick");
+    let tab = client
+        .logistica()
+        .step_history(&tab, Step::Back)
+        .await
+        .unwrap();
+    assert_eq!(shown(&tab).description, "Torch");
+    assert!(tab.can_go_forward);
+    let tab = client
+        .logistica()
+        .step_history(&tab, Step::Forward)
+        .await
+        .unwrap();
+    assert_eq!(shown(&tab).description, "Stick");
+
+    // a mese crystal has two recipes
+    let tab = show_recipe(&mut client, &tab, "mese crystal", "default:mese_crystal").await;
+    assert_eq!((shown(&tab).recipe, shown(&tab).recipes), (1, 2));
+    let tab = client
+        .logistica()
+        .turn_recipe(&tab, Step::Forward)
+        .await
+        .unwrap();
+    assert_eq!(shown(&tab).recipe, 2);
+    let tab = client
+        .logistica()
+        .turn_recipe(&tab, Step::Back)
+        .await
+        .unwrap();
+    assert_eq!(shown(&tab).recipe, 1);
+
+    // many results, five to a page
+    let tab = client
+        .logistica()
+        .search_recipes(&tab, "default")
+        .await
+        .unwrap();
+    assert_eq!((tab.page, tab.results.len()), (1, 5));
+    assert!(tab.pages > 1, "{tab:?}");
+    let tab = client
+        .logistica()
+        .turn_results(&tab, Step::Forward)
+        .await
+        .unwrap();
+    assert_eq!(tab.page, 2);
+    let tab = client
+        .logistica()
+        .turn_results(&tab, Step::Back)
+        .await
+        .unwrap();
+    assert_eq!(tab.page, 1);
+
+    // and the Main tab, opened again
+    let ap = client.logistica().open_access_point(pos).await.unwrap();
+    assert_eq!(listed(&ap, "default:cobble"), Some(50), "{ap:?}");
     client.disconnect().await.unwrap();
 }
 
