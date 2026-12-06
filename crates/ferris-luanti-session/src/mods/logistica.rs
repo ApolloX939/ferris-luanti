@@ -47,7 +47,7 @@ use ferris_luanti_proto::wire::V3s16;
 use super::{ModError, flatten, plain};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
-use crate::session::{AuthProvider, Keys};
+use crate::session::AuthProvider;
 
 /// The name of the access point's form.
 const ACCESS_POINT_FORM: &str = "accesspoint_formspec";
@@ -1846,24 +1846,16 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         }
         let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
         self.client.set_wield_index(wield).await?;
-        let held = self.client.session().held_keys();
-        self.client.set_held_keys(Keys {
-            sneak: true,
-            ..held
-        });
         let above = V3s16 {
             y: access_point.y + 1,
             ..access_point
         };
-        let used = self
-            .client
-            .use_item(PointedThing::Node {
+        self.client
+            .use_item_sneaking(PointedThing::Node {
                 under: access_point,
                 above,
             })
-            .await;
-        self.client.set_held_keys(held);
-        used?;
+            .await?;
         let synced = |s: &crate::session::Session<A>| {
             pad_in_slot(s.inventory(), slot).filter(|p| p.synced_to == Some(access_point))
         };

@@ -22,8 +22,8 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
-    BATTERY, Charge, MachineKind, MachineStatus, StationStatus, Tier, battery_box, machine,
-    power_monitor, switching_station, tool_charge,
+    BATTERY, Charge, Drill, DrillMode, MachineKind, MachineStatus, StationStatus, Tier,
+    battery_box, drill, machine, power_monitor, switching_station, tool_charge,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -557,6 +557,52 @@ async fn live_a_battery_box_charges_a_tool_and_takes_a_tools_charge() {
     let error = client.technic().charge_tool(pos, from).await.unwrap_err();
     assert!(
         matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+/// The drill in slot `slot` of the player's main list.
+fn drill_in(client: &TestClient, slot: u32) -> Option<Drill> {
+    let list = client.session().inventory().list("main")?;
+    drill(list.items.get(slot as usize)?)
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_drills_mode_is_changed_by_sneaking_and_using_it() {
+    let mut client = join(Server::Technic, "drill").await;
+    let from = give(&mut client, "technic:mining_drill_mk3", 1).await;
+    assert_eq!(
+        drill_in(&client, from),
+        Some(Drill {
+            mark: 3,
+            mode: None
+        })
+    );
+    // from none through single, deep and wide to tall
+    let drill = client
+        .technic()
+        .set_drill_mode(from, DrillMode::Tall)
+        .await
+        .unwrap();
+    assert_eq!(drill.mode, Some(DrillMode::Tall));
+    assert_eq!(drill_in(&client, from), Some(drill));
+    // and on round past square to single
+    for mode in [DrillMode::Square, DrillMode::Single] {
+        let drill = client.technic().set_drill_mode(from, mode).await.unwrap();
+        assert_eq!(drill.mode, Some(mode));
+    }
+
+    // a Mk2 drill has no square mode
+    let mk2 = give(&mut client, "technic:mining_drill_mk2", 1).await;
+    let error = client
+        .technic()
+        .set_drill_mode(mk2, DrillMode::Square)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
         "{error:?}"
     );
     client.disconnect().await.unwrap();

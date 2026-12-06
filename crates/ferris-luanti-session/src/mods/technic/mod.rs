@@ -39,7 +39,7 @@ use crate::session::{AuthProvider, Session};
 
 mod tools;
 
-pub use tools::{Charge, max_charge, tool_charge};
+pub use tools::{Charge, Drill, DrillMode, drill, max_charge, tool_charge};
 
 /// The switching station's node.
 const STATION: &str = "technic:switching_station";

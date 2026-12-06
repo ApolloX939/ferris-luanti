@@ -1152,6 +1152,23 @@ impl<A: AuthProvider> Client<A> {
         Ok(())
     }
 
+    /// Uses the wielded item on what is pointed at while sneaking, as many
+    /// items do something else for (a pad that syncs, a drill that changes
+    /// mode). The keys held before are held again after.
+    pub async fn use_item_sneaking(
+        &mut self,
+        pointed: ferris_luanti_proto::message::PointedThing,
+    ) -> Result<(), ClientError> {
+        let held = self.session.held_keys();
+        self.set_held_keys(crate::session::Keys {
+            sneak: true,
+            ..held
+        });
+        let used = self.use_item(pointed).await;
+        self.set_held_keys(held);
+        used
+    }
+
     /// Uses the wielded item on nothing, as a right click on the air does.
     /// See [`Session::activate`].
     pub async fn activate(&mut self) -> Result<(), ClientError> {

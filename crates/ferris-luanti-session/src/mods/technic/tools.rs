@@ -5,8 +5,20 @@
 //! is wear 1, empty is wear 0 (and a new tool is empty). How much a tool
 //! holds is in its definition on the server, which clients are not sent, so
 //! [`max_charge`] has each of technic's own.
+//!
+//! A Mk2 or Mk3 mining drill digs more than one node at a time in some
+//! modes; each mode is an item of its own, its name ending in the mode's
+//! number. [`drill`] reads it and [`Technic::set_drill_mode`] changes it.
 
 use ferris_luanti_proto::inventory::ItemStack;
+
+use ferris_luanti_proto::message::PointedThing;
+
+use super::Technic;
+use crate::client::ClientError;
+use crate::command::ReplyTiming;
+use crate::mods::ModError;
+use crate::session::{AuthProvider, Session};
 
 /// What a power tool holds, in EU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +103,113 @@ pub fn tool_charge(stack: &ItemStack) -> Option<Charge> {
     Some(Charge { charge, max })
 }
 
+/// What a mining drill digs with each use. A Mk1 drill digs one node; a
+/// Mk2 has the first four modes, a Mk3 all five.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrillMode {
+    /// The node pointed at.
+    Single,
+    /// It and two behind it.
+    Deep,
+    /// It and one each side.
+    Wide,
+    /// It and one above and below.
+    Tall,
+    /// The three by three around it.
+    Square,
+}
+
+impl DrillMode {
+    /// Each mode, in the order a drill moves through them, which is the
+    /// number technic gives it, from 1.
+    const ALL: [Self; 5] = [
+        Self::Single,
+        Self::Deep,
+        Self::Wide,
+        Self::Tall,
+        Self::Square,
+    ];
+}
+
+/// A mining drill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drill {
+    /// Its mark, 1 to 3.
+    pub mark: u8,
+    /// What it digs. `None` for a Mk2 or Mk3 drill that has not been given
+    /// a mode yet: its first use gives it [`DrillMode::Single`].
+    pub mode: Option<DrillMode>,
+}
+
+/// The mining drill in `stack`. `None` if it holds none.
+#[must_use]
+pub fn drill(stack: &ItemStack) -> Option<Drill> {
+    if stack.name == "technic:mining_drill" {
+        return Some(Drill {
+            mark: 1,
+            mode: Some(DrillMode::Single),
+        });
+    }
+    let rest = stack.name.strip_prefix("technic:mining_drill_mk")?;
+    let (mark, modes, rest) = match rest.split_at_checked(1)? {
+        ("2", rest) => (2, 4, rest),
+        ("3", rest) => (3, 5, rest),
+        _ => return None,
+    };
+    let mode = match rest {
+        "" => None,
+        rest => {
+            let number: usize = rest.strip_prefix('_')?.parse().ok()?;
+            Some(*DrillMode::ALL[..modes].get(number.checked_sub(1)?)?)
+        }
+    };
+    Some(Drill { mark, mode })
+}
+
+/// The Mk2 or Mk3 drill in slot `slot` of the player's main list.
+fn drill_with_modes<A: AuthProvider>(session: &Session<A>, slot: u32) -> Option<Drill> {
+    let stack = session.inventory().item("main", slot as usize)?;
+    drill(stack).filter(|d| d.mark > 1)
+}
+
+impl<A: AuthProvider> Technic<'_, A> {
+    /// Changes the Mk2 or Mk3 drill in slot `slot` of the player's main list
+    /// to `mode`, as a player does: holding it and sneaking, each use moves
+    /// it on to the next mode. Waits until the client sees each change. The
+    /// drill must be in the hotbar, else
+    /// [`InteractError::NoSuchSlot`](crate::session::InteractError::NoSuchSlot).
+    /// [`ModError::NoItem`] if the slot holds no Mk2 or Mk3 drill;
+    /// [`ModError::NotAvailable`] if the drill has no such mode.
+    pub async fn set_drill_mode(
+        &mut self,
+        slot: u32,
+        mode: DrillMode,
+    ) -> Result<Drill, ClientError> {
+        let mut current = drill_with_modes(self.client.session(), slot).ok_or(ModError::NoItem)?;
+        let modes = if current.mark == 2 { 4 } else { 5 };
+        if !DrillMode::ALL[..modes].contains(&mode) {
+            return Err(ModError::NotAvailable.into());
+        }
+        let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
+        self.client.set_wield_index(wield).await?;
+        // from no mode, one use for each mode up to it
+        for _ in 0..=modes {
+            if current.mode == Some(mode) {
+                return Ok(current);
+            }
+            self.client.use_item_sneaking(PointedThing::Nothing).await?;
+            let before = current;
+            self.client
+                .wait_until(ReplyTiming::default().limit, |s| {
+                    drill_with_modes(s, slot).is_some_and(|d| d != before)
+                })
+                .await?;
+            current = drill_with_modes(self.client.session(), slot).ok_or(ModError::NoItem)?;
+        }
+        Err(ModError::NoAnswer.into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +274,45 @@ mod tests {
         // and reads it back as 1003, as this does
         assert_eq!(charge("technic:blue_energy_crystal", 65_390).charge, 1003);
         assert!(tool_charge(&tool("default:pick_steel", 100)).is_none());
+    }
+
+    #[test]
+    fn a_drills_name_gives_its_mark_and_mode() {
+        let read = |name| drill(&tool(name, 0));
+        assert_eq!(
+            read("technic:mining_drill"),
+            Some(Drill {
+                mark: 1,
+                mode: Some(DrillMode::Single)
+            })
+        );
+        assert_eq!(
+            read("technic:mining_drill_mk2"),
+            Some(Drill {
+                mark: 2,
+                mode: None
+            })
+        );
+        assert_eq!(
+            read("technic:mining_drill_mk2_3"),
+            Some(Drill {
+                mark: 2,
+                mode: Some(DrillMode::Wide)
+            })
+        );
+        assert_eq!(
+            read("technic:mining_drill_mk3_5"),
+            Some(Drill {
+                mark: 3,
+                mode: Some(DrillMode::Square)
+            })
+        );
+        for name in [
+            "technic:mining_drill_mk2_5",
+            "technic:mining_drill_mk3_6",
+            "technic:chainsaw",
+        ] {
+            assert_eq!(read(name), None, "{name}");
+        }
     }
 }
