@@ -37,6 +37,7 @@ The world is kept in memory, so stopping the server resets it.
 - `/ft_inventory N` puts that much dirt in a detached inventory of yours, `ferris_test_<name>`, and `/ft_inventory remove` removes it.
 - `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
 - `/ft_physics fast` doubles your speed and allows the sneak glitch, and `/ft_physics reset` undoes that.
+- `/ft_controls` says which keys the server sees you hold, as the number `get_player_control_bits` gives.
 - `/ft_world` reports the map generator and the map seed.
 - `/ft_find_node <node> [<radius> [<lowest y>]]` makes the map under you, at most `radius` away (48 by default) and down to `lowest y` (-192), and reports the nearest node of that kind that has room to stand within a few nodes, and that place.
 - `/ft_buried <node> <depth> [carve]` makes the map up to 160 nodes around you, between y -400 and -40, and reports the nearest node of that kind with at least `depth` solid nodes (plus two) straight above it, and the top of that rock. With `carve`, it clears the top node and the one over it, so a player can stand in the top and dig down. The mining-sight tests use it.

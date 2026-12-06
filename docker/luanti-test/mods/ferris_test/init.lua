@@ -278,6 +278,17 @@ core.register_chatcommand("ft_physics", {
 	end,
 })
 
+core.register_chatcommand("ft_controls", {
+	description = "Say which keys the server sees you hold, as get_player_control_bits",
+	func = function(name)
+		local player = core.get_player_by_name(name)
+		if not player then
+			return false, "ferris_test: no player"
+		end
+		return true, ("ferris_test: controls %d"):format(player:get_player_control_bits())
+	end,
+})
+
 core.register_chatcommand("ft_hurt", {
 	params = "<points>",
 	description = "Take that many health points from yourself",
@@ -506,3 +517,117 @@ core.register_chatcommand("ft_buried", {
 		return true
 	end,
 })
+
+-- A small Logistica network for the tests, where the mod is loaded: each
+-- call builds a new one, further along, placed as by the calling player
+-- (who then owns it), and reports its corner. From the corner (x, y, z),
+-- on the ground:
+--   controller (x, y, z), cables from x+1 to x+6 along z,
+--   and on the z+1 side of the cables:
+--   x+1 access point; x+2 mass storage reserved for cobble, dirt and wood
+--   and holding 50, 30 and 20; x+3 bulk requester filling a chest at z+2;
+--   x+4 passive supplier chest with 10 apples; x+5 tool chest with a
+--   steel pick; with `many`, x+6 another passive supplier chest, the two
+--   holding one each of 60 more kinds of item from Minetest Game; with
+--   `furnace`, a furnace in place of the chest the requester fills.
+-- The player is to stand at (x+3, y, z+4).
+if core.get_modpath("logistica") then
+	local LOGISTICA_ORIGIN = vector.new(-150, 9, -150)
+	local networks_built = 0
+
+	core.register_chatcommand("ft_logistica", {
+		params = "[many] [furnace] [pad]",
+		description = "Build a new small Logistica network; with many, 60 more kinds of item in a second supplier; "
+			.. "with furnace, a furnace for the requester to fill instead of a chest; "
+			.. "with pad, a wireless access pad with 250 range for you",
+		func = function(name, param)
+			local player = core.get_player_by_name(name)
+			if not player then
+				return false, "ferris_test: no player"
+			end
+			local at = LOGISTICA_ORIGIN:offset(0, 0, -8 * networks_built)
+			networks_built = networks_built + 1
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(9, 4, 6), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				-- placing as the player turns the node to face them, so a
+				-- facing given is set afterwards
+				local function place(dx, dz, node, param2)
+					local pos = at:offset(dx, 0, dz)
+					core.place_node(pos, { name = node }, player)
+					if param2 then
+						core.swap_node(pos, { name = node, param2 = param2 })
+					end
+				end
+				-- the controller goes last, so the network forms around the
+				-- machines: a mass storage added to a network already there never
+				-- starts the timer that pulls its demand
+				for dx = 1, 6 do
+					place(dx, 0, "logistica:optic_cable")
+				end
+				place(1, 1, "logistica:access_point")
+				place(2, 1, "logistica:mass_storage_basic")
+				local options = {}
+				for word in (param or ""):gmatch("%S+") do
+					options[word] = true
+				end
+				place(3, 2, options.furnace and "default:furnace" or "default:chest")
+				-- facing -z, so it fills what is behind it, at +z
+				place(3, 1, "logistica:requester_stack", 0)
+				place(4, 1, "logistica:passive_supplier")
+				place(5, 1, "logistica:item_storage")
+				-- off the network, which it needs no part of
+				place(1, 3, "logistica:wireless_synchronizer")
+
+				local storage = at:offset(2, 0, 1)
+				local inv = core.get_meta(storage):get_inventory()
+				for i, item in ipairs({ "default:cobble", "default:dirt", "default:wood" }) do
+					inv:set_stack("filter", i, ItemStack(item))
+				end
+				for _, stack in ipairs({ "default:cobble 50", "default:dirt 30", "default:wood 20" }) do
+					logistica.insert_item_into_mass_storage(storage, inv, ItemStack(stack))
+				end
+				local supplier = at:offset(4, 0, 1)
+				core.get_meta(supplier):get_inventory():set_stack("main", 1, ItemStack("default:apple 10"))
+				core.get_meta(at:offset(5, 0, 1)):get_inventory():set_stack("main", 1, ItemStack("default:pick_steel"))
+				if options.many then
+					place(6, 1, "logistica:passive_supplier")
+					local held = {
+						["default:cobble"] = true,
+						["default:dirt"] = true,
+						["default:wood"] = true,
+						["default:apple"] = true,
+						["default:pick_steel"] = true,
+					}
+					local others = {}
+					for item, def in pairs(core.registered_items) do
+						if item:find("^default:") and not held[item]
+							and (def.groups.not_in_creative_inventory or 0) == 0 then
+							others[#others + 1] = item
+						end
+					end
+					table.sort(others)
+					local suppliers = { supplier, at:offset(6, 0, 1) }
+					for i = 1, 60 do
+						local chest = suppliers[i <= 31 and 1 or 2]
+						local slot = i <= 31 and i + 1 or i - 30
+						core.get_meta(chest):get_inventory():set_stack("main", slot, ItemStack(others[i]))
+					end
+				end
+
+				place(0, 0, "logistica:simple_controller")
+				if options.pad then
+					-- what one round in a Wireless Upgrader gives a new pad
+					local pad = ItemStack("logistica:wireless_access_pad")
+					local pad_meta = pad:get_meta()
+					pad_meta:set_int(logistica.tools.wap.meta_range_key, 250)
+					pad_meta:set_string("description", logistica.tools.wap.get_description_with_range(250))
+					player:get_inventory():add_item("main", pad)
+				end
+				core.chat_send_player(name, ("ferris_test: logistica network at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
+end

@@ -2502,6 +2502,64 @@ async fn walk_for(
     path
 }
 
+/// The keys the server sees the player hold, as `get_player_control_bits`
+/// gives them, once the client has had a moment to report what it holds.
+async fn controls(client: &mut TestClient) -> u32 {
+    let _ = timeout(Duration::from_millis(300), async {
+        loop {
+            client.next_event().await.unwrap().unwrap();
+        }
+    })
+    .await;
+    client.send_command("ft_controls", "").await.unwrap();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            if let Event::Chat { message, .. } = client.next_event().await.unwrap().unwrap()
+                && let Some(bits) = message.strip_prefix("ferris_test: controls ")
+            {
+                return bits.trim().parse().unwrap();
+            }
+        }
+    })
+    .await
+    .expect("/ft_controls never answered")
+}
+
+#[tokio::test]
+#[ignore = "needs the server from docker/luanti-test"]
+async fn live_the_server_sees_the_keys_the_player_holds() {
+    use ferris_luanti_session::physics::WalkInput;
+    use ferris_luanti_session::session::Keys;
+    let mut client = arena_player("keys").await;
+    teleport_to(&mut client, -1.0, 0.6, 5.0).await;
+    settle(&mut client).await;
+    assert_eq!(controls(&mut client).await, 0);
+
+    // walking the way it looks holds up (bit 0)
+    client.set_look(0.0, EAST_HEADING);
+    walk_for(&mut client, WalkInput::new(EAST_HEADING, 1.0), 0.3).await;
+    assert_eq!(controls(&mut client).await, 0b1);
+    // and to its left, left (bit 2), sneaking (bit 6)
+    walk_for(
+        &mut client,
+        WalkInput::new(EAST_HEADING + 90.0, 1.0).with_sneak(true),
+        0.3,
+    )
+    .await;
+    assert_eq!(controls(&mut client).await, 0b100_0100);
+
+    // held standing still: jump (bit 4) and aux1 (bit 5)
+    client.set_held_keys(Keys {
+        jump: true,
+        aux1: true,
+        ..Keys::default()
+    });
+    assert_eq!(controls(&mut client).await, 0b11_0000);
+    client.set_held_keys(Keys::default());
+    assert_eq!(controls(&mut client).await, 0);
+    client.disconnect().await.unwrap();
+}
+
 /// Lets the player fall and come to rest.
 async fn settle(client: &mut TestClient) {
     walk_for(

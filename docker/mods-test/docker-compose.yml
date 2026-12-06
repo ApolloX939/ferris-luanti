@@ -70,3 +70,11 @@ services:
             MODS: i3 3d_armor
         ports:
             - "127.0.0.1:30016:30000/udp"
+
+    # minetest_game with logistica, in survival
+    logistica:
+        <<: *mods
+        environment:
+            MODS: logistica
+        ports:
+            - "127.0.0.1:30018:30000/udp"

@@ -298,6 +298,72 @@ impl From<WireError> for DigError {
     }
 }
 
+/// The keys a player holds, as the server sees them: each position report
+/// and interaction carries them, and mods read them with
+/// `get_player_control` (a pad that syncs on sneak and punch, a node that
+/// does something else when sneaking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Keys {
+    /// Forward.
+    pub up: bool,
+    /// Backward.
+    pub down: bool,
+    /// To the left.
+    pub left: bool,
+    /// To the right.
+    pub right: bool,
+    /// Jump.
+    pub jump: bool,
+    /// The "special" key, which is also fast.
+    pub aux1: bool,
+    /// Sneak.
+    pub sneak: bool,
+    /// The dig (left mouse) button.
+    pub dig: bool,
+    /// The place (right mouse) button.
+    pub place: bool,
+    /// Zoom.
+    pub zoom: bool,
+}
+
+impl Keys {
+    /// The keys as the protocol packs them, in the order of
+    /// `get_player_control_bits`: up, down, left, right, jump, aux1, sneak,
+    /// dig, place, zoom, from bit 0.
+    #[must_use]
+    pub fn bits(&self) -> u32 {
+        [
+            self.up, self.down, self.left, self.right, self.jump, self.aux1, self.sneak, self.dig,
+            self.place, self.zoom,
+        ]
+        .iter()
+        .zip(0..)
+        .fold(0, |bits, (&on, bit)| bits | (u32::from(on) << bit))
+    }
+
+    /// The keys a player holds to walk as `input` says while looking toward
+    /// `yaw` (in degrees, as Luanti measures it): the direction keys for the
+    /// way it walks relative to its look, a diagonal holding two, and jump,
+    /// sneak and aux1 as `input` has them. Dig, place and zoom stay off.
+    #[must_use]
+    pub fn for_walk(input: &physics::WalkInput, yaw: f32) -> Self {
+        // how far to the left of the look it walks, from -180 to 180
+        let turn = (input.heading - yaw + 180.0).rem_euclid(360.0) - 180.0;
+        let moving = input.speed > 0.0;
+        Self {
+            up: moving && turn.abs() < 67.5,
+            down: moving && turn.abs() > 112.5,
+            left: moving && turn > 22.5 && turn < 157.5,
+            right: moving && turn < -22.5 && turn > -157.5,
+            jump: input.jump,
+            aux1: input.aux1,
+            sneak: input.sneak,
+            ..Self::default()
+        }
+    }
+}
+
 /// Why the player could not be walked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -890,6 +956,8 @@ pub struct Session<A> {
     collision_cache: HashMap<(u16, u8), CachedNode>,
     /// What [`walk`](Session::walk) knows about the surroundings between calls.
     walk_state: physics::BodyState,
+    /// The keys the player holds, which every report carries.
+    held: Keys,
     /// What attacks, as far as it has been seen.
     pub(crate) hostility: Hostility,
     /// A fall was reported and the server has not answered with the health.
@@ -981,6 +1049,7 @@ impl<A: AuthProvider> Session<A> {
             formspec_prepend: String::new(),
             collision_cache: HashMap::new(),
             walk_state: physics::BodyState::default(),
+            held: Keys::default(),
             hostility: Hostility::default(),
             fall_reported: false,
             last_prune_block: None,
@@ -1196,7 +1265,7 @@ impl<A: AuthProvider> Session<A> {
             speed: scale(self.player.speed()),
             pitch: self.player.pitch(),
             yaw: self.player.yaw(),
-            keys: 0,
+            keys: self.held.bits(),
             fov: self.player.fov(),
             wanted_range: self.player.view_range(),
             camera_inverted: false,
@@ -1340,6 +1409,19 @@ impl<A: AuthProvider> Session<A> {
     /// included), it sets the look as well, so set it again after.
     pub fn set_look(&mut self, pitch: f32, yaw: f32) {
         self.player.set_look(pitch, yaw);
+        self.position_changed();
+    }
+
+    /// The keys the player holds, as the server is told.
+    pub fn held_keys(&self) -> Keys {
+        self.held
+    }
+
+    /// Holds `keys` and reports them; they stay held until changed, here or
+    /// by [`walk`](Self::walk), which holds the keys its input does (but
+    /// keeps dig, place and zoom).
+    pub fn set_held_keys(&mut self, keys: Keys) {
+        self.held = keys;
         self.position_changed();
     }
 
@@ -1830,6 +1912,13 @@ impl<A: AuthProvider> Session<A> {
             self.position_changed();
             return Ok(());
         }
+        let walking = Keys::for_walk(&input, self.player.yaw());
+        self.held = Keys {
+            dig: self.held.dig,
+            place: self.held.place,
+            zoom: self.held.zoom,
+            ..walking
+        };
         let params = self.physics_params();
         let mut body = Body {
             position,
@@ -5052,6 +5141,81 @@ mod tests {
         );
         // 5 reports at 0.09 s apart take 0.36 s
         assert!(t >= ms(350) && t <= ms(370), "{t:?}");
+    }
+
+    /// The keys a `PlayerPos` payload reports.
+    fn keys_report(o: &Outgoing) -> u32 {
+        let mut r = ferris_luanti_proto::wire::Reader::new(&o.payload);
+        assert_eq!(r.u16().unwrap(), 0x23);
+        // skip position (12), speed (12), pitch, yaw
+        r.take(12 + 12 + 4 + 4).unwrap();
+        r.u32().unwrap()
+    }
+
+    #[test]
+    fn the_keys_held_are_reported() {
+        let mut s = ready();
+        feed(&mut s, &move_player(0.0, 0.0, 0.0));
+        s.handle_timeout(ms(0));
+        let first = drain(&mut s);
+        let sent: Vec<u32> = first
+            .iter()
+            .filter(|o| command_of(o) == 0x23)
+            .map(keys_report)
+            .collect();
+        assert_eq!(sent, [0], "none held");
+
+        s.set_held_keys(Keys {
+            sneak: true,
+            jump: true,
+            ..Keys::default()
+        });
+        assert!(s.held_keys().sneak);
+        s.handle_timeout(secs(1));
+        let sent: Vec<u32> = drain(&mut s)
+            .iter()
+            .filter(|o| command_of(o) == 0x23)
+            .map(keys_report)
+            .collect();
+        // jump is bit 4, sneak bit 6
+        assert_eq!(sent, [0b101_0000], "reported at once");
+    }
+
+    #[test]
+    fn walking_holds_the_keys_for_its_direction_as_the_player_looks() {
+        let keys = |heading: f32, yaw: f32| {
+            let k = Keys::for_walk(&WalkInput::new(heading, 1.0), yaw);
+            (k.up, k.down, k.left, k.right)
+        };
+        assert_eq!(keys(0.0, 0.0), (true, false, false, false));
+        assert_eq!(keys(180.0, 0.0), (false, true, false, false));
+        // 90 is toward -x: to the left of a player looking toward +z
+        assert_eq!(keys(90.0, 0.0), (false, false, true, false));
+        assert_eq!(keys(270.0, 0.0), (false, false, false, true));
+        assert_eq!(keys(45.0, 0.0), (true, false, true, false));
+        // relative to the look
+        assert_eq!(keys(90.0, 90.0), (true, false, false, false));
+        assert_eq!(keys(0.0, 270.0), (false, false, true, false));
+        // standing still holds none
+        let still = Keys::for_walk(&WalkInput::new(0.0, 0.0), 0.0);
+        assert_eq!(still, Keys::default());
+        // and the others come from the input
+        let input = WalkInput::new(0.0, 0.0).with_sneak(true).with_jump(true);
+        let k = Keys::for_walk(&input, 0.0);
+        assert!(k.sneak && k.jump && !k.aux1);
+        let all = Keys {
+            up: true,
+            down: true,
+            left: true,
+            right: true,
+            jump: true,
+            aux1: true,
+            sneak: true,
+            dig: true,
+            place: true,
+            zoom: true,
+        };
+        assert_eq!(all.bits(), 0b11_1111_1111);
     }
 
     #[test]

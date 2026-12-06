@@ -5,6 +5,7 @@ use ferris_luanti_proto::text::{translate_without_catalog, unescape_enriched};
 
 pub mod armor;
 pub mod i3;
+pub mod logistica;
 pub mod sbz_ui;
 pub mod unified_inventory;
 
@@ -119,6 +120,8 @@ pub enum ModError {
     NoItem,
     /// There is no free slot to move the item to.
     NoRoom,
+    /// The slot still holds items, so it cannot be changed.
+    NotEmpty,
 }
 
 impl std::fmt::Display for ModError {
@@ -129,6 +132,7 @@ impl std::fmt::Display for ModError {
             Self::NoRecipe => "there is no recipe",
             Self::NoItem => "the item is not there",
             Self::NoRoom => "there is no free slot",
+            Self::NotEmpty => "the slot still holds items",
         })
     }
 }
