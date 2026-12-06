@@ -851,22 +851,22 @@ if core.get_modpath("techage") then
 		end,
 	})
 
-	-- A stone floor in the air, further along each call, cleared above, from
-	-- (x-1, y-1, z-1) to (x+width, y-1, z+depth); calls `build(at)` once it
+	-- A stone floor in the air, further along each call, cleared 6 nodes
+	-- above, from (x-1, y-1, z-1) to (x+width, y-1, z+depth); calls `build(at)` once it
 	-- is there and reports its corner (x, y, z) as `ferris_test: <what> at`.
 	local floors_built = 0
 	local FLOORS_ORIGIN = vector.new(-60, 20, 0)
 	local function on_a_floor(name, what, width, depth, build)
 		local at = FLOORS_ORIGIN:offset(0, 0, 16 * floors_built)
 		floors_built = floors_built + 1
-		core.emerge_area(at:offset(-2, -2, -2), at:offset(width + 1, 4, depth + 1), function(_, _, calls_remaining)
+		core.emerge_area(at:offset(-2, -2, -2), at:offset(width + 1, 6, depth + 1), function(_, _, calls_remaining)
 			if calls_remaining > 0 then
 				return
 			end
 			for dx = -1, width do
 				for dz = -1, depth do
 					core.set_node(at:offset(dx, -1, dz), { name = "default:stone" })
-					for dy = 0, 3 do
+					for dy = 0, 5 do
 						core.remove_node(at:offset(dx, dy, dz))
 					end
 				end
@@ -891,6 +891,34 @@ if core.get_modpath("techage") then
 				core.place_node(at:offset(2, 0, 0), { name = "techage:ta3_grinder_pas" }, player)
 			end)
 			return true
+		end,
+	})
+
+	-- An empty floor 11 by 11 to build on, such as a charcoal pile with its
+	-- lighter at (x+5, y+1, z+5).
+	core.register_chatcommand("ft_ta_floor", {
+		description = "Make an empty floor to build techage things on, and say where",
+		func = function(name)
+			on_a_floor(name, "techage floor", 11, 11, function() end)
+			return true
+		end,
+	})
+
+	-- Fast-forwards the charcoal pile whose lit lighter is at x y z: it is
+	-- taken to have been lit 20 minutes earlier, and looked at within a
+	-- second, so a whole pile turns to charcoal then.
+	core.register_chatcommand("ft_ta_hurry", {
+		params = "<x> <y> <z>",
+		description = "Make a lit charcoal pile burn out now",
+		func = function(_, param)
+			local pos = core.string_to_pos("(" .. param:gsub(" ", ",") .. ")")
+			if not pos or core.get_node(pos).name ~= "techage:lighter_burn" then
+				return false, "ferris_test: no lit lighter there"
+			end
+			local meta = core.get_meta(pos)
+			meta:set_int("ignite", meta:get_int("ignite") - 1200)
+			core.get_node_timer(pos):start(1)
+			return true, "ferris_test: hurried"
 		end,
 	})
 end

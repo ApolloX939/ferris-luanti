@@ -10,6 +10,11 @@
 //! the client has: techage keeps much of a machine's data on the server
 //! only, but the state, form and lists are in its node metadata.
 
+pub mod iron_age;
+
+use std::collections::HashSet;
+
+use ferris_luanti_proto::message::PointedThing;
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
@@ -20,6 +25,7 @@ use super::{ModError, NODE_FORM, field, flatten, plain, read_in, stacks};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::AuthProvider;
+pub use iron_age::{PilePlan, PileState, charcoal_pile, pile_state};
 
 /// The mods of the techage modpack, whose nodes' names start with theirs.
 const MODPACK: [&str; 10] = [
@@ -328,6 +334,59 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
             .ok_or(ModError::NotAvailable)?;
         let answer = form.press(button).ok_or(ModError::NotAvailable)?;
         self.client.send_node_fields(pos, NODE_FORM, &answer).await
+    }
+
+    /// The charcoal pile whose lighter is (or was) at `pos`. `None` if the
+    /// client sees no lighter or charcoal there.
+    #[must_use]
+    pub fn charcoal_pile(&self, pos: V3s16) -> Option<PileState> {
+        let session = self.client.session();
+        let name = session.node_name(session.world().node(pos)?.content)?;
+        pile_state(name, session.world().metadata(pos))
+    }
+
+    /// Builds `plan` as a player does ([`Client::build`]), lights its
+    /// lighter through the hole with flint and steel, and closes the hole,
+    /// well within the 10 seconds a lit pile has to be whole. The player
+    /// needs all of the plan's items and `fire:flint_and_steel`. Returns
+    /// the pile's state, which is [`PileState::Starting`] until techage
+    /// next looks (within 20 seconds), then [`PileState::Smoking`].
+    pub async fn build_charcoal_pile(&mut self, plan: &PilePlan) -> Result<PileState, ClientError> {
+        let hole: Vec<V3s16> = plan.close.iter().map(|s| s.at).collect();
+        self.client.build(&plan.build, &hole).await?;
+        self.light(plan.lighter, plan.hole()).await?;
+        self.client.build(&plan.close, &[]).await?;
+        self.charcoal_pile(plan.lighter)
+            .ok_or_else(|| ModError::NoAnswer.into())
+    }
+
+    /// Lights the lighter at `pos` with flint and steel, pointing at it from
+    /// the empty node `from`, as a player does, and waits for it to burn
+    /// (a second later). The player walks within reach if it is not.
+    pub async fn light(&mut self, pos: V3s16, from: V3s16) -> Result<(), ClientError> {
+        self.client.wield_item(iron_age::FLINT_AND_STEEL).await?;
+        // and out of the way of the hole, and of what is beyond it
+        let beyond = V3s16 {
+            x: 2 * from.x - pos.x,
+            y: 2 * from.y - pos.y,
+            z: 2 * from.z - pos.z,
+        };
+        let keep_clear = HashSet::from([from, beyond]);
+        self.client.come_within_reach(pos, &keep_clear).await?;
+        self.client
+            .use_item(PointedThing::Node {
+                under: pos,
+                above: from,
+            })
+            .await?;
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                s.world()
+                    .node(pos)
+                    .and_then(|n| s.node_name(n.content))
+                    .is_some_and(|n| n != iron_age::LIGHTER)
+            })
+            .await
     }
 
     /// Waits until the machine at `pos` is as `done` says, as the client

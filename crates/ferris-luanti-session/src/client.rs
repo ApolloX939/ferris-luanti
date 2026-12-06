@@ -27,6 +27,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+pub mod build;
+
 use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_proto::message::DenyReason;
 use tokio::net::ToSocketAddrs;
@@ -82,6 +84,8 @@ pub enum ClientError {
     Help(HelpError),
     /// A mod's form could not be used.
     Mod(ModError),
+    /// Building, or walking to build, stopped. See [`build`].
+    Build(build::BuildError),
 }
 
 impl fmt::Display for ClientError {
@@ -102,6 +106,7 @@ impl fmt::Display for ClientError {
             Self::Closed => write!(f, "the connection ended before the join finished"),
             Self::Help(e) => write!(f, "cannot list commands: {e}"),
             Self::Mod(e) => write!(f, "cannot use the mod: {e}"),
+            Self::Build(e) => write!(f, "cannot build: {e}"),
             Self::ClosedDuringJoin(reason) => {
                 write!(f, "connection closed before the join finished: {reason:?}")
             }
@@ -120,6 +125,7 @@ impl std::error::Error for ClientError {
             Self::Dig(e) => Some(e),
             Self::Help(e) => Some(e),
             Self::Mod(e) => Some(e),
+            Self::Build(e) => Some(e),
             Self::Denied { .. } | Self::Closed => None,
         }
     }

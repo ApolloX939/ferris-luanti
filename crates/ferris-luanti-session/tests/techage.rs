@@ -19,8 +19,10 @@ use std::time::Duration;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
-use ferris_luanti_session::mods::techage::{Machine, MachineState, machine};
-use ferris_luanti_session::session::{Config, Event, MediaPolicy};
+use ferris_luanti_session::mods::techage::{
+    Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
+};
+use ferris_luanti_session::session::{ChatLimits, Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
 
@@ -40,6 +42,13 @@ async fn join(tag: &str) -> TestClient {
     let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
     config.media = MediaPolicy::None;
     config.view_range = 2;
+    // the server's own rate (8 in 10 seconds), with room to spare: a
+    // command over its limit is dropped
+    config.chat = ChatLimits {
+        burst: 4.0,
+        per_second: 0.8,
+        ..ChatLimits::default()
+    };
     let mut client = Client::connect(addr(), config, SrpLogin::new("pw"))
         .await
         .expect("could not reach the techage server; is docker/mods-test running?");
@@ -110,6 +119,12 @@ async fn go_to(client: &mut TestClient, at: V3s16) {
 fn node_at(client: &TestClient, pos: V3s16) -> Option<String> {
     let node = client.session().world().node(pos)?;
     client.session().node_name(node.content).map(str::to_string)
+}
+
+/// The charcoal pile whose lighter is (or was) at `pos`.
+fn pile_at(client: &TestClient, pos: V3s16) -> Option<PileState> {
+    let name = node_at(client, pos)?;
+    pile_state(&name, client.session().world().metadata(pos))
 }
 
 /// `at` moved by `dx`, `dy` and `dz`.
@@ -270,4 +285,84 @@ async fn live_items_go_into_and_come_out_of_a_machine() {
         "{error:?}"
     );
     client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_and_lights_a_charcoal_pile() {
+    let mut client = join("tapile").await;
+    client.send_command("ft_ta_floor", "").await.unwrap();
+    let corner = reported(&mut client, "ferris_test: techage floor at ").await;
+    go_to(&mut client, offset(corner, 0, 0, 0)).await;
+    let lighter = offset(corner, 5, 1, 5);
+    wait_until(&mut client, "the floor", |c| {
+        node_at(c, offset(corner, 10, -1, 10)).as_deref() == Some("default:stone")
+            && node_at(c, offset(lighter, 0, 3, 0)).as_deref() == Some("air")
+    })
+    .await;
+    for (item, count) in [
+        ("default:wood", 26),
+        ("default:dirt", 98),
+        ("techage:lighter", 1),
+        ("fire:flint_and_steel", 1),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    let plan = charcoal_pile(lighter, "default:wood");
+    let state = client.techage().build_charcoal_pile(&plan).await.unwrap();
+    assert!(
+        matches!(state, PileState::Starting | PileState::Smoking),
+        "{state:?}"
+    );
+    for step in plan.build.iter().chain(&plan.close) {
+        let placed = node_at(&client, step.at);
+        let expected = if step.at == lighter {
+            "techage:lighter_burn"
+        } else {
+            step.item.as_str()
+        };
+        assert_eq!(placed.as_deref(), Some(expected), "{step:?}");
+    }
+    // techage finds it whole within 20 seconds
+    wait_until(&mut client, "smoke", |c| {
+        pile_at(c, lighter) == Some(PileState::Smoking)
+    })
+    .await;
+
+    client
+        .send_command(
+            "ft_ta_hurry",
+            &format!("{} {} {}", lighter.x, lighter.y, lighter.z),
+        )
+        .await
+        .unwrap();
+    wait_until(&mut client, "charcoal", |c| {
+        node_at(c, lighter).as_deref() == Some("techage:charcoal")
+    })
+    .await;
+    // the bottom layer of wood is charcoal, the rest is gone, and the dirt
+    // under it has ash on it
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            assert_eq!(
+                node_at(&client, offset(lighter, dx, 0, dz)).as_deref(),
+                Some("techage:charcoal")
+            );
+            for dy in 1..=2 {
+                assert_eq!(
+                    node_at(&client, offset(lighter, dx, dy, dz)).as_deref(),
+                    Some("air")
+                );
+            }
+            assert_eq!(
+                node_at(&client, offset(lighter, dx, -1, dz)).as_deref(),
+                Some("techage:dirt_with_ash")
+            );
+        }
+    }
+    assert_eq!(
+        client.techage().charcoal_pile(lighter),
+        Some(PileState::Charcoal)
+    );
 }
