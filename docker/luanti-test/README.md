@@ -39,6 +39,7 @@ The world is kept in memory, so stopping the server resets it.
 - `/ft_physics fast` doubles your speed and allows the sneak glitch, and `/ft_physics reset` undoes that.
 - `/ft_world` reports the map generator and the map seed.
 - `/ft_find_node <node> [<radius> [<lowest y>]]` makes the map under you, at most `radius` away (48 by default) and down to `lowest y` (-192), and reports the nearest node of that kind that has room to stand within a few nodes, and that place.
+- `/ft_buried <node> <depth> [carve]` makes the map up to 160 nodes around you, between y -400 and -40, and reports the nearest node of that kind with at least `depth` solid nodes (plus two) straight above it, and the top of that rock. With `carve`, it clears the top node and the one over it, so a player can stand in the top and dig down. The mining-sight tests use it.
 
 ## Tests
 

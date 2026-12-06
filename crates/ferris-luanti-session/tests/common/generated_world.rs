@@ -704,3 +704,72 @@ pub(crate) async fn find_node(
         },
     )
 }
+
+/// Asks the test mod for the nearest `node` under at least `depth` nodes of
+/// solid rock (`/ft_buried`), and returns it and the node `depth` above it.
+/// With `carve`, that node and the one over it are made air, for a player to
+/// stand in. The search is from where the player is, which should be a bot
+/// of its own: what it saw of the place stays in its map.
+pub(crate) async fn find_buried(
+    client: &mut TestClient,
+    node: &str,
+    depth: i16,
+    carve: bool,
+) -> (V3s16, V3s16) {
+    let carve = if carve { " carve" } else { "" };
+    client
+        .send_command("ft_buried", &format!("{node} {depth}{carve}"))
+        .await
+        .unwrap();
+    // the answer comes once the server has made the area, which takes a while
+    let line = timeout(Duration::from_secs(180), async {
+        loop {
+            let event = client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("the connection closed");
+            if let Event::Chat { message, .. } = event
+                && message.starts_with("ferris_test: ")
+            {
+                return message;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no answer to /ft_buried {node}"));
+    let line = line
+        .strip_prefix("ferris_test: buried ")
+        .unwrap_or_else(|| panic!("no {node} buried {depth} deep: {line:?}"));
+    let n: Vec<i16> = line
+        .split(|c: char| !(c == '-' || c.is_ascii_digit()))
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let [x, y, z, tx, ty, tz] = n[..] else {
+        panic!("cannot read {line:?}");
+    };
+    (
+        V3s16 { x, y, z },
+        V3s16 {
+            x: tx,
+            y: ty,
+            z: tz,
+        },
+    )
+}
+
+/// Teleports the player to `feet` (into rock, say: the server allows it) and
+/// waits until it is there.
+pub(crate) async fn teleport_to(client: &mut TestClient, feet: V3s16) {
+    client
+        .send_command("teleport", &format!("{},{},{}", feet.x, feet.y, feet.z))
+        .await
+        .unwrap();
+    wait_until(client, "the teleport", |c| {
+        c.session()
+            .player()
+            .position()
+            .is_some_and(|p| cell_of(p) == feet)
+    })
+    .await;
+}

@@ -437,3 +437,72 @@ core.register_chatcommand("ft_find_node", {
 		return true
 	end,
 })
+
+-- Whether a node holds a player up and is not a liquid: rock, in a column.
+local function solid(name)
+	local def = core.registered_nodes[name]
+	return def ~= nil and def.walkable and (def.liquidtype or "none") == "none"
+end
+
+-- Finds the node of a kind nearest the player, BURIED_RADIUS away at most and
+-- between BURIED_LOWEST and BURIED_HIGHEST, with `depth` solid nodes (and two
+-- more) straight above it, and reports it and the node `depth` above it. With
+-- `carve`, it makes that node and the one over it air: a pocket for a player
+-- to start digging down from. For the tests of what a player in rock knows
+-- of what is below.
+local BURIED_RADIUS = 160
+local BURIED_LOWEST = -400
+local BURIED_HIGHEST = -40
+core.register_chatcommand("ft_buried", {
+	params = "<node name> <depth> [carve]",
+	description = "Find a node of a kind under solid rock, and say where",
+	func = function(name, param)
+		local node, depth, carve = param:match("^(%S+)%s+(%d+)%s*(%S*)$")
+		depth = tonumber(depth)
+		local player = core.get_player_by_name(name)
+		if not player or not node or not core.registered_nodes[node] then
+			return false, "ferris_test: no such node or player"
+		end
+		local here = vector.round(player:get_pos())
+		local minp = vector.new(here.x - BURIED_RADIUS, BURIED_LOWEST, here.z - BURIED_RADIUS)
+		local maxp = vector.new(here.x + BURIED_RADIUS, BURIED_HIGHEST, here.z + BURIED_RADIUS)
+		core.emerge_area(minp, maxp:offset(0, depth + 3, 0), function(_, _, calls_remaining)
+			if calls_remaining > 0 then
+				return
+			end
+			-- in layers: the server refuses to search too big an area at once
+			local found = {}
+			for y = minp.y, maxp.y, 16 do
+				local layer = core.find_nodes_in_area(vector.new(minp.x, y, minp.z),
+					vector.new(maxp.x, math.min(y + 15, maxp.y), maxp.z), node)
+				for _, pos in ipairs(layer) do
+					found[#found + 1] = pos
+				end
+			end
+			table.sort(found, function(a, b)
+				return vector.distance(a, here) < vector.distance(b, here)
+			end)
+			for _, pos in ipairs(found) do
+				local buried = true
+				for up = 1, depth + 2 do
+					if not solid(core.get_node(pos:offset(0, up, 0)).name) then
+						buried = false
+						break
+					end
+				end
+				if buried then
+					local top = pos:offset(0, depth, 0)
+					if carve == "carve" then
+						core.set_node(top, { name = "air" })
+						core.set_node(top:offset(0, 1, 0), { name = "air" })
+					end
+					core.chat_send_player(name, ("ferris_test: buried %d %d %d, top %d %d %d")
+						:format(pos.x, pos.y, pos.z, top.x, top.y, top.z))
+					return
+				end
+			end
+			core.chat_send_player(name, ("ferris_test: none buried (%d found)"):format(#found))
+		end)
+		return true
+	end,
+})

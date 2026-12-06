@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::path::PathOptions;
+use ferris_luanti_session::physics::WalkInput;
 use generated_world::*;
 
 #[tokio::test]
@@ -253,4 +254,160 @@ async fn live_a_trunk_dirt_and_coal_are_dug_with_their_tools_and_collected() {
     go_beside(&mut client, coal).await;
     dig_and_collect(&mut client, coal, "default:coal_lump").await;
     client.disconnect().await.unwrap();
+}
+
+/// Puts a new bot in the rock `height` nodes above `target`, looking down,
+/// and says whether its map has `target` a few seconds later.
+async fn known_from_above(target: V3s16, height: i16) -> bool {
+    let mut bot = join("rock").await;
+    teleport_to(
+        &mut bot,
+        V3s16 {
+            y: target.y + height,
+            ..target
+        },
+    )
+    .await;
+    bot.set_look(90.0, 0.0);
+    settle(&mut bot, Duration::from_secs(3)).await;
+    let known = node_at(&bot, target).is_some();
+    bot.disconnect().await.unwrap();
+    known
+}
+
+/// The server sends a player the blocks around it even where solid ground
+/// hides them (only farther ones it holds back): in rock, a bot knows what
+/// is below it some way down.
+async fn buried_is_known_from_above(node: &str) {
+    let mut scout = join("scout").await;
+    let (target, _) = find_buried(&mut scout, node, 64, false).await;
+    scout.disconnect().await.unwrap();
+    println!("{node} at {target:?}, under 64 nodes of rock or more");
+    for height in [8, 32] {
+        assert!(
+            known_from_above(target, height).await,
+            "{node} not known from {height} above"
+        );
+    }
+    assert!(
+        !known_from_above(target, 64).await,
+        "{node} known from 64 above"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_lava_under_rock_is_known_from_32_nodes_above_but_not_64() {
+    buried_is_known_from_above("default:lava_source").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_a_cave_under_rock_is_known_from_32_nodes_above_but_not_64() {
+    buried_is_known_from_above("air").await;
+}
+
+/// A bot digs straight down from 60 nodes above a buried `node`, with a
+/// steel pick, until its map has the node, and says how high above it its
+/// feet were then.
+async fn mine_down_until_known(node: &str) -> i16 {
+    // a scout finds the place, so the miner has seen nothing of it
+    let mut scout = join("scout").await;
+    let (target, top) = find_buried(&mut scout, node, 60, true).await;
+    scout.disconnect().await.unwrap();
+    let mut bot = join("miner").await;
+    teleport_to(&mut bot, top).await;
+    bot.set_look(90.0, 0.0);
+    wield(&mut bot, "default:pick_steel").await;
+    loop {
+        let feet = cell_of(bot.session().player().position().unwrap());
+        let above = feet.y - target.y;
+        if node_at(&bot, target).is_some() {
+            bot.disconnect().await.unwrap();
+            return above;
+        }
+        assert!(
+            above > 2,
+            "{node} still not known with the feet {above} above it"
+        );
+        let below = V3s16 {
+            y: feet.y - 1,
+            ..feet
+        };
+        dig_out(&mut bot, below).await;
+        // drop into the hole
+        for _ in 0..12 {
+            bot.walk(WalkInput::default(), 0.09).unwrap();
+            settle(&mut bot, Duration::from_millis(90)).await;
+        }
+    }
+}
+
+/// Digs `pos` until it is air. The server drops a dig without a word now and
+/// then (seen right after a long server step), so a dig that has not taken
+/// some time after it should have is tried again.
+async fn dig_out(bot: &mut TestClient, pos: V3s16) {
+    for _ in 0..3 {
+        let params = bot.dig(pos).await.unwrap();
+        let wait = Duration::from_secs_f32(params.time) + Duration::from_secs(3);
+        let gone = tokio::time::timeout(wait, async {
+            while node_at(bot, pos).as_deref() != Some("air") {
+                bot.next_event()
+                    .await
+                    .expect("client error")
+                    .expect("the connection closed");
+            }
+        })
+        .await;
+        if gone.is_ok() {
+            return;
+        }
+    }
+    panic!("{pos:?} is still {:?} after three digs", node_at(bot, pos));
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_a_miner_digging_down_knows_of_lava_30_nodes_before_it() {
+    let above = mine_down_until_known("default:lava_source").await;
+    println!("lava known with the feet {above} above it");
+    assert!(above >= 30, "known only {above} above");
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_a_miner_digging_down_knows_of_a_cave_30_nodes_before_it() {
+    let above = mine_down_until_known("air").await;
+    println!("the cave known with the feet {above} above it");
+    assert!(above >= 30, "known only {above} above");
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_ore_inside_rock_is_known() {
+    let mut scout = join("scout").await;
+    let (ore, _) = find_buried(&mut scout, "default:stone_with_iron", 16, false).await;
+    scout.disconnect().await.unwrap();
+    let mut bot = join("ore").await;
+    let feet = V3s16 {
+        y: ore.y + 12,
+        ..ore
+    };
+    teleport_to(&mut bot, feet).await;
+    bot.set_look(90.0, 0.0);
+    settle(&mut bot, Duration::from_secs(3)).await;
+    assert_eq!(
+        node_at(&bot, ore).as_deref(),
+        Some("default:stone_with_iron")
+    );
+    // and it is behind rock: the column from the ore up to the player is solid
+    for y in ore.y + 1..feet.y {
+        let pos = V3s16 { y, ..ore };
+        assert!(
+            walkable(&bot, pos),
+            "{:?} at {pos:?} is not rock",
+            node_at(&bot, pos)
+        );
+    }
+    bot.disconnect().await.unwrap();
 }
