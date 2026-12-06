@@ -210,6 +210,114 @@ fn wet_columns(client: &TestClient, from: V3s16, dx: i16, dz: i16) -> usize {
         .count()
 }
 
+/// The nearest node to `from` that `wanted` picks, at most `radius` away
+/// sideways and at a height in `heights` above it.
+fn nearest(
+    client: &TestClient,
+    from: V3s16,
+    radius: i16,
+    heights: std::ops::RangeInclusive<i16>,
+    wanted: impl Fn(&str) -> bool,
+) -> Option<V3s16> {
+    let mut found: Vec<V3s16> = (-radius..=radius)
+        .flat_map(|dz| (-radius..=radius).map(move |dx| (dx, dz)))
+        .flat_map(|(dx, dz)| {
+            heights.clone().map(move |dy| V3s16 {
+                x: from.x + dx,
+                y: from.y + dy,
+                z: from.z + dz,
+            })
+        })
+        .filter(|&p| node_at(client, p).is_some_and(|n| wanted(&n)))
+        .collect();
+    let distance = |p: &V3s16| {
+        i32::from(p.x - from.x).pow(2)
+            + i32::from(p.y - from.y).pow(2)
+            + i32::from(p.z - from.z).pow(2)
+    };
+    found.sort_by_key(distance);
+    found.first().copied()
+}
+
+/// How many of `name` the player's main list holds.
+fn count_of(client: &TestClient, name: &str) -> u32 {
+    client.session().inventory().list("main").map_or(0, |l| {
+        l.items
+            .iter()
+            .filter(|i| i.name == name)
+            .map(|i| u32::from(i.count))
+            .sum()
+    })
+}
+
+/// Gets one `item` with `/giveme` and holds it.
+async fn wield(client: &mut TestClient, item: &str) {
+    wait_until(client, "the first inventory", |c| {
+        c.session().inventory().list("main").is_some()
+    })
+    .await;
+    let before = count_of(client, item);
+    client.send_command("giveme", item).await.unwrap();
+    wait_until(client, item, |c| count_of(c, item) > before).await;
+    let slot = client
+        .session()
+        .inventory()
+        .list("main")
+        .and_then(|l| l.items.iter().position(|i| i.name == item))
+        .unwrap();
+    assert!(slot < 8, "{item} is not in the hotbar");
+    client
+        .set_wield_index(u16::try_from(slot).unwrap())
+        .await
+        .unwrap();
+    wait_until(client, "the wielded item", |c| {
+        c.session().wielded_item().is_some_and(|i| i.name == item)
+    })
+    .await;
+}
+
+/// Walks to a place near `target`, close enough to dig it, unless the player
+/// already is.
+async fn go_beside(client: &mut TestClient, target: V3s16) {
+    if client.session().in_reach(target) == Ok(Some(true)) {
+        return;
+    }
+    let here = cell_of(client.session().player().position().unwrap());
+    let mut goals: Vec<V3s16> = (-2..=2i16)
+        .flat_map(|dz| (-2..=2i16).map(move |dx| (dx, dz)))
+        .filter(|&d| d != (0, 0))
+        .flat_map(|(dx, dz)| standing_places(client, target.x + dx, target.z + dz, target.y, 2))
+        .collect();
+    goals.sort_by_key(|g| (g.x - here.x).abs() + (g.y - here.y).abs() + (g.z - here.z).abs());
+    for goal in goals {
+        if goal == here {
+            return;
+        }
+        if let Ok(path) = client.find_path(goal, &PathOptions::default()) {
+            let (arrived, _) = follow(client, path, Duration::from_secs(30)).await;
+            assert!(arrived, "never got beside {target:?}");
+            return;
+        }
+    }
+    panic!("no way beside {target:?} from {here:?}");
+}
+
+/// Digs `pos` and waits until it is gone and one more `drop` is in the
+/// inventory.
+async fn dig_and_collect(client: &mut TestClient, pos: V3s16, drop: &str) {
+    let node = node_at(client, pos).unwrap();
+    let before = count_of(client, drop);
+    let params = client
+        .dig(pos)
+        .await
+        .unwrap_or_else(|e| panic!("cannot dig {node} at {pos:?}: {e}"));
+    println!("digging {node} at {pos:?}: {:.2} s", params.time);
+    wait_until(client, &format!("{node} to give {drop}"), |c| {
+        node_at(c, pos).as_deref() == Some("air") && count_of(c, drop) > before
+    })
+    .await;
+}
+
 /// Walks the player along `path` with the library's physics, every 0.09 s as
 /// the server wants positions. Returns whether it got there and how many
 /// times the server moved the player back on the way.
@@ -753,5 +861,49 @@ async fn live_lava_in_a_cave_is_reported_kept_out_of_and_really_hurts() {
         c.session().player().hp().is_some_and(|hp| hp < 20)
     })
     .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_a_trunk_dirt_and_coal_are_dug_with_their_tools_and_collected() {
+    let mut client = join("dig").await;
+    let (x, z) = place_of(&mut client, Place::Forest).await;
+    let feet = land(&mut client, x, z).await;
+
+    // a trunk at the height of the body, chopped with an axe
+    let trunk = nearest(&client, feet, 12, 0..=1, |n| n.ends_with("tree"))
+        .unwrap_or_else(|| panic!("no trunk near {feet:?}"));
+    let wood = node_at(&client, trunk).unwrap();
+    wield(&mut client, "default:axe_stone").await;
+    go_beside(&mut client, trunk).await;
+    dig_and_collect(&mut client, trunk, &wood).await;
+
+    // the forest floor, with a shovel: dirt, with grass or litter on it or
+    // not, gives dirt (earlier runs on this server may have dug the nearest)
+    let here = cell_of(client.session().player().position().unwrap());
+    let floor = nearest(&client, here, 6, -2..=0, |n| n.starts_with("default:dirt"))
+        .unwrap_or_else(|| panic!("no dirt near {here:?}"));
+    wield(&mut client, "default:shovel_stone").await;
+    go_beside(&mut client, floor).await;
+    dig_and_collect(&mut client, floor, "default:dirt").await;
+
+    // coal in a cave, with a pick
+    let (coal, stand) = find_node(&mut client, "default:stone_with_coal", 48, -64).await;
+    client
+        .send_command("teleport", &format!("{},{},{}", stand.x, stand.y, stand.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the coal", |c| {
+        c.session()
+            .player()
+            .position()
+            .is_some_and(|p| cell_of(p) == stand)
+            && node_at(c, coal).as_deref() == Some("default:stone_with_coal")
+    })
+    .await;
+    wield(&mut client, "default:pick_stone").await;
+    go_beside(&mut client, coal).await;
+    dig_and_collect(&mut client, coal, "default:coal_lump").await;
     client.disconnect().await.unwrap();
 }
