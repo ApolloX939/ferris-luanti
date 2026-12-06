@@ -136,6 +136,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 - Check against Minetest Game, simplest and most common (also tends to have additives, like `logistica`, `technic`, `techage`)
   - **done, 2026-12-06** A test server with a generated world (`generated` in `docker/luanti-test`: Luanti's default map generator, a fixed seed, survival). On it, a path over hills is found and walked, the sea drowns and a path keeps out of it, lava in a cave burns and a path keeps out of it, a trunk, dirt and coal are dug with their tools and collected, and a way over hills that only long-term memory knows is found and walked
   - Left: `logistica`, `technic` and `techage`, each on a server of its own (`technic` and `techage` never together), with helpers for their machines
+- Mob mods: `mobs_redo` and every mod on ContentDB that adds mobs with it; `creatura`, `animalia` and the other mods that use it
+  - **done, 2026-12-06** Documented what is hostile to a player, read from each mod's source (`docs/mods/`, listed in `docs/README.md`): 75 mods with mobs, sorted by how `mobs_redo` and `creatura` decide to attack. In `mobs_redo` a mob's `type` does not decide it: many "animals" and "npcs" attack on sight
 
 ### 11. Older servers
 
