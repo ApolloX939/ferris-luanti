@@ -7,6 +7,7 @@ pub mod armor;
 pub mod i3;
 pub mod logistica;
 pub mod sbz_ui;
+pub mod technic;
 pub mod unified_inventory;
 
 /// Text from a form as it reads: translated, without colors.

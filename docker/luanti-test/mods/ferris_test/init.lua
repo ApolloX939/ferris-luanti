@@ -639,6 +639,58 @@ end
 if core.get_modpath("technic") then
 	local RADIATION_ORIGIN = vector.new(-150, 9, 150)
 	local sources_built = 0
+	local TECHNIC_ORIGIN = vector.new(-150, 9, -150)
+	local networks_built = 0
+
+	-- A small LV network for the tests: each call builds a new one, further
+	-- along, placed as by the calling player, and reports its corner. From
+	-- the corner (x, y, z), on the ground: LV cable from x to x+5 along z;
+	-- on top of it (y+1) a switching station at x, a generator burning coal
+	-- at x+1, a battery box at x+2 and a power monitor at x+3; beside it, at
+	-- (x+4, y, z+1), a lamp, which takes 50 EU. With `nofuel` the generator
+	-- has no coal; with `charged` the battery box starts with 20000 EU.
+	-- The player is to stand at (x+2, y, z+4).
+	core.register_chatcommand("ft_technic", {
+		params = "[nofuel] [charged]",
+		description = "Build a new small Technic LV network",
+		func = function(name, param)
+			local player = core.get_player_by_name(name)
+			if not player then
+				return false, "ferris_test: no player"
+			end
+			local options = {}
+			for word in (param or ""):gmatch("%S+") do
+				options[word] = true
+			end
+			local at = TECHNIC_ORIGIN:offset(0, 0, -8 * networks_built)
+			networks_built = networks_built + 1
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(8, 4, 6), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				local function place(dx, dy, dz, node)
+					core.place_node(at:offset(dx, dy, dz), { name = node }, player)
+				end
+				for dx = 0, 5 do
+					place(dx, 0, 0, "technic:lv_cable")
+				end
+				place(1, 1, 0, "technic:lv_generator")
+				if not options.nofuel then
+					core.get_meta(at:offset(1, 1, 0)):get_inventory():set_stack("src", 1, ItemStack("default:coal_lump 10"))
+				end
+				place(2, 1, 0, "technic:lv_battery_box0")
+				if options.charged then
+					core.get_meta(at:offset(2, 1, 0)):set_int("internal_EU_charge", 20000)
+				end
+				place(3, 1, 0, "technic:power_monitor")
+				place(4, 0, 1, "technic:lv_lamp")
+				-- the station last, so it finds the whole network
+				place(0, 1, 0, "technic:switching_station")
+				core.chat_send_player(name, ("ferris_test: technic network at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
 
 	core.register_chatcommand("ft_radiation", {
 		description = "Place a uranium block with lead blocks on its +x side, and say where",

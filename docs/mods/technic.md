@@ -2,8 +2,8 @@
 kind = "mod"
 id = "technic"
 name = "Technic"
-source = "https://github.com/minetest-mods/technic"
-commit = "856ee6a"
+source = "https://github.com/mt-mods/technic"
+commit = "403d7b9"
 tested = true
 
 [entities]
@@ -30,7 +30,7 @@ damage = 6
 
 # Technic
 
-Machines, power and nuclear reactors. Its entities (`technic:damage_entity`, `technic:frame_entity`) are part of how it works, not creatures.
+Machines, power and nuclear reactors. This is `mt-mods/technic`, the maintained one; the older `minetest-mods/technic` reads the same for these hazards, but its power monitor never finds its network. Its entities (`technic:damage_entity`, `technic:frame_entity`) are part of how it works, not creatures.
 
 ## Dangerous nodes
 

@@ -800,6 +800,12 @@ impl<A: AuthProvider> Client<A> {
         crate::mods::logistica::Logistica::new(self)
     }
 
+    /// What the `technic` modpack's machines offer. See
+    /// [`mods::technic`](crate::mods::technic).
+    pub fn technic(&mut self) -> crate::mods::technic::Technic<'_, A> {
+        crate::mods::technic::Technic::new(self)
+    }
+
     /// What the inventory of Skyblock: Zero offers. See
     /// [`mods::sbz_ui`](crate::mods::sbz_ui).
     pub fn sbz_ui(&mut self) -> SbzUi<'_, A> {

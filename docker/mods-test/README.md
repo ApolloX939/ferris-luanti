@@ -24,19 +24,19 @@ git clone --depth 1 https://github.com/OgelGames/fakelib mods/fakelib
 git clone --depth 1 https://github.com/minetest-mods/3d_armor mods/3d_armor
 git clone --depth 1 https://github.com/minetest-mods/i3 mods/i3
 git clone --depth 1 https://github.com/ZenonSeth/logistica mods/logistica
-git clone --depth 1 https://github.com/minetest-mods/technic mods/technic
+git clone --depth 1 https://github.com/mt-mods/technic mods/technic
 git clone --depth 1 https://github.com/mt-mods/pipeworks mods/pipeworks
 git clone --depth 1 https://github.com/mt-mods/basic_materials mods/basic_materials
 git clone --depth 1 https://github.com/mt-mods/xcompat mods/xcompat
 ```
 
-The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) `a4f311c` (`3d_armor`) `9437545` (`i3`), `39bcf68` (`logistica`), `856ee6a` (`technic`), `39d1ba0` (`pipeworks`), `e495002` (`basic_materials`) and `13abe61` (`xcompat`).
+The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) `a4f311c` (`3d_armor`) `9437545` (`i3`), `39bcf68` (`logistica`), `403d7b9` (`technic`), `39d1ba0` (`pipeworks`), `e495002` (`basic_materials`) and `13abe61` (`xcompat`).
 
 On the `logistica` server, the test mod's `/ft_logistica` builds a new small network each time it is called, further along, owned by whoever called it, and reports its corner (see the command in `mods/ferris_test/init.lua` for what is where). Each comes with a Wireless Upgrader beside it, off the network. `/ft_logistica many` adds a second supplier chest and puts 60 more kinds of item in the two, so an access point lists two pages. `/ft_logistica furnace` puts a furnace behind the requester in place of the chest. `/ft_logistica pad` gives you a wireless access pad with 250 range, as one round in a Wireless Upgrader would. They can go together.
 
 It places the controller last, so the network forms around the machines. Logistica starts a mass storage's timer, which pulls the items its slots demand from suppliers, only when a network forms around it: a mass storage placed into a network already there never pulls its demand. The one test that builds its own network, from the player's inventory, does the same, at x -170 beside them.
 
-On the `technic` servers, `/ft_radiation` places a uranium block, further along each time, with lead blocks 2 and 3 nodes from it on its +x side, as high as a player, and reports where the uranium is. The servers take some 15 seconds to start, loading technic.
+On the `technic` servers, `/ft_technic` builds a new small LV network each time it is called, further along, owned by whoever called it, and reports its corner: a switching station, a generator burning coal, a battery box and a power monitor on a line of cable, and a lamp beside it that takes 50 EU (see the command in `mods/ferris_test/init.lua` for what is where). `/ft_technic nofuel` leaves the generator without coal, and `/ft_technic charged` starts the battery box with 20000 EU. `/ft_radiation` places a uranium block, further along each time, with lead blocks 2 and 3 nodes from it on its +x side, as high as a player, and reports where the uranium is. The servers take some 15 seconds to start, loading technic.
 
 Technic's radiation hurts a player only through the `radiation` armor group, which `3d_armor` gives, unless the world's `technic.conf` turns `enable_radiation_protection` off. So it hurts players on `technic-armor`, and none on `technic`.
 

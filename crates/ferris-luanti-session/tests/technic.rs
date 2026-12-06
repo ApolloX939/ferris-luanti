@@ -17,8 +17,12 @@
 
 use std::time::Duration;
 
+use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
+use ferris_luanti_session::mods::technic::{
+    StationStatus, Tier, battery_box, power_monitor, switching_station,
+};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -190,4 +194,148 @@ async fn live_radiation_hurts_from_a_distance_but_not_through_lead_or_far_away()
     for mut client in [open, shielded, far] {
         client.disconnect().await.unwrap();
     }
+}
+
+/// The places in a network the test mod builds (`/ft_technic`), from its
+/// corner.
+struct Network {
+    corner: V3s16,
+}
+
+impl Network {
+    /// A place on the cable line (`dy` 0) or on top of it (`dy` 1).
+    fn at(&self, dx: i16, dy: i16, dz: i16) -> V3s16 {
+        V3s16 {
+            x: self.corner.x + dx,
+            y: self.corner.y + dy,
+            z: self.corner.z + dz,
+        }
+    }
+
+    fn station(&self) -> V3s16 {
+        self.at(0, 1, 0)
+    }
+
+    fn generator(&self) -> V3s16 {
+        self.at(1, 1, 0)
+    }
+
+    fn battery_box(&self) -> V3s16 {
+        self.at(2, 1, 0)
+    }
+
+    fn monitor(&self) -> V3s16 {
+        self.at(3, 1, 0)
+    }
+}
+
+fn node_at(client: &TestClient, pos: V3s16) -> Option<String> {
+    let node = client.session().world().node(pos)?;
+    client.session().node_name(node.content).map(str::to_string)
+}
+
+/// Reads the machine at `pos` with `reader`, from the map the client has.
+fn read<T>(
+    client: &TestClient,
+    pos: V3s16,
+    reader: fn(V3s16, &str, &NodeMetadata) -> Option<T>,
+) -> Option<T> {
+    let name = node_at(client, pos)?;
+    reader(pos, &name, client.session().world().metadata(pos)?)
+}
+
+/// Has the test mod build a new LV network (see `/ft_technic`), goes to
+/// stand by it, and waits for its switching station to be in sight.
+async fn new_network(client: &mut TestClient, options: &str) -> Network {
+    client.send_command("ft_technic", options).await.unwrap();
+    let corner = reported(client, "ferris_test: technic network at ").await;
+    let network = Network { corner };
+    go_to(client, network.at(2, 0, 4)).await;
+    let station = network.station();
+    wait_until(client, "the network", |c| {
+        node_at(c, station).as_deref() == Some("technic:switching_station")
+    })
+    .await;
+    network
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_power_network_is_read_from_the_map() {
+    let mut client = join(Server::Technic, "power").await;
+    let network = new_network(&mut client, "").await;
+
+    // the generator burns coal for 200 EU, the lamp takes 50
+    wait_until(&mut client, "the station to run", |c| {
+        read(c, network.station(), switching_station)
+            .is_some_and(|s| s.reading == Some((200.0, 50.0)))
+    })
+    .await;
+    let station = client
+        .technic()
+        .switching_station(network.station())
+        .unwrap();
+    assert_eq!(station.status, StationStatus::Running, "{station:?}");
+
+    let generator = client.technic().generator(network.generator()).unwrap();
+    assert_eq!(generator.tier, Tier::Lv);
+    assert!(generator.burning, "{generator:?}");
+    assert_eq!(generator.supply, 200);
+    assert!(generator.burn_time > 0 && generator.burn_time <= generator.burn_total);
+    assert_eq!(
+        generator.fuel.as_ref().map(|(name, _)| name.as_str()),
+        Some("default:coal_lump"),
+        "{generator:?}"
+    );
+
+    // the rest charges the battery box
+    let battery = client.technic().battery_box(network.battery_box()).unwrap();
+    assert_eq!((battery.tier, battery.max_charge), (Tier::Lv, 40_000));
+    let start = battery.charge;
+    wait_until(&mut client, "the battery box to charge", |c| {
+        read(c, network.battery_box(), battery_box).is_some_and(|b| b.charge > start)
+    })
+    .await;
+
+    // the monitor writes the station's figures once a second, a few seconds
+    // after it joins the network
+    wait_until(&mut client, "the power monitor", |c| {
+        read(c, network.monitor(), power_monitor).is_some_and(|m| m.reading.is_some())
+    })
+    .await;
+    let monitor = client.technic().power_monitor(network.monitor()).unwrap();
+    assert_eq!(monitor.reading, Some((200.0, 50.0)), "{monitor:?}");
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_battery_box_keeps_a_lamp_lit_without_fuel() {
+    let mut client = join(Server::Technic, "battery").await;
+    let network = new_network(&mut client, "nofuel charged").await;
+
+    wait_until(&mut client, "the station to run", |c| {
+        read(c, network.station(), switching_station)
+            .is_some_and(|s| s.status == StationStatus::Running)
+    })
+    .await;
+    let station = client
+        .technic()
+        .switching_station(network.station())
+        .unwrap();
+    assert_eq!(station.reading, Some((0.0, 50.0)), "{station:?}");
+    let generator = client.technic().generator(network.generator()).unwrap();
+    assert!(
+        !generator.burning && generator.fuel.is_none(),
+        "{generator:?}"
+    );
+
+    let battery = client.technic().battery_box(network.battery_box()).unwrap();
+    assert!(battery.supply > 0, "{battery:?}");
+    let start = battery.charge;
+    wait_until(&mut client, "the battery box to run down", |c| {
+        read(c, network.battery_box(), battery_box).is_some_and(|b| b.charge < start)
+    })
+    .await;
+    client.disconnect().await.unwrap();
 }
