@@ -121,6 +121,16 @@ pub const AUTOCRAFTING_UPGRADE: &str = "logistica:autocrafting_upgrade";
 /// ingredients the network lacks.
 pub const RECURSIVE_UPGRADE: &str = "logistica:autocrafting_recursive_upgrade";
 
+/// The wireless access pad: a tool that opens the access point it is synced
+/// to from afar, within its range.
+pub const WIRELESS_ACCESS_PAD: &str = "logistica:wireless_access_pad";
+
+/// A pad's item metadata fields for its range, in nodes, and the access
+/// point it is synced to, as `l_<x>,<y>,<z>`.
+const PAD_RANGE: &str = "log_range";
+const PAD_ACCESS_POINT: &str = "logacptps";
+const POSITION_PREFIX: &str = "l_";
+
 /// An access point's list for its crafting upgrade, one slot.
 const AP_UPGRADE_LIST: &str = "ac_upg";
 
@@ -373,6 +383,49 @@ pub struct AccessPoint {
     pub error: Option<String>,
     /// The detached inventory the items are listed in.
     inventory: String,
+}
+
+/// A wireless access pad the player has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pad {
+    /// The slot of the player's main list it is in, counting from 0.
+    pub slot: u32,
+    /// How far from the access point it works, in nodes: 0 until a Wireless
+    /// Upgrader gives it range, and it does nothing until then.
+    pub range: u32,
+    /// The access point it opens, if it is synced to one.
+    pub synced_to: Option<V3s16>,
+}
+
+/// Reads a wireless access pad from its stack, in slot `slot`. `None` if
+/// the stack is not a pad.
+#[must_use]
+pub fn pad(slot: u32, stack: &ItemStack) -> Option<Pad> {
+    if stack.name != WIRELESS_ACCESS_PAD {
+        return None;
+    }
+    let field = |name: &str| {
+        stack
+            .metadata
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+    };
+    let synced_to = field(PAD_ACCESS_POINT)
+        .and_then(|t| t.strip_prefix(POSITION_PREFIX))
+        .and_then(|t| {
+            let mut n = t.split(',').map(|n| n.trim().parse::<i16>().ok());
+            let pos = V3s16 {
+                x: n.next()??,
+                y: n.next()??,
+                z: n.next()??,
+            };
+            n.next().is_none().then_some(pos)
+        });
+    Some(Pad {
+        slot,
+        range: field(PAD_RANGE).and_then(|v| v.parse().ok()).unwrap_or(0),
+        synced_to,
+    })
 }
 
 /// Which way to go through a crafting tab's results, an item's recipes, or
@@ -1505,6 +1558,23 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         requester(pos, self.client.session().world().metadata(pos)?)
     }
 
+    /// The wireless access pads in the player's main list.
+    #[must_use]
+    pub fn pads(&self) -> Vec<Pad> {
+        self.client
+            .session()
+            .inventory()
+            .list("main")
+            .map(|l| {
+                l.items
+                    .iter()
+                    .zip(0..)
+                    .filter_map(|(stack, slot)| pad(slot, stack))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The crafting upgrade in the access point at `pos`, from the map the
     /// client has: [`AUTOCRAFTING_UPGRADE`] or [`RECURSIVE_UPGRADE`]. `None`
     /// if it has none, or the client has no access point there.
@@ -2383,6 +2453,37 @@ mod tests {
         let without = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
             label[10.1,3.0;Insert Recursive Crafting Upgrade to enable]";
         assert!(!crafting_tab(pos, without, |_| None).unwrap().recursive);
+    }
+
+    #[test]
+    fn a_pads_item_metadata_gives_its_range_and_access_point() {
+        let mut stack = ItemStack::new(WIRELESS_ACCESS_PAD, 1);
+        assert_eq!(
+            pad(3, &stack),
+            Some(Pad {
+                slot: 3,
+                range: 0,
+                synced_to: None
+            })
+        );
+        for (field, value) in [("log_range", "500"), ("logacptps", "l_-12,9,340")] {
+            stack
+                .metadata
+                .insert(field.to_string(), value.as_bytes().to_vec());
+        }
+        assert_eq!(
+            pad(0, &stack),
+            Some(Pad {
+                slot: 0,
+                range: 500,
+                synced_to: Some(V3s16 {
+                    x: -12,
+                    y: 9,
+                    z: 340
+                })
+            })
+        );
+        assert!(pad(0, &ItemStack::new("default:stick", 1)).is_none());
     }
 
     #[test]

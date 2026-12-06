@@ -20,7 +20,7 @@ use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
     AUTOCRAFTING_UPGRADE, AccessPoint, CraftingTab, Filter, MassStorage, PageTurn,
-    RECURSIVE_UPGRADE, ShownRecipe, SlotSettings, Sort, Step, mass_storage,
+    RECURSIVE_UPGRADE, ShownRecipe, SlotSettings, Sort, Step, WIRELESS_ACCESS_PAD, mass_storage,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -1165,6 +1165,23 @@ async fn live_an_access_point_crafts_what_a_recipe_lacks_first() {
     let tab = show_recipe(&mut client, &tab, "default torch", "default:torch").await;
     let tab = client.logistica().check_recursive(&tab).await.unwrap();
     assert!(tab.plan[0].starts_with("NOT ENOUGH FOR: "), "{tab:?}");
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_wireless_access_pad_is_read_from_the_inventory() {
+    let mut client = join("pad").await;
+    assert!(client.logistica().pads().is_empty());
+    new_network(&mut client, "pad").await;
+    wait_until(&mut client, "the pad", |c| {
+        count_of(c, WIRELESS_ACCESS_PAD) == 1
+    })
+    .await;
+    let pads = client.logistica().pads();
+    assert_eq!(pads.len(), 1, "{pads:?}");
+    assert_eq!(pads[0].slot, slot_of(&client, WIRELESS_ACCESS_PAD));
+    assert_eq!((pads[0].range, pads[0].synced_to), (250, None));
     client.disconnect().await.unwrap();
 }
 

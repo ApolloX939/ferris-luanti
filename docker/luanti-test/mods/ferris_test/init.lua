@@ -467,9 +467,10 @@ if core.get_modpath("logistica") then
 	local networks_built = 0
 
 	core.register_chatcommand("ft_logistica", {
-		params = "[many] [furnace]",
+		params = "[many] [furnace] [pad]",
 		description = "Build a new small Logistica network; with many, 60 more kinds of item in a second supplier; "
-			.. "with furnace, a furnace for the requester to fill instead of a chest",
+			.. "with furnace, a furnace for the requester to fill instead of a chest; "
+			.. "with pad, a wireless access pad with 250 range for you",
 		func = function(name, param)
 			local player = core.get_player_by_name(name)
 			if not player then
@@ -545,6 +546,14 @@ if core.get_modpath("logistica") then
 				end
 
 				place(0, 0, "logistica:simple_controller")
+				if options.pad then
+					-- what one round in a Wireless Upgrader gives a new pad
+					local pad = ItemStack("logistica:wireless_access_pad")
+					local pad_meta = pad:get_meta()
+					pad_meta:set_int(logistica.tools.wap.meta_range_key, 250)
+					pad_meta:set_string("description", logistica.tools.wap.get_description_with_range(250))
+					player:get_inventory():add_item("main", pad)
+				end
 				core.chat_send_player(name, ("ferris_test: logistica network at %d %d %d"):format(at.x, at.y, at.z))
 			end)
 			return true
