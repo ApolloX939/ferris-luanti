@@ -86,6 +86,21 @@ const TARGET_LIST: &str = "demtarlist";
 /// The metadata field a machine is on in, when it is `1`.
 const ON_FIELD: &str = "logonoff";
 
+/// The name of a mass storage's form, and of the form for one of its slots.
+const STORAGE_FORM: &str = "mass_storage_formspec";
+const SLOT_FORM: &str = "mass_storage_slot_config";
+
+/// The prefix of a mass storage's form buttons that open a slot's form;
+/// `cfg_slot_1` is the first.
+const CONFIGURE_SLOT: &str = "cfg_slot_";
+
+/// A slot form's fields for the reserve and the demand, its checkbox for
+/// crafting suppliers, and its button that saves them.
+const RESERVE_FIELD: &str = "reserve";
+const DEMAND_FIELD: &str = "demand";
+const DEMAND_CRAFTING_FIELD: &str = "demand_crafting";
+const SAVE_SLOT: &str = "save";
+
 /// A mass storage's list of the item each slot holds, one of each; its list
 /// of what it holds; and its list of upgrades.
 const RESERVED_LIST: &str = "filter";
@@ -297,6 +312,19 @@ pub struct MassStorage {
     pub front_image: Option<u32>,
     /// Its upgrade slots, in order: the upgrade in each, if any.
     pub upgrades: Vec<Option<String>>,
+}
+
+/// What one of a mass storage's slots is set to, to change it with
+/// [`Logistica::set_storage_slot`]. The mass storage keeps a reserve or
+/// demand of at most its capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotSettings {
+    /// How many the network leaves in the slot.
+    pub reserve: u32,
+    /// How many to pull from suppliers, 0 for none.
+    pub demand: u32,
+    /// Whether to pull from suppliers that craft too.
+    pub demand_crafting: bool,
 }
 
 /// The text of the metadata field `name`, if it has one.
@@ -664,6 +692,59 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         mass_storage(pos, self.client.session().world().metadata(pos)?)
     }
 
+    /// Sets slot `slot` (from 0) of the mass storage at `pos` to `settings`,
+    /// through its slot's form. Opens it (with a right click, so it must be
+    /// in reach) and waits until the client sees the change.
+    /// [`ModError::NotAvailable`] if the client has no mass storage there.
+    pub async fn set_storage_slot(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        settings: SlotSettings,
+    ) -> Result<MassStorage, ClientError> {
+        let capacity = self
+            .mass_storage(pos)
+            .ok_or(ModError::NotAvailable)?
+            .capacity;
+        let reserve = settings.reserve.min(capacity);
+        let demand = settings.demand.min(capacity);
+        self.open(pos, STORAGE_FORM).await?;
+        let button = format!("{CONFIGURE_SLOT}{}", slot + 1);
+        self.send(STORAGE_FORM, &[(&button, String::new())]).await?;
+        self.client
+            .shown_form(SLOT_FORM, ReplyTiming::default(), |_| true)
+            .await?;
+        let fields = [
+            (SAVE_SLOT, String::new()),
+            (RESERVE_FIELD, reserve.to_string()),
+            (DEMAND_FIELD, demand.to_string()),
+            (DEMAND_CRAFTING_FIELD, settings.demand_crafting.to_string()),
+        ];
+        self.send(SLOT_FORM, &fields).await?;
+        self.wait_for(pos, mass_storage, |s| {
+            let s = &s.slots[slot as usize];
+            (s.reserve, s.demand, s.demand_crafting) == (reserve, demand, settings.demand_crafting)
+        })
+        .await
+    }
+
+    /// Waits until the machine at `pos`, as `read` reads its metadata, is as
+    /// `done` says, as the client sees it, at most [`ReplyTiming::limit`].
+    async fn wait_for<T>(
+        &mut self,
+        pos: V3s16,
+        read: fn(V3s16, &NodeMetadata) -> Option<T>,
+        done: impl Fn(&T) -> bool,
+    ) -> Result<T, ClientError> {
+        let read = |s: &crate::session::Session<A>| read(pos, s.world().metadata(pos)?);
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                read(s).is_some_and(|m| done(&m))
+            })
+            .await?;
+        read(self.client.session()).ok_or_else(|| ModError::NotAvailable.into())
+    }
+
     /// Sets slot `slot` (from 0) of the requester at `pos` to keep `amount`
     /// in its target: of the item in slot `from` of the player's main list,
     /// which the player keeps, or with `from` `None` of the item the slot
@@ -692,7 +773,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             ),
             None => None,
         };
-        self.open_requester(pos).await?;
+        self.open(pos, REQUESTER_FORM).await?;
         if let Some(from) = from {
             let action = InventoryAction::Move {
                 count: 1,
@@ -708,8 +789,8 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let amount = amount.min(9999);
         let field = format!("{REQUEST_AMOUNT}{}", slot + 1);
         let fields = [(SAVE_REQUESTS, String::new()), (&field, amount.to_string())];
-        self.send_requester(&fields).await?;
-        self.wait_for_requester(pos, |r| {
+        self.send(REQUESTER_FORM, &fields).await?;
+        self.wait_for(pos, requester, |r| {
             let s = &r.slots[slot as usize];
             s.amount == u32::from(amount) && (item.is_none() || s.item == item)
         })
@@ -720,7 +801,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
     /// for nothing there. Opens it, as [`set_request`](Self::set_request)
     /// does.
     pub async fn clear_request(&mut self, pos: V3s16, slot: u32) -> Result<Requester, ClientError> {
-        self.open_requester(pos).await?;
+        self.open(pos, REQUESTER_FORM).await?;
         let action = InventoryAction::MoveSomewhere {
             count: 1,
             from: InventoryLocation::NodeMeta(pos),
@@ -731,9 +812,12 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         };
         self.client.inventory_action(action).await?;
         let field = format!("{REQUEST_AMOUNT}{}", slot + 1);
-        self.send_requester(&[(SAVE_REQUESTS, String::new()), (&field, "0".to_string())])
-            .await?;
-        self.wait_for_requester(pos, |r| {
+        self.send(
+            REQUESTER_FORM,
+            &[(SAVE_REQUESTS, String::new()), (&field, "0".to_string())],
+        )
+        .await?;
+        self.wait_for(pos, requester, |r| {
             r.slots[slot as usize]
                 == Request {
                     item: None,
@@ -753,9 +837,10 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         if let Some(r) = self.requester(pos).filter(|r| r.on == on) {
             return Ok(r);
         }
-        self.open_requester(pos).await?;
-        self.send_requester(&[(ON_OFF, String::new())]).await?;
-        self.wait_for_requester(pos, |r| r.on == on).await
+        self.open(pos, REQUESTER_FORM).await?;
+        self.send(REQUESTER_FORM, &[(ON_OFF, String::new())])
+            .await?;
+        self.wait_for(pos, requester, |r| r.on == on).await
     }
 
     /// Has the requester at `pos` fill the list `list` of the inventory
@@ -766,52 +851,37 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         pos: V3s16,
         list: &str,
     ) -> Result<Requester, ClientError> {
-        self.open_requester(pos).await?;
-        self.send_requester(&[(TARGET_PICKER, list.to_string())])
+        self.open(pos, REQUESTER_FORM).await?;
+        self.send(REQUESTER_FORM, &[(TARGET_PICKER, list.to_string())])
             .await?;
-        self.wait_for_requester(pos, |r| r.target_list == list)
+        self.wait_for(pos, requester, |r| r.target_list == list)
             .await
     }
 
-    /// Right-clicks the requester at `pos`, which the server must have done
-    /// before it takes an answer to the requester's form, and waits for its
-    /// form.
-    async fn open_requester(&mut self, pos: V3s16) -> Result<(), ClientError> {
+    /// Right-clicks the machine at `pos`, which the server must have done
+    /// before it takes an answer to the machine's form, and waits for its
+    /// form, `form`.
+    async fn open(&mut self, pos: V3s16, form: &str) -> Result<(), ClientError> {
         let above = V3s16 {
             y: pos.y + 1,
             ..pos
         };
         self.client.place(pos, above).await?;
         self.client
-            .shown_form(REQUESTER_FORM, ReplyTiming::default(), |_| true)
+            .shown_form(form, ReplyTiming::default(), |_| true)
             .await?;
         Ok(())
     }
 
-    async fn send_requester(&mut self, fields: &[(&str, String)]) -> Result<(), ClientError> {
+    /// Answers the form `form` with `fields`.
+    async fn send(&mut self, form: &str, fields: &[(&str, String)]) -> Result<(), ClientError> {
         let fields = fields
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect();
         self.client
-            .send_form_fields(REQUESTER_FORM, &Submission { fields })
+            .send_form_fields(form, &Submission { fields })
             .await
-    }
-
-    /// Waits until the requester at `pos` is as `done` says, as the client
-    /// sees it, at most [`ReplyTiming::limit`].
-    async fn wait_for_requester(
-        &mut self,
-        pos: V3s16,
-        done: impl Fn(&Requester) -> bool,
-    ) -> Result<Requester, ClientError> {
-        let read = |s: &crate::session::Session<A>| requester(pos, s.world().metadata(pos)?);
-        self.client
-            .wait_until(ReplyTiming::default().limit, |s| {
-                read(s).is_some_and(|r| done(&r))
-            })
-            .await?;
-        read(self.client.session()).ok_or_else(|| ModError::NotAvailable.into())
     }
 
     /// Sends `ask` to the access point `ap` shows, which answers with its

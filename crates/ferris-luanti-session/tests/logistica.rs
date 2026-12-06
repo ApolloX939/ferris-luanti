@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
-use ferris_luanti_session::mods::logistica::{AccessPoint, Filter, PageTurn, Sort, mass_storage};
+use ferris_luanti_session::mods::logistica::{
+    AccessPoint, Filter, PageTurn, SlotSettings, Sort, mass_storage,
+};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -486,6 +488,82 @@ async fn live_a_mass_storage_is_read_from_the_map() {
     );
     assert_eq!(storage.front_image, None);
     assert_eq!(storage.upgrades, [None, None, None, None]);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_mass_storage_slot_keeps_its_reserve_from_a_requester() {
+    let mut client = join("reserve").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+
+    // leave 45 of the 50 cobble
+    let settings = SlotSettings {
+        reserve: 45,
+        demand: 7,
+        demand_crafting: true,
+    };
+    let storage = client
+        .logistica()
+        .set_storage_slot(pos, 0, settings)
+        .await
+        .unwrap();
+    let slot = &storage.slots[0];
+    assert_eq!(
+        (slot.reserve, slot.demand, slot.demand_crafting),
+        (45, 7, true),
+        "{storage:?}"
+    );
+
+    // a requester asking for 10 gets only the 5 over the reserve
+    client
+        .send_command("giveme", "default:cobble")
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cobble", |c| {
+        count_of(c, "default:cobble") == 1
+    })
+    .await;
+    let requester = network.requester();
+    let from = slot_of(&client, "default:cobble");
+    client
+        .logistica()
+        .set_request(requester, 0, Some(from), 10)
+        .await
+        .unwrap();
+    client
+        .logistica()
+        .set_requester_on(requester, true)
+        .await
+        .unwrap();
+    let chest = network.target();
+    wait_until(&mut client, "the chest to fill", |c| {
+        held(c, chest, "main", "default:cobble") == 5
+    })
+    .await;
+    // and no more, after a few of the requester's turns
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let storage = client.logistica().mass_storage(pos).unwrap();
+    assert_eq!(storage.slots[0].count, 45);
+    assert_eq!(held(&client, chest, "main", "default:cobble"), 5);
+
+    // a reserve or demand past the capacity is the capacity
+    let settings = SlotSettings {
+        reserve: 5000,
+        demand: 0,
+        demand_crafting: false,
+    };
+    let storage = client
+        .logistica()
+        .set_storage_slot(pos, 0, settings)
+        .await
+        .unwrap();
+    let slot = &storage.slots[0];
+    assert_eq!(
+        (slot.reserve, slot.demand, slot.demand_crafting),
+        (1024, 0, false)
+    );
     client.disconnect().await.unwrap();
 }
 
