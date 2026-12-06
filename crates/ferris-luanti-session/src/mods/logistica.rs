@@ -18,7 +18,9 @@
 //! each slot is set to one item and holds only that. Its metadata gives what
 //! each slot holds, how many the network must leave in it (its reserve) and
 //! how many it pulls from suppliers (its demand), and its upgrades, so
-//! [`Logistica::mass_storage`] reads it without opening it.
+//! [`Logistica::mass_storage`] reads it without opening it. Changing what
+//! a slot holds or is set to, storing and taking items, picking the slot its
+//! front shows, and its upgrades use its form and inventory.
 //!
 //! Each method right-clicks a machine or answers its form and waits for the
 //! server's new form, at most [`ReplyTiming::limit`]. Events read meanwhile
@@ -100,6 +102,20 @@ const RESERVE_FIELD: &str = "reserve";
 const DEMAND_FIELD: &str = "demand";
 const DEMAND_CRAFTING_FIELD: &str = "demand_crafting";
 const SAVE_SLOT: &str = "save";
+
+/// The prefix of a mass storage's form buttons that pick the slot its
+/// front shows, or with the one picked, none; `ico1` is the first.
+const PICK_FRONT_IMAGE: &str = "ico";
+
+/// The prefix of a mass storage's form buttons that open the form to swap
+/// an upgrade, `swap_upg_1` the first; that form's name; and its slot to put
+/// the new upgrade in.
+const SWAP_UPGRADE: &str = "swap_upg_";
+const SWAP_FORM: &str = "mass_storage_swap_formspec";
+const SWAP_LIST: &str = "upgrade_swap";
+
+/// The field a form is answered with when it is closed.
+const QUIT: &str = "quit";
 
 /// A mass storage's slot to put items in, which it moves to the slot for
 /// them, and its form button that puts in all the player has a slot for.
@@ -723,16 +739,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let item = self.main_item(from)?;
         self.empty_storage_slot(pos, slot)?;
         self.open(pos, STORAGE_FORM).await?;
-        let action = InventoryAction::Move {
-            count: 1,
-            from: InventoryLocation::CurrentPlayer,
-            from_list: "main".to_string(),
-            from_index: from,
-            to: InventoryLocation::NodeMeta(pos),
-            to_list: RESERVED_LIST.to_string(),
-            to_index: slot,
-        };
-        self.client.inventory_action(action).await?;
+        self.move_one_in(pos, from, RESERVED_LIST, slot).await?;
         self.wait_for(pos, mass_storage, |s| {
             s.slots[slot as usize].item.as_deref() == Some(item.as_str())
         })
@@ -861,6 +868,150 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             .await
     }
 
+    /// Has the mass storage at `pos` show the item of slot `slot` (from 0)
+    /// on its front, or with `None` no item. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does, unless it already
+    /// shows that, and closes it, which is when the front changes.
+    pub async fn set_front_image(
+        &mut self,
+        pos: V3s16,
+        slot: Option<u32>,
+    ) -> Result<MassStorage, ClientError> {
+        let storage = self.known_storage(pos)?;
+        // the slot already shown, pressed again, shows none
+        let Some(press) = (match (storage.front_image, slot) {
+            (now, wanted) if now == wanted => None,
+            (_, Some(wanted)) => Some(wanted),
+            (Some(now), None) => Some(now),
+            (None, None) => None,
+        }) else {
+            return Ok(storage);
+        };
+        self.open(pos, STORAGE_FORM).await?;
+        let button = format!("{PICK_FRONT_IMAGE}{}", press + 1);
+        self.send(STORAGE_FORM, &[(&button, String::new())]).await?;
+        let storage = self
+            .wait_for(pos, mass_storage, |s| s.front_image == slot)
+            .await?;
+        self.send(STORAGE_FORM, &[(QUIT, "true".to_string())])
+            .await?;
+        Ok(storage)
+    }
+
+    /// Puts the upgrade in slot `from` of the player's main list into
+    /// upgrade slot `slot` (from 0) of the mass storage at `pos`. Opens it,
+    /// as [`set_storage_slot`](Self::set_storage_slot) does, and waits until
+    /// the client sees it there. [`ModError::NoItem`] if slot `from` is
+    /// empty; [`ModError::NotEmpty`] if the upgrade slot holds one. The
+    /// mass storage takes only its upgrades, and one multiplier: else the
+    /// server does not answer, [`ModError::NoAnswer`].
+    pub async fn add_upgrade(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        from: u32,
+    ) -> Result<MassStorage, ClientError> {
+        let item = self.main_item(from)?;
+        if self.upgrade_in(pos, slot)?.is_some() {
+            return Err(ModError::NotEmpty.into());
+        }
+        self.open(pos, STORAGE_FORM).await?;
+        self.move_one_in(pos, from, UPGRADE_LIST, slot).await?;
+        self.wait_for(pos, mass_storage, |s| {
+            s.upgrades[slot as usize].as_deref() == Some(item.as_str())
+        })
+        .await
+    }
+
+    /// Puts the upgrade in slot `from` of the player's main list into
+    /// upgrade slot `slot` (from 0) of the mass storage at `pos` in place of
+    /// the one there, which goes to the player, through its swap form.
+    /// Opens it, as [`set_storage_slot`](Self::set_storage_slot) does.
+    /// [`ModError::NoItem`] if slot `from` or the upgrade slot is empty. The
+    /// server does not answer, [`ModError::NoAnswer`], if the upgrade would
+    /// leave too little room for what a slot holds.
+    pub async fn swap_upgrade(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        from: u32,
+    ) -> Result<MassStorage, ClientError> {
+        let item = self.main_item(from)?;
+        if self.upgrade_in(pos, slot)?.is_none() {
+            return Err(ModError::NoItem.into());
+        }
+        self.open(pos, STORAGE_FORM).await?;
+        let button = format!("{SWAP_UPGRADE}{}", slot + 1);
+        self.send(STORAGE_FORM, &[(&button, String::new())]).await?;
+        self.client
+            .shown_form(SWAP_FORM, ReplyTiming::default(), |_| true)
+            .await?;
+        self.move_one_in(pos, from, SWAP_LIST, 0).await?;
+        self.wait_for(pos, mass_storage, |s| {
+            s.upgrades[slot as usize].as_deref() == Some(item.as_str())
+        })
+        .await
+    }
+
+    /// Takes the upgrade out of upgrade slot `slot` (from 0) of the mass
+    /// storage at `pos`, into the player's main list. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does.
+    /// [`ModError::NoItem`] if the slot is empty. The server does not
+    /// answer, [`ModError::NoAnswer`], if that would leave too little room
+    /// for what a slot holds.
+    pub async fn remove_upgrade(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+    ) -> Result<MassStorage, ClientError> {
+        if self.upgrade_in(pos, slot)?.is_none() {
+            return Err(ModError::NoItem.into());
+        }
+        self.open(pos, STORAGE_FORM).await?;
+        let action = InventoryAction::MoveSomewhere {
+            count: 1,
+            from: InventoryLocation::NodeMeta(pos),
+            from_list: UPGRADE_LIST.to_string(),
+            from_index: slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, mass_storage, |s| s.upgrades[slot as usize].is_none())
+            .await
+    }
+
+    /// The upgrade in upgrade slot `slot` of the mass storage at `pos`.
+    /// [`ModError::NoItem`] if it has no such slot.
+    fn upgrade_in(&self, pos: V3s16, slot: u32) -> Result<Option<String>, ClientError> {
+        self.known_storage(pos)?
+            .upgrades
+            .get(slot as usize)
+            .cloned()
+            .ok_or_else(|| ModError::NoItem.into())
+    }
+
+    /// Moves one item from slot `from` of the player's main list to slot
+    /// `index` of list `list` of the machine at `pos`.
+    async fn move_one_in(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+        list: &str,
+        index: u32,
+    ) -> Result<(), ClientError> {
+        let action = InventoryAction::Move {
+            count: 1,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: from,
+            to: InventoryLocation::NodeMeta(pos),
+            to_list: list.to_string(),
+            to_index: index,
+        };
+        self.client.inventory_action(action).await
+    }
+
     /// The mass storage at `pos`, as the client has it.
     /// [`ModError::NotAvailable`] if the client has no mass storage there.
     fn known_storage(&self, pos: V3s16) -> Result<MassStorage, ClientError> {
@@ -963,16 +1114,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let item = from.map(|from| self.main_item(from)).transpose()?;
         self.open(pos, REQUESTER_FORM).await?;
         if let Some(from) = from {
-            let action = InventoryAction::Move {
-                count: 1,
-                from: InventoryLocation::CurrentPlayer,
-                from_list: "main".to_string(),
-                from_index: from,
-                to: InventoryLocation::NodeMeta(pos),
-                to_list: REQUEST_LIST.to_string(),
-                to_index: slot,
-            };
-            self.client.inventory_action(action).await?;
+            self.move_one_in(pos, from, REQUEST_LIST, slot).await?;
         }
         let amount = amount.min(9999);
         let field = format!("{REQUEST_AMOUNT}{}", slot + 1);

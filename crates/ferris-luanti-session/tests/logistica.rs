@@ -739,6 +739,86 @@ async fn live_items_are_stored_in_and_taken_from_a_mass_storage() {
 
 #[tokio::test]
 #[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_mass_storage_shows_a_slot_on_its_front() {
+    let mut client = join("front").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+
+    let storage = client
+        .logistica()
+        .set_front_image(pos, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(storage.front_image, Some(1), "{storage:?}");
+    // the slot already shown stays shown
+    let storage = client
+        .logistica()
+        .set_front_image(pos, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(storage.front_image, Some(1));
+    let storage = client
+        .logistica()
+        .set_front_image(pos, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(storage.front_image, Some(2));
+    let storage = client.logistica().set_front_image(pos, None).await.unwrap();
+    assert_eq!(storage.front_image, None);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_mass_storage_takes_swaps_and_gives_back_upgrades() {
+    let mut client = join("upgrade").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+    const SILVERIN: &str = "logistica:storage_upgrade_1";
+    const DIAMOND: &str = "logistica:storage_upgrade_2";
+
+    // +512 a slot
+    let from = give_one(&mut client, SILVERIN).await;
+    let storage = client.logistica().add_upgrade(pos, 0, from).await.unwrap();
+    assert_eq!(
+        storage.upgrades[0].as_deref(),
+        Some(SILVERIN),
+        "{storage:?}"
+    );
+    assert_eq!(storage.capacity, 1536);
+    wait_until(&mut client, "the upgrade to go", |c| {
+        count_of(c, SILVERIN) == 0
+    })
+    .await;
+
+    // +1024 in its place, and the first back
+    let from = give_one(&mut client, DIAMOND).await;
+    let storage = client.logistica().swap_upgrade(pos, 0, from).await.unwrap();
+    assert_eq!(storage.upgrades[0].as_deref(), Some(DIAMOND), "{storage:?}");
+    assert_eq!(storage.capacity, 2048);
+    wait_until(&mut client, "the swap", |c| {
+        count_of(c, SILVERIN) == 1 && count_of(c, DIAMOND) == 0
+    })
+    .await;
+
+    // and out
+    let storage = client.logistica().remove_upgrade(pos, 0).await.unwrap();
+    assert_eq!(storage.upgrades[0], None);
+    assert_eq!(storage.capacity, 1024);
+    wait_until(&mut client, "the upgrade back", |c| {
+        count_of(c, DIAMOND) == 1
+    })
+    .await;
+    let error = client.logistica().remove_upgrade(pos, 0).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_a_requester_fills_the_list_it_is_set_to() {
     let mut client = join("fuel").await;
     let network = new_network(&mut client, "furnace").await;
