@@ -896,6 +896,32 @@ impl<A: AuthProvider> Client<A> {
         }
     }
 
+    /// Reads events until a chat message comes that `read` makes something
+    /// of, and returns that. Every event read, the message included, still
+    /// comes from [`next_event`](Self::next_event). Call it after whatever
+    /// makes the server answer in chat.
+    pub(crate) async fn chat_answer<T>(
+        &mut self,
+        timing: ReplyTiming,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, ClientError> {
+        let limit = Instant::now() + timing.limit;
+        loop {
+            let event = timeout_at(limit, self.read_event()).await;
+            let Some(event) = event.map_err(|_| ModError::NoAnswer)?? else {
+                return Err(ModError::NoAnswer.into());
+            };
+            let found = match &event {
+                Event::Chat { message, .. } => read(message),
+                _ => None,
+            };
+            self.held.push_back(event);
+            if let Some(found) = found {
+                return Ok(found);
+            }
+        }
+    }
+
     /// Answers the inventory form.
     pub(crate) async fn send_inventory_fields(
         &mut self,

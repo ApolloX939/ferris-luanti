@@ -726,4 +726,37 @@ if core.get_modpath("technic") then
 			return true
 		end,
 	})
+
+	-- Ground to prospect, for the tests: each call builds a new slab of
+	-- stone in the air, further along, and reports the place (x, y, z) to
+	-- stand. The slab is from x-6 to x+6, y-8 to y-1 and z-2 to z+2, with a
+	-- gold block in it at (x, y-4, z), under the place, and one on it at
+	-- (x+2, y, z) to point a prospector at. Nothing else is gold, so a
+	-- prospector looking down from (x+5, y-1, z) finds none.
+	local PROSPECT_ORIGIN = vector.new(-120, 40, 0)
+	local slabs_built = 0
+
+	core.register_chatcommand("ft_prospect", {
+		description = "Build a slab of stone with a gold block in it, and say where to stand",
+		func = function(name)
+			local at = PROSPECT_ORIGIN:offset(0, 0, 20 * slabs_built)
+			slabs_built = slabs_built + 1
+			core.emerge_area(at:offset(-6, -8, -2), at:offset(6, 1, 2), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				for dx = -6, 6 do
+					for dy = -8, -1 do
+						for dz = -2, 2 do
+							core.set_node(at:offset(dx, dy, dz), { name = "default:stone" })
+						end
+					end
+				end
+				core.set_node(at:offset(0, -4, 0), { name = "default:goldblock" })
+				core.set_node(at:offset(2, 0, 0), { name = "default:goldblock" })
+				core.chat_send_player(name, ("ferris_test: prospect at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
 end

@@ -9,15 +9,21 @@
 //! A Mk2 or Mk3 mining drill digs more than one node at a time in some
 //! modes; each mode is an item of its own, its name ending in the mode's
 //! number. [`drill`] reads it and [`Technic::set_drill_mode`] changes it.
+//!
+//! A prospector tells, in chat, whether its target node is in a region in
+//! front of the node it is used on, the way the player looks; one answer in
+//! fifty is wrong. [`Technic::set_prospector`] sets what it looks for and
+//! where, through its form, and [`Technic::prospect`] uses it.
 
 use ferris_luanti_proto::inventory::ItemStack;
 
 use ferris_luanti_proto::message::PointedThing;
+use ferris_luanti_proto::wire::V3s16;
 
 use super::Technic;
 use crate::client::ClientError;
 use crate::command::ReplyTiming;
-use crate::mods::ModError;
+use crate::mods::{ModError, plain};
 use crate::session::{AuthProvider, Session};
 
 /// What a power tool holds, in EU.
@@ -103,6 +109,12 @@ pub fn tool_charge(stack: &ItemStack) -> Option<Charge> {
     Some(Charge { charge, max })
 }
 
+/// The prospector's item.
+const PROSPECTOR: &str = "technic:prospector";
+
+/// The prospector's form, which it shows when it is right-clicked on a node.
+const PROSPECTOR_FORM: &str = "technic:prospector_control";
+
 /// What a mining drill digs with each use. A Mk1 drill digs one node; a
 /// Mk2 has the first four modes, a Mk3 all five.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +184,205 @@ fn drill_with_modes<A: AuthProvider>(session: &Session<A>, slot: u32) -> Option<
     drill(stack).filter(|d| d.mark > 1)
 }
 
+/// A prospector: it tells whether a kind of node, its target, is in a
+/// region in front of the node it is used on. Its settings are in its item
+/// metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prospector {
+    /// The node it looks for. `None` until it is set.
+    pub target: Option<String>,
+    /// How many nodes deep the region goes from the node it is used on, the
+    /// way the player looks: 7, 14 or 21.
+    pub depth: u8,
+    /// How many nodes across the region is, each way: 1, 3 or 7.
+    pub cross_section: u8,
+}
+
+/// What a prospector found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prospect {
+    /// Whether its target is in the region. It is wrong one time in fifty.
+    pub present: bool,
+    /// How many nodes across the region was.
+    pub cross_section: u8,
+    /// How many nodes deep it was.
+    pub depth: u8,
+}
+
+/// The prospector in `stack`. `None` if it holds none.
+#[must_use]
+pub fn prospector(stack: &ItemStack) -> Option<Prospector> {
+    if stack.name != PROSPECTOR {
+        return None;
+    }
+    let text = |key: &str| {
+        stack
+            .metadata
+            .get(key)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .filter(|v| !v.is_empty())
+    };
+    let number = |key: &str, default: u8| {
+        text(key)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    Some(Prospector {
+        target: text("target").map(str::to_string),
+        depth: number("look_depth", 7),
+        cross_section: number("look_radius", 1) * 2 + 1,
+    })
+}
+
+/// What the chat line a prospector answers with says, such as `Gold Block
+/// is present in 3x3x7 region`.
+fn prospect_reply(line: &str) -> Option<Prospect> {
+    let line = plain(line);
+    let (present, region) = [(true, " is present in "), (false, " is absent in ")]
+        .into_iter()
+        .find_map(|(present, words)| Some((present, line.split_once(words)?.1)))?;
+    let mut sizes = region
+        .strip_suffix(" region")?
+        .split('x')
+        .map(|n| n.parse::<u8>().ok());
+    let (Some(Some(across)), Some(Some(up)), Some(Some(depth)), None) =
+        (sizes.next(), sizes.next(), sizes.next(), sizes.next())
+    else {
+        return None;
+    };
+    (across == up).then_some(Prospect {
+        present,
+        cross_section: across,
+        depth,
+    })
+}
+
+/// The prospector in slot `slot` of the player's main list, and its stack.
+fn prospector_in<A: AuthProvider>(
+    session: &Session<A>,
+    slot: u32,
+) -> Option<(Prospector, ItemStack)> {
+    let stack = session.inventory().item("main", slot as usize)?;
+    Some((prospector(stack)?, stack.clone()))
+}
+
+/// The node above `pos`, the face of it a player points at from above.
+fn above(pos: V3s16) -> V3s16 {
+    V3s16 {
+        y: pos.y + 1,
+        ..pos
+    }
+}
+
 impl<A: AuthProvider> Technic<'_, A> {
+    /// Wields slot `slot` of the player's main list, which must be in the
+    /// hotbar.
+    async fn wield(&mut self, slot: u32) -> Result<(), ClientError> {
+        let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
+        self.client.set_wield_index(wield).await
+    }
+
+    /// Sets the prospector in slot `slot` of the player's main list to look
+    /// for the node at `pos`, in a region `depth` (7, 14 or 21) deep and
+    /// `cross_section` (1, 3 or 7) across, as a player does: holding it, they
+    /// right-click the node, which must be in reach, and choose in its form.
+    /// Waits until the client sees each change. The prospector must be in
+    /// the hotbar, else
+    /// [`InteractError::NoSuchSlot`](crate::session::InteractError::NoSuchSlot).
+    /// [`ModError::NoItem`] if the slot holds no prospector;
+    /// [`ModError::NotAvailable`] if `depth` or `cross_section` is none of
+    /// those, or the node cannot be a target (such as air).
+    pub async fn set_prospector(
+        &mut self,
+        slot: u32,
+        pos: V3s16,
+        depth: u8,
+        cross_section: u8,
+    ) -> Result<Prospector, ClientError> {
+        let (mut current, _) =
+            prospector_in(self.client.session(), slot).ok_or(ModError::NoItem)?;
+        if ![7, 14, 21].contains(&depth) || ![1, 3, 7].contains(&cross_section) {
+            return Err(ModError::NotAvailable.into());
+        }
+        let session = self.client.session();
+        let target = session
+            .world()
+            .node(pos)
+            .and_then(|n| session.node_name(n.content))
+            .ok_or(ModError::NotAvailable)?
+            .to_string();
+        self.wield(slot).await?;
+        let buttons = [
+            (current.target.as_deref() != Some(target.as_str()))
+                .then(|| format!("target_{target}")),
+            (current.depth != depth).then(|| format!("look_depth_{depth}")),
+            (current.cross_section != cross_section)
+                .then(|| format!("look_radius_{}", (cross_section - 1) / 2)),
+        ];
+        // each button closes the form: open it again for the next
+        for button in buttons.into_iter().flatten() {
+            self.client.place(pos, above(pos)).await?;
+            let shown = self
+                .client
+                .shown_form(PROSPECTOR_FORM, ReplyTiming::default(), |_| true)
+                .await?;
+            let mut form = self.client.session().open_form(&shown);
+            let answer = form.press(&button).ok_or(ModError::NotAvailable)?;
+            self.client
+                .send_form_fields(PROSPECTOR_FORM, &answer)
+                .await?;
+            let before = current.clone();
+            self.client
+                .wait_until(ReplyTiming::default().limit, |s| {
+                    prospector_in(s, slot).is_some_and(|(p, _)| p != before)
+                })
+                .await?;
+            (current, _) = prospector_in(self.client.session(), slot).ok_or(ModError::NoItem)?;
+        }
+        Ok(current)
+    }
+
+    /// Uses the prospector in slot `slot` of the player's main list on the
+    /// node at `pos`, which must be in reach: it looks for its target from
+    /// there, the way the player looks, and answers in chat. It takes
+    /// depth × (depth + 1) × cross section² EU of its charge.
+    /// [`ModError::NoItem`] if the slot holds no prospector;
+    /// [`ModError::NotAvailable`] if it has no target;
+    /// [`ModError::NoCharge`] if it has too little charge.
+    pub async fn prospect(&mut self, slot: u32, pos: V3s16) -> Result<Prospect, ClientError> {
+        let (current, stack) =
+            prospector_in(self.client.session(), slot).ok_or(ModError::NoItem)?;
+        if current.target.is_none() {
+            return Err(ModError::NotAvailable.into());
+        }
+        let depth = u32::from(current.depth);
+        let cost = depth * (depth + 1) * u32::from(current.cross_section).pow(2);
+        let before = tool_charge(&stack).map_or(0, |c| c.charge);
+        if before < cost {
+            return Err(ModError::NoCharge.into());
+        }
+        self.wield(slot).await?;
+        self.client
+            .use_item(PointedThing::Node {
+                under: pos,
+                above: above(pos),
+            })
+            .await?;
+        let found = self
+            .client
+            .chat_answer(ReplyTiming::default(), prospect_reply)
+            .await?;
+        // the charge it took comes after the answer
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                prospector_in(s, slot)
+                    .and_then(|(_, stack)| tool_charge(&stack))
+                    .is_some_and(|c| c.charge < before)
+            })
+            .await?;
+        Ok(found)
+    }
+
     /// Changes the Mk2 or Mk3 drill in slot `slot` of the player's main list
     /// to `mode`, as a player does: holding it and sneaking, each use moves
     /// it on to the next mode. Waits until the client sees each change. The
@@ -190,8 +400,7 @@ impl<A: AuthProvider> Technic<'_, A> {
         if !DrillMode::ALL[..modes].contains(&mode) {
             return Err(ModError::NotAvailable.into());
         }
-        let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
-        self.client.set_wield_index(wield).await?;
+        self.wield(slot).await?;
         // from no mode, one use for each mode up to it
         for _ in 0..=modes {
             if current.mode == Some(mode) {
@@ -314,5 +523,58 @@ mod tests {
         ] {
             assert_eq!(read(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_prospectors_metadata_gives_its_settings() {
+        let mut stack = tool("technic:prospector", 1);
+        assert_eq!(
+            prospector(&stack),
+            Some(Prospector {
+                target: None,
+                depth: 7,
+                cross_section: 3
+            })
+        );
+        for (key, value) in [
+            ("target", "default:goldblock"),
+            ("look_depth", "14"),
+            ("look_radius", "3"),
+        ] {
+            stack
+                .metadata
+                .insert(key.to_string(), value.as_bytes().to_vec());
+        }
+        assert_eq!(
+            prospector(&stack),
+            Some(Prospector {
+                target: Some("default:goldblock".to_string()),
+                depth: 14,
+                cross_section: 7
+            })
+        );
+        assert_eq!(prospector(&tool("technic:battery", 1)), None);
+    }
+
+    #[test]
+    fn a_prospectors_chat_answer_says_what_it_found() {
+        assert_eq!(
+            prospect_reply("Gold Block is present in 3x3x7 region"),
+            Some(Prospect {
+                present: true,
+                cross_section: 3,
+                depth: 7
+            })
+        );
+        assert_eq!(
+            prospect_reply("Iron Ore is absent in 7x7x21 region"),
+            Some(Prospect {
+                present: false,
+                cross_section: 7,
+                depth: 21
+            })
+        );
+        assert_eq!(prospect_reply("Right-click to set target block type"), None);
+        assert_eq!(prospect_reply("<bob> it is present in 3x3x7 regions"), None);
     }
 }

@@ -22,8 +22,9 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
-    BATTERY, Charge, Drill, DrillMode, MachineKind, MachineStatus, StationStatus, Tier,
-    battery_box, drill, machine, power_monitor, switching_station, tool_charge,
+    BATTERY, Charge, Drill, DrillMode, MachineKind, MachineStatus, Prospect, Prospector,
+    StationStatus, Tier, battery_box, drill, machine, power_monitor, switching_station,
+    tool_charge,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -605,5 +606,87 @@ async fn live_a_drills_mode_is_changed_by_sneaking_and_using_it() {
         matches!(error, ClientError::Mod(ModError::NotAvailable)),
         "{error:?}"
     );
+    client.disconnect().await.unwrap();
+}
+
+/// Gives the player a fully charged `tool` and returns its slot.
+async fn give_charged(client: &mut TestClient, tool: &str) -> u32 {
+    // wear 1 is full
+    client
+        .send_command("giveme", &format!("{tool} 1 1"))
+        .await
+        .unwrap();
+    wait_until(client, tool, |c| count_of(c, tool) == 1).await;
+    slot_of(client, tool)
+}
+
+/// Uses the prospector in `slot` on `pos` five times, looking down, and
+/// gives what most of the answers say: one in fifty is wrong.
+async fn prospect_down(client: &mut TestClient, slot: u32, pos: V3s16) -> Prospect {
+    client.set_look(90.0, 0.0);
+    let mut answers = Vec::new();
+    for _ in 0..5 {
+        answers.push(client.technic().prospect(slot, pos).await.unwrap());
+    }
+    let present = answers.iter().filter(|a| a.present).count() >= 3;
+    Prospect {
+        present,
+        ..answers[0]
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_prospector_finds_gold_below_but_not_beside_it() {
+    let mut client = join(Server::Technic, "prospect").await;
+    client.send_command("ft_prospect", "").await.unwrap();
+    let at = reported(&mut client, "ferris_test: prospect at ").await;
+    let offset = |dx: i16, dy: i16| V3s16 {
+        x: at.x + dx,
+        y: at.y + dy,
+        ..at
+    };
+    go_to(&mut client, at).await;
+    let gold = offset(2, 0);
+    wait_until(&mut client, "the slab", |c| {
+        node_at(c, gold).as_deref() == Some("default:goldblock")
+    })
+    .await;
+
+    let slot = give_charged(&mut client, "technic:prospector").await;
+    let set = client
+        .technic()
+        .set_prospector(slot, gold, 7, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        set,
+        Prospector {
+            target: Some("default:goldblock".to_string()),
+            depth: 7,
+            cross_section: 3
+        }
+    );
+
+    // the gold is 3 nodes under the stone below the player
+    let found = prospect_down(&mut client, slot, offset(0, -1)).await;
+    assert_eq!(
+        found,
+        Prospect {
+            present: true,
+            cross_section: 3,
+            depth: 7
+        }
+    );
+    // 5 nodes along, the region 3 across misses it
+    go_to(&mut client, offset(5, 0)).await;
+    let found = prospect_down(&mut client, slot, offset(5, -1)).await;
+    assert!(!found.present, "{found:?}");
+
+    // each use took 7 × 8 × 3² EU, kept in wear: a step of wear is about
+    // 4.6 EU of a prospector's, so technic rounds it a little each time
+    let charge = charge_of(&client, "technic:prospector").unwrap();
+    let used = 300_000 - charge.charge;
+    assert!(used.abs_diff(10 * 504) <= 30, "{charge:?}");
     client.disconnect().await.unwrap();
 }

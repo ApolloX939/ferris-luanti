@@ -123,6 +123,8 @@ pub enum ModError {
     NoRoom,
     /// The slot still holds items, so it cannot be changed.
     NotEmpty,
+    /// The tool has too little charge left for what it is to do.
+    NoCharge,
 }
 
 impl std::fmt::Display for ModError {
@@ -134,6 +136,7 @@ impl std::fmt::Display for ModError {
             Self::NoItem => "the item is not there",
             Self::NoRoom => "there is no free slot",
             Self::NotEmpty => "the slot still holds items",
+            Self::NoCharge => "the tool has too little charge",
         })
     }
 }
