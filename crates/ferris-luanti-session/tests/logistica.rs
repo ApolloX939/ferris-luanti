@@ -1185,6 +1185,51 @@ async fn live_a_wireless_access_pad_is_read_from_the_inventory() {
     client.disconnect().await.unwrap();
 }
 
+/// Builds a network with a ready pad for the player, and gives the pad's
+/// slot.
+async fn network_with_pad(client: &mut TestClient) -> (Network, u32) {
+    let network = new_network(client, "pad").await;
+    wait_until(client, "the pad", |c| count_of(c, WIRELESS_ACCESS_PAD) == 1).await;
+    let slot = slot_of(client, WIRELESS_ACCESS_PAD);
+    (network, slot)
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_wireless_access_pad_syncs_to_an_access_point() {
+    let mut client = join("padsync").await;
+    let (network, slot) = network_with_pad(&mut client).await;
+    let ap = network.access_point();
+
+    let pad = client.logistica().sync_pad(slot, ap).await.unwrap();
+    assert_eq!(pad.synced_to, Some(ap), "{pad:?}");
+    assert_eq!(pad.range, 250);
+    // the player is not left sneaking
+    assert!(!client.session().held_keys().sneak);
+
+    // a new pad has no range, and does nothing
+    client
+        .send_command("giveme", WIRELESS_ACCESS_PAD)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the new pad", |c| {
+        count_of(c, WIRELESS_ACCESS_PAD) == 2
+    })
+    .await;
+    let new = client
+        .logistica()
+        .pads()
+        .into_iter()
+        .find(|p| p.range == 0)
+        .unwrap();
+    let error = client.logistica().sync_pad(new.slot, ap).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_a_requester_fills_the_list_it_is_set_to() {

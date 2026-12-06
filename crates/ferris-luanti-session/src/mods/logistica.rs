@@ -40,13 +40,14 @@ use std::collections::HashMap;
 
 use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
+use ferris_luanti_proto::message::PointedThing;
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
 use super::{ModError, flatten, plain};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
-use crate::session::AuthProvider;
+use crate::session::{AuthProvider, Keys};
 
 /// The name of the access point's form.
 const ACCESS_POINT_FORM: &str = "accesspoint_formspec";
@@ -426,6 +427,11 @@ pub fn pad(slot: u32, stack: &ItemStack) -> Option<Pad> {
         range: field(PAD_RANGE).and_then(|v| v.parse().ok()).unwrap_or(0),
         synced_to,
     })
+}
+
+/// The pad in slot `slot` of the main list of `inventory`, if it is one.
+fn pad_in_slot(inventory: &Inventory, slot: u32) -> Option<Pad> {
+    pad(slot, inventory.list("main")?.items.get(slot as usize)?)
 }
 
 /// Which way to go through a crafting tab's results, an item's recipes, or
@@ -1573,6 +1579,53 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Syncs the pad in slot `slot` of the player's main list to the access
+    /// point at `access_point`, as a player does: holding the pad, sneaking,
+    /// it punches the access point, which must be in reach. Waits until the
+    /// client sees the pad synced. The pad must be in the hotbar, else
+    /// [`InteractError::NoSuchSlot`](crate::session::InteractError::NoSuchSlot).
+    /// [`ModError::NoItem`] if the slot holds no pad;
+    /// [`ModError::NotAvailable`] if the pad has no range yet, which it gets
+    /// in a Wireless Upgrader.
+    pub async fn sync_pad(&mut self, slot: u32, access_point: V3s16) -> Result<Pad, ClientError> {
+        if self.pad_in(slot)?.range == 0 {
+            return Err(ModError::NotAvailable.into());
+        }
+        let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
+        self.client.set_wield_index(wield).await?;
+        let held = self.client.session().held_keys();
+        self.client.set_held_keys(Keys {
+            sneak: true,
+            ..held
+        });
+        let above = V3s16 {
+            y: access_point.y + 1,
+            ..access_point
+        };
+        let used = self
+            .client
+            .use_item(PointedThing::Node {
+                under: access_point,
+                above,
+            })
+            .await;
+        self.client.set_held_keys(held);
+        used?;
+        let synced = |s: &crate::session::Session<A>| {
+            pad_in_slot(s.inventory(), slot).filter(|p| p.synced_to == Some(access_point))
+        };
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| synced(s).is_some())
+            .await?;
+        synced(self.client.session()).ok_or_else(|| ModError::NoAnswer.into())
+    }
+
+    /// The pad in slot `slot` of the player's main list.
+    /// [`ModError::NoItem`] if there is none.
+    fn pad_in(&self, slot: u32) -> Result<Pad, ClientError> {
+        pad_in_slot(self.client.session().inventory(), slot).ok_or_else(|| ModError::NoItem.into())
     }
 
     /// The crafting upgrade in the access point at `pos`, from the map the
