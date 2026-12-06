@@ -132,6 +132,43 @@ const PAD_RANGE: &str = "log_range";
 const PAD_ACCESS_POINT: &str = "logacptps";
 const POSITION_PREFIX: &str = "l_";
 
+/// The crystal a Wireless Upgrader takes two of for each upgrade.
+pub const WIRELESS_CRYSTAL: &str = "logistica:wireless_crystal";
+
+/// The name of a Wireless Upgrader's form; its lists for the two crystals
+/// and for the item it upgrades, one slot each; and its button that
+/// upgrades the item, which it shows once the waves match.
+const UPGRADER_FORM: &str = "logistica_sync";
+const CRYSTAL_LISTS: [&str; 2] = ["invc1", "invc2"];
+const UPGRADED_LIST: &str = "upgr";
+const APPLY: &str = "APPLY";
+
+/// A Wireless Upgrader's metadata fields for each crystal's wave, its
+/// frequency and its phase shift, and for the targets to tune them to.
+const FREQUENCIES: [&str; 2] = ["crf1", "crf2"];
+const SHIFTS: [&str; 2] = ["crs1", "crs2"];
+const TARGET_FREQUENCIES: [&str; 2] = ["tarf1", "tarf2"];
+const TARGET_SHIFTS: [&str; 2] = ["tars1", "tars2"];
+
+/// A Wireless Upgrader's buttons that raise and lower each crystal's
+/// frequency, and that shift its phase left. Shifting left goes up a step,
+/// from the highest round to the lowest; shifting right goes down, but from
+/// the lowest to a shift no target has, so it is never used.
+const RAISE: [&str; 2] = ["FUP1", "FUP2"];
+const LOWER: [&str; 2] = ["FDN1", "FDN2"];
+const SHIFT_LEFT: [&str; 2] = ["SL1", "SL2"];
+
+/// The lowest frequency, and the steps frequencies and shifts go in; there
+/// are 12 shifts, from -3000 to 2500.
+const FREQUENCY_MIN: i32 = 200;
+const FREQUENCY_STEP: i32 = 50;
+const SHIFT_STEP: i32 = 500;
+const SHIFT_STEPS: i32 = 12;
+
+/// A recursive upgrade's item metadata fields that a Wireless Upgrader sets,
+/// a round each, and what it sets them to.
+const SYNCED: [(&str, &str); 2] = [("synced1", "10"), ("synced2", "20")];
+
 /// An access point's list for its crafting upgrade, one slot.
 const AP_UPGRADE_LIST: &str = "ac_upg";
 
@@ -432,6 +469,151 @@ pub fn pad(slot: u32, stack: &ItemStack) -> Option<Pad> {
 /// The pad in slot `slot` of the main list of `inventory`, if it is one.
 fn pad_in_slot(inventory: &Inventory, slot: u32) -> Option<Pad> {
     pad(slot, inventory.list("main")?.items.get(slot as usize)?)
+}
+
+/// How far a Wireless Upgrader has synchronized a recursive upgrade. An
+/// access point opened through a wireless access pad crafts only with a
+/// fully synchronized one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Synchronization {
+    /// Not at all.
+    None,
+    /// One round of two.
+    Partial,
+    /// Both rounds.
+    Full,
+}
+
+/// Reads how far a recursive upgrade is synchronized from its stack. `None`
+/// if the stack is not a recursive upgrade.
+#[must_use]
+pub fn synchronization(stack: &ItemStack) -> Option<Synchronization> {
+    if stack.name != RECURSIVE_UPGRADE {
+        return None;
+    }
+    let set = |(name, value): (&str, &str)| {
+        stack.metadata.get(name).map(Vec::as_slice) == Some(value.as_bytes())
+    };
+    Some(match (set(SYNCED[0]), set(SYNCED[1])) {
+        (true, true) => Synchronization::Full,
+        (true, false) => Synchronization::Partial,
+        _ => Synchronization::None,
+    })
+}
+
+/// A Wireless Upgrader's two waves, one for each crystal, as a frequency and
+/// a phase shift each, and the two target waves. The waves match the
+/// targets in either order; the shifts count only in hard mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Waves {
+    current: [(i32, i32); 2],
+    target: [(i32, i32); 2],
+}
+
+impl Waves {
+    /// Reads the waves from a Wireless Upgrader's metadata, once both
+    /// crystals are in and it has set targets.
+    fn read(_pos: V3s16, metadata: &NodeMetadata) -> Option<Self> {
+        let number = |name: &str| meta_field(metadata, name)?.trim().parse::<i32>().ok();
+        let wave = |f: &str, s: &str| Some((number(f)?, number(s)?));
+        let waves = Self {
+            current: [
+                wave(FREQUENCIES[0], SHIFTS[0])?,
+                wave(FREQUENCIES[1], SHIFTS[1])?,
+            ],
+            target: [
+                wave(TARGET_FREQUENCIES[0], TARGET_SHIFTS[0])?,
+                wave(TARGET_FREQUENCIES[1], TARGET_SHIFTS[1])?,
+            ],
+        };
+        // with a crystal out, the targets are 0
+        (waves.target[0].0 >= FREQUENCY_MIN && waves.target[1].0 >= FREQUENCY_MIN).then_some(waves)
+    }
+
+    /// Reads the waves once the upgrader also holds an item to upgrade.
+    fn ready(pos: V3s16, metadata: &NodeMetadata) -> Option<Self> {
+        let (item, crystals) = upgrader_holds(pos, metadata)?;
+        if item.is_none() || !crystals {
+            return None;
+        }
+        Self::read(pos, metadata)
+    }
+
+    /// The buttons to press, in order, to tune the waves to the targets,
+    /// pairing them in the order with the fewer presses (as given, if both
+    /// take as many). `hard` counts the shifts.
+    fn presses(&self, hard: bool) -> Vec<&'static str> {
+        let steps = |(f, s): (i32, i32), (tf, ts): (i32, i32)| {
+            let shifts = if hard {
+                ((ts - s) / SHIFT_STEP).rem_euclid(SHIFT_STEPS)
+            } else {
+                0
+            };
+            ((tf - f) / FREQUENCY_STEP, shifts)
+        };
+        let plan = |order: [usize; 2]| {
+            [
+                steps(self.current[0], self.target[order[0]]),
+                steps(self.current[1], self.target[order[1]]),
+            ]
+        };
+        let count = |p: &[(i32, i32); 2]| p.iter().map(|(f, s)| f.abs() + s).sum::<i32>();
+        let (given, swapped) = (plan([0, 1]), plan([1, 0]));
+        let plan = if count(&swapped) < count(&given) {
+            swapped
+        } else {
+            given
+        };
+        let mut presses = Vec::new();
+        for (crystal, (frequency, shifts)) in plan.into_iter().enumerate() {
+            let button = if frequency > 0 { RAISE } else { LOWER }[crystal];
+            presses.extend(std::iter::repeat_n(
+                button,
+                frequency.unsigned_abs() as usize,
+            ));
+            presses.extend(std::iter::repeat_n(SHIFT_LEFT[crystal], shifts as usize));
+        }
+        presses
+    }
+}
+
+/// Whether `formspec` has a button named `wanted`.
+fn has_button(formspec: &str, wanted: &str) -> bool {
+    let spec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&spec.elements, &mut elements);
+    elements.iter().any(|e| {
+        matches!(e, Element::ImageButton { name, .. } | Element::Button { name, .. } if name == wanted)
+    })
+}
+
+/// Whether a Wireless Upgrader's lists are all empty, from its metadata.
+/// `None` if the metadata is not a Wireless Upgrader's.
+fn upgrader_empty(_pos: V3s16, metadata: &NodeMetadata) -> Option<bool> {
+    metadata.inventory.list(UPGRADED_LIST)?;
+    Some(
+        CRYSTAL_LISTS
+            .iter()
+            .chain([&UPGRADED_LIST])
+            .all(|list| item_names(metadata, list, 1)[0].is_none()),
+    )
+}
+
+/// What a Wireless Upgrader holds to upgrade, from its metadata, and
+/// whether both its crystals are in. `None` if the metadata is not a
+/// Wireless Upgrader's.
+fn upgrader_holds(_pos: V3s16, metadata: &NodeMetadata) -> Option<(Option<ItemStack>, bool)> {
+    let item = metadata
+        .inventory
+        .list(UPGRADED_LIST)?
+        .items
+        .first()
+        .filter(|s| !s.name.is_empty())
+        .cloned();
+    let crystals = CRYSTAL_LISTS
+        .iter()
+        .all(|list| item_names(metadata, list, 1)[0].is_some());
+    Some((item, crystals))
 }
 
 /// Which way to go through a crafting tab's results, an item's recipes, or
@@ -1697,6 +1879,133 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         pad_in_slot(self.client.session().inventory(), slot).ok_or_else(|| ModError::NoItem.into())
     }
 
+    /// Upgrades the item in slot `from` of the player's main list in the
+    /// Wireless Upgrader at `pos`, for two of the player's wireless
+    /// crystals, as a player does: it puts the crystals and the item in,
+    /// tunes the crystals' waves to the targets the upgrader sets, and
+    /// presses Upgrade. A wireless access pad gets 250 more range (by
+    /// default); a recursive upgrade gets one round of synchronization of
+    /// two. Opens the upgrader (with a right click, so it must be in reach),
+    /// closes it again, and gives the item back to slot `from`, or wherever
+    /// there is room if `from` held more than the one; returns it.
+    ///
+    /// [`ModError::NoItem`] if slot `from` holds neither, or the player has
+    /// fewer than two crystals; [`ModError::NotAvailable`] if the recursive
+    /// upgrade is fully synchronized, or the client has no upgrader at
+    /// `pos`; [`ModError::NotEmpty`] if the upgrader holds anything. A pad
+    /// at its greatest range is not upgraded, and the server then does not
+    /// answer, [`ModError::NoAnswer`].
+    pub async fn use_wireless_upgrader(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+    ) -> Result<ItemStack, ClientError> {
+        let stack = self.main_stack(from)?;
+        match synchronization(&stack) {
+            Some(Synchronization::Full) => return Err(ModError::NotAvailable.into()),
+            None if stack.name != WIRELESS_ACCESS_PAD => return Err(ModError::NoItem.into()),
+            _ => {}
+        }
+        let crystals = self.crystal_slots()?;
+        let metadata = self.client.session().world().metadata(pos);
+        match metadata.and_then(|m| upgrader_empty(pos, m)) {
+            None => return Err(ModError::NotAvailable.into()),
+            Some(false) => return Err(ModError::NotEmpty.into()),
+            Some(true) => {}
+        }
+
+        let form = self.open(pos, UPGRADER_FORM).await?;
+        // a recursive upgrade puts the upgrader in hard mode; the server's
+        // setting can too, which its form shows with no upgrade in
+        let hard = stack.name == RECURSIVE_UPGRADE || has_button(&form, SHIFT_LEFT[0]);
+        for (list, slot) in CRYSTAL_LISTS.iter().zip(crystals) {
+            self.move_one_in(pos, slot, list, 0).await?;
+        }
+        // the upgrader sets its targets when the item goes in, with both
+        // crystals there
+        self.move_one_in(pos, from, UPGRADED_LIST, 0).await?;
+        let waves = self.wait_for(pos, Waves::ready, |_| true).await?;
+        for button in waves.presses(hard) {
+            self.send(UPGRADER_FORM, &[(button, String::new())]).await?;
+            self.client
+                .shown_form(UPGRADER_FORM, ReplyTiming::default(), |_| true)
+                .await?;
+        }
+        self.send(UPGRADER_FORM, &[(APPLY, String::new())]).await?;
+        let (upgraded, _) = self
+            .wait_for(pos, upgrader_holds, |(_, crystals)| !crystals)
+            .await?;
+        let upgraded = upgraded.ok_or(ModError::NotAvailable)?;
+
+        let back_to_from = self.main_stack(from).is_err();
+        let action = if back_to_from {
+            InventoryAction::Move {
+                count: 1,
+                from: InventoryLocation::NodeMeta(pos),
+                from_list: UPGRADED_LIST.to_string(),
+                from_index: 0,
+                to: InventoryLocation::CurrentPlayer,
+                to_list: "main".to_string(),
+                to_index: from,
+            }
+        } else {
+            InventoryAction::MoveSomewhere {
+                count: 1,
+                from: InventoryLocation::NodeMeta(pos),
+                from_list: UPGRADED_LIST.to_string(),
+                from_index: 0,
+                to: InventoryLocation::CurrentPlayer,
+                to_list: "main".to_string(),
+            }
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, upgrader_holds, |(item, _)| item.is_none())
+            .await?;
+        if back_to_from {
+            let back = |s: &crate::session::Session<A>| {
+                s.inventory()
+                    .list("main")
+                    .and_then(|l| l.items.get(from as usize))
+                    .is_some_and(|s| s.metadata == upgraded.metadata && s.name == upgraded.name)
+            };
+            self.client
+                .wait_until(ReplyTiming::default().limit, back)
+                .await?;
+        }
+        self.send(UPGRADER_FORM, &[(QUIT, "true".to_string())])
+            .await?;
+        Ok(upgraded)
+    }
+
+    /// The slots of the player's main list to take two wireless crystals
+    /// from: the same slot twice if it holds two.
+    /// [`ModError::NoItem`] if the player has fewer than two.
+    fn crystal_slots(&self) -> Result<[u32; 2], ClientError> {
+        let main = self.client.session().inventory().list("main");
+        let mut slots = main
+            .into_iter()
+            .flat_map(|l| l.items.iter().zip(0..))
+            .filter(|(s, _)| s.name == WIRELESS_CRYSTAL)
+            .flat_map(|(s, slot)| std::iter::repeat_n(slot, usize::from(s.count.min(2))));
+        match (slots.next(), slots.next()) {
+            (Some(first), Some(second)) => Ok([first, second]),
+            _ => Err(ModError::NoItem.into()),
+        }
+    }
+
+    /// The stack in slot `from` of the player's main list.
+    /// [`ModError::NoItem`] if it is empty.
+    fn main_stack(&self, from: u32) -> Result<ItemStack, ClientError> {
+        self.client
+            .session()
+            .inventory()
+            .list("main")
+            .and_then(|l| l.items.get(from as usize))
+            .filter(|s| !s.name.is_empty())
+            .cloned()
+            .ok_or_else(|| ModError::NoItem.into())
+    }
+
     /// The crafting upgrade in the access point at `pos`, from the map the
     /// client has: [`AUTOCRAFTING_UPGRADE`] or [`RECURSIVE_UPGRADE`]. `None`
     /// if it has none, or the client has no access point there.
@@ -2060,15 +2369,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
     /// The name of the item in slot `from` of the player's main list.
     /// [`ModError::NoItem`] if it is empty.
     fn main_item(&self, from: u32) -> Result<String, ClientError> {
-        let item = self
-            .client
-            .session()
-            .inventory()
-            .list("main")
-            .and_then(|l| l.items.get(from as usize))
-            .filter(|s| !s.name.is_empty())
-            .ok_or(ModError::NoItem)?;
-        Ok(item.name.clone())
+        Ok(self.main_stack(from)?.name)
     }
 
     /// Checks that slot `slot` of the mass storage at `pos` holds nothing,
@@ -2612,6 +2913,55 @@ mod tests {
             })
         );
         assert!(pad(0, &ItemStack::new("default:stick", 1)).is_none());
+    }
+
+    #[test]
+    fn the_upgraders_waves_are_tuned_with_the_fewest_presses() {
+        let count =
+            |presses: &[&str], button: &str| presses.iter().filter(|b| **b == button).count();
+        // frequencies only: 300 -> 400 and 1000 -> 900
+        let easy = Waves {
+            current: [(300, -3000), (1000, 2500)],
+            target: [(400, 0), (900, 500)],
+        };
+        let presses = easy.presses(false);
+        assert_eq!(count(&presses, "FUP1"), 2);
+        assert_eq!(count(&presses, "FDN2"), 2);
+        assert_eq!(presses.len(), 4, "{presses:?}");
+        // the other pairing is nearer: crystal 1 to the second target
+        let swapped = Waves {
+            current: [(900, 0), (400, 0)],
+            target: [(400, 0), (950, 0)],
+        };
+        assert_eq!(swapped.presses(false), ["FUP1"]);
+        // in hard mode the phases count too, only ever shifted left (up),
+        // through 2500 to -3000
+        let hard = Waves {
+            current: [(400, 2000), (400, -3000)],
+            target: [(400, -2500), (400, -3000)],
+        };
+        let presses = hard.presses(true);
+        assert_eq!(count(&presses, "SL1"), 3, "{presses:?}");
+        assert_eq!(presses.len(), 3);
+        assert!(
+            Waves {
+                current: [(200, 0), (2000, 500)],
+                target: [(2000, 500), (200, 0)],
+            }
+            .presses(true)
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_recursive_upgrades_synchronization_is_read_from_its_metadata() {
+        let mut stack = ItemStack::new(RECURSIVE_UPGRADE, 1);
+        assert_eq!(synchronization(&stack), Some(Synchronization::None));
+        stack.metadata.insert("synced1".to_string(), b"10".to_vec());
+        assert_eq!(synchronization(&stack), Some(Synchronization::Partial));
+        stack.metadata.insert("synced2".to_string(), b"20".to_vec());
+        assert_eq!(synchronization(&stack), Some(Synchronization::Full));
+        assert_eq!(synchronization(&ItemStack::new("default:stick", 1)), None);
     }
 
     #[test]

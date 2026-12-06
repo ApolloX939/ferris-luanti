@@ -508,6 +508,8 @@ if core.get_modpath("logistica") then
 				place(3, 1, "logistica:requester_stack", 0)
 				place(4, 1, "logistica:passive_supplier")
 				place(5, 1, "logistica:item_storage")
+				-- off the network, which it needs no part of
+				place(1, 3, "logistica:wireless_synchronizer")
 
 				local storage = at:offset(2, 0, 1)
 				local inv = core.get_meta(storage):get_inventory()

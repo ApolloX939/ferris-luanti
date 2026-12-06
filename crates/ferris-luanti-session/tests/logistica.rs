@@ -20,7 +20,8 @@ use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
     AUTOCRAFTING_UPGRADE, AccessPoint, CraftingTab, Filter, MassStorage, PageTurn,
-    RECURSIVE_UPGRADE, ShownRecipe, SlotSettings, Sort, Step, WIRELESS_ACCESS_PAD, mass_storage,
+    RECURSIVE_UPGRADE, ShownRecipe, SlotSettings, Sort, Step, Synchronization, WIRELESS_ACCESS_PAD,
+    WIRELESS_CRYSTAL, mass_storage, pad, synchronization,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -1291,6 +1292,97 @@ async fn live_a_wireless_access_pad_opens_its_access_point_from_afar() {
         matches!(error, ClientError::Mod(ModError::NotAvailable)),
         "{error:?}"
     );
+    client.disconnect().await.unwrap();
+}
+
+impl Network {
+    fn upgrader(&self) -> V3s16 {
+        self.at(1, 3)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_wireless_upgrader_gives_a_pad_range_and_synchronizes_an_upgrade() {
+    let mut client = join("upgrader").await;
+    let network = new_network(&mut client, "").await;
+    let upgrader = network.upgrader();
+    wait_until(&mut client, "the upgrader", |c| {
+        node_at(c, upgrader).as_deref() == Some("logistica:wireless_synchronizer")
+    })
+    .await;
+
+    // a new pad, in easy mode: frequencies only
+    let slot = give_one(&mut client, WIRELESS_ACCESS_PAD).await;
+    let error = client
+        .logistica()
+        .use_wireless_upgrader(upgrader, slot)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
+    client
+        .send_command("giveme", &format!("{WIRELESS_CRYSTAL} 6"))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the crystals", |c| {
+        count_of(c, WIRELESS_CRYSTAL) == 6
+    })
+    .await;
+    let upgraded = client
+        .logistica()
+        .use_wireless_upgrader(upgrader, slot)
+        .await
+        .unwrap();
+    assert_eq!(pad(slot, &upgraded).map(|p| p.range), Some(250));
+    assert_eq!(client.logistica().pads()[0].range, 250);
+    assert_eq!(count_of(&client, WIRELESS_CRYSTAL), 4);
+
+    // a recursive upgrade, in hard mode, takes two rounds
+    let from = give_one(&mut client, RECURSIVE_UPGRADE).await;
+    for expected in [Synchronization::Partial, Synchronization::Full] {
+        let upgraded = client
+            .logistica()
+            .use_wireless_upgrader(upgrader, from)
+            .await
+            .unwrap();
+        assert_eq!(synchronization(&upgraded), Some(expected));
+    }
+    assert_eq!(count_of(&client, WIRELESS_CRYSTAL), 0);
+    client
+        .send_command("giveme", &format!("{WIRELESS_CRYSTAL} 2"))
+        .await
+        .unwrap();
+    wait_until(&mut client, "more crystals", |c| {
+        count_of(c, WIRELESS_CRYSTAL) == 2
+    })
+    .await;
+    let error = client
+        .logistica()
+        .use_wireless_upgrader(upgrader, from)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+
+    // and with it, the access point crafts through the pad
+    let ap = network.access_point();
+    client
+        .logistica()
+        .add_access_point_upgrade(ap, from)
+        .await
+        .unwrap();
+    client.logistica().sync_pad(slot, ap).await.unwrap();
+    let tab = client
+        .logistica()
+        .open_crafting_with_pad(slot)
+        .await
+        .unwrap();
+    assert!(tab.enabled && tab.recursive, "{tab:?}");
     client.disconnect().await.unwrap();
 }
 
