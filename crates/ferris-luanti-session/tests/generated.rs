@@ -176,6 +176,40 @@ async fn land(client: &mut TestClient, x: i16, z: i16) -> V3s16 {
     feet
 }
 
+/// The water source nearest `from` at the height of its feet or a little
+/// below, within [`LOOK_RADIUS`].
+fn water_near(client: &TestClient, from: V3s16) -> Option<V3s16> {
+    (1..=LOOK_RADIUS)
+        .flat_map(|d| ring(d).into_iter().chain((-d..d).map(move |t| (t, d))))
+        .flat_map(|(dx, dz)| {
+            (-3..=0).map(move |dy| V3s16 {
+                x: from.x + dx,
+                y: from.y + dy,
+                z: from.z + dz,
+            })
+        })
+        .find(|&pos| node_at(client, pos).as_deref() == Some("default:water_source"))
+}
+
+/// How many columns on the straight line from `from` to `dx`, `dz` away from
+/// it have water on top.
+fn wet_columns(client: &TestClient, from: V3s16, dx: i16, dz: i16) -> usize {
+    let steps = dx.abs().max(dz.abs());
+    (1..steps)
+        .filter(|i| {
+            let x = from.x + dx * i / steps;
+            let z = from.z + dz * i / steps;
+            (from.y - 4..=from.y + 4)
+                .rev()
+                .find_map(|y| {
+                    let name = node_at(client, V3s16 { x, y, z })?;
+                    (name != "air").then_some(name)
+                })
+                .is_some_and(|n| n.contains("water"))
+        })
+        .count()
+}
+
 /// Walks the player along `path` with the library's physics, every 0.09 s as
 /// the server wants positions. Returns whether it got there and how many
 /// times the server moved the player back on the way.
@@ -509,5 +543,57 @@ async fn live_a_search_from_spawn_finds_every_kind_of_place() {
             "{place:?} at {x} {z}"
         );
     }
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_water_drowns_and_a_path_goes_round_it() {
+    let mut client = join("water").await;
+    let (x, z) = place_of(&mut client, Place::Water).await;
+    let start = land(&mut client, x, z).await;
+
+    // the sea drowns, and its shore does not
+    let water = water_near(&client, start).expect("water near the shore");
+    let hazard = client.session().hazard_at(water).unwrap();
+    assert!(hazard.drowning > 0, "{hazard:?}");
+    assert!(!client.session().hazard_at(start).unwrap().is_dangerous());
+
+    // a place across water: the straight way is wet for a few nodes, the
+    // path is not
+    let mut chosen = None;
+    'search: for distance in [12i16, 16, 20, 24] {
+        for (dx, dz) in ring(distance) {
+            if wet_columns(&client, start, dx, dz) < 3 {
+                continue;
+            }
+            for goal in standing_places(&client, start.x + dx, start.z + dz, start.y, 4) {
+                let Ok(path) = client.find_path(goal, &PathOptions::default()) else {
+                    continue;
+                };
+                chosen = Some((goal, path));
+                break 'search;
+            }
+        }
+    }
+    let (goal, path) = chosen.unwrap_or_else(|| panic!("no dry way round water near {start:?}"));
+    println!(
+        "from {start:?} round water to {goal:?}: {} places",
+        path.len()
+    );
+    let wet: Vec<_> = path
+        .iter()
+        .filter(|&&p| node_at(&client, p).is_some_and(|n| n.contains("water")))
+        .collect();
+    assert!(wet.is_empty(), "the path goes through water at {wet:?}");
+
+    let (arrived, moved_back) = follow(&mut client, path, Duration::from_secs(60)).await;
+    let p = client.session().player().position().unwrap();
+    assert!(arrived, "never reached {goal:?}: at {p:?}");
+    assert_eq!(moved_back, 0, "the server moved the player back");
+    assert!(
+        client.session().player().hp() == Some(20),
+        "hurt on the way"
+    );
     client.disconnect().await.unwrap();
 }
