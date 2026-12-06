@@ -15,6 +15,7 @@
 
 use std::time::Duration;
 
+use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation};
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
@@ -1421,5 +1422,186 @@ async fn live_a_requester_fills_the_list_it_is_set_to() {
     })
     .await;
     assert_eq!(held(&client, furnace, "src", "default:wood"), 0);
+    client.disconnect().await.unwrap();
+}
+
+/// Places the item in slot `slot` of the player's hotbar at `at`, on the
+/// ground, and waits for the server to have put it there.
+async fn place_at(client: &mut TestClient, slot: u32, at: V3s16, node: &str) {
+    assert!(slot < 8, "{node} is not in the hotbar");
+    client
+        .set_wield_index(u16::try_from(slot).unwrap())
+        .await
+        .unwrap();
+    let under = V3s16 { y: at.y - 1, ..at };
+    client.place(under, at).await.unwrap();
+    wait_until(client, node, |c| node_at(c, at).as_deref() == Some(node)).await;
+}
+
+/// Reads events for `time`, sending nothing.
+async fn idle(client: &mut TestClient, time: Duration) {
+    let _ = timeout(time, async {
+        loop {
+            client.next_event().await.unwrap().unwrap();
+        }
+    })
+    .await;
+}
+
+/// Moves `count` from slot `from` of the player's main list to slot `to`
+/// of list `list` of the node at `pos`.
+async fn put_in(client: &mut TestClient, from: u32, pos: V3s16, list: &str, to: u32, count: u16) {
+    let action = InventoryAction::Move {
+        count,
+        from: InventoryLocation::CurrentPlayer,
+        from_list: "main".to_string(),
+        from_index: from,
+        to: InventoryLocation::NodeMeta(pos),
+        to_list: list.to_string(),
+        to_index: to,
+    };
+    client.inventory_action(action).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_network_the_player_builds_works() {
+    let mut client = join("build").await;
+    // away from the networks the test mod builds, and from earlier runs
+    // (Windows clocks tick in 100 ns, so micros, not nanos)
+    let micros = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    let corner = V3s16 {
+        x: -170,
+        y: 9,
+        z: -150 - 8 * i16::try_from(micros % 200).unwrap(),
+    };
+    let network = Network { corner };
+    let stand = network.at(2, 3);
+    client
+        .send_command("teleport", &format!("{},{},{}", stand.x, stand.y, stand.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the ground", |c| {
+        (0..5).all(|dx| {
+            (0..3).all(|dz| {
+                let at = network.at(dx, dz);
+                let ground = node_at(c, V3s16 { y: at.y - 1, ..at });
+                ground.is_some_and(|g| g != "air") && node_at(c, at).as_deref() == Some("air")
+            })
+        })
+    })
+    .await;
+
+    // machines along z 1, a cable along z 2, and the chest the requester
+    // fills at z 0: placed from z 3, the requester faces the player, so
+    // fills what is behind it. The controller goes last, so the network
+    // forms around the mass storage and starts its demand.
+    //
+    // Luanti drops chat commands sent faster than its limit (by default 8
+    // in 10 seconds, but fewer at once), so the cables come in one command,
+    // and the test pauses for the server to take more.
+    let chest = network.at(3, 0);
+    let requester = network.requester();
+    let ap = network.access_point();
+    let storage = network.mass_storage();
+    let supplier = network.at(4, 1);
+    for (at, node) in [
+        (chest, "default:chest"),
+        (requester, "logistica:requester_stack"),
+        (ap, "logistica:access_point"),
+        (storage, "logistica:mass_storage_basic"),
+        (supplier, "logistica:passive_supplier"),
+    ] {
+        let slot = give_one(&mut client, node).await;
+        place_at(&mut client, slot, at, node).await;
+    }
+    idle(&mut client, Duration::from_secs(4)).await;
+    let cable = "logistica:optic_cable";
+    client
+        .send_command("giveme", &format!("{cable} 4"))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cables", |c| count_of(c, cable) == 4).await;
+    let slot = slot_of(&client, cable);
+    for dx in 1..5 {
+        place_at(&mut client, slot, network.at(dx, 2), cable).await;
+    }
+    let controller = "logistica:simple_controller";
+    let slot = give_one(&mut client, controller).await;
+    place_at(&mut client, slot, network.at(0, 2), controller).await;
+
+    // the supplier offers 30 cobble and 10 apples; the player keeps one of
+    // each, to show the mass storage and the requester which item
+    idle(&mut client, Duration::from_secs(4)).await;
+    for (to, item, count) in [(0, "default:cobble", 30), (1, "default:apple", 10)] {
+        client
+            .send_command("giveme", &format!("{item} {}", count + 1))
+            .await
+            .unwrap();
+        wait_until(&mut client, item, |c| count_of(c, item) == count + 1).await;
+        let from = slot_of(&client, item);
+        put_in(
+            &mut client,
+            from,
+            supplier,
+            "main",
+            to,
+            u16::try_from(count).unwrap(),
+        )
+        .await;
+        wait_until(&mut client, "the supplier", |c| {
+            held(c, supplier, "main", item) == count
+        })
+        .await;
+    }
+    let opened = client.logistica().open_access_point(ap).await.unwrap();
+    assert_eq!(listed(&opened, "default:cobble"), Some(30), "{opened:?}");
+    assert_eq!(listed(&opened, "default:apple"), Some(10), "{opened:?}");
+
+    // the mass storage pulls the 10 cobble it demands
+    let from = slot_of(&client, "default:cobble");
+    client
+        .logistica()
+        .set_storage_item(storage, 0, from)
+        .await
+        .unwrap();
+    let settings = SlotSettings {
+        reserve: 0,
+        demand: 10,
+        demand_crafting: false,
+    };
+    client
+        .logistica()
+        .set_storage_slot(storage, 0, settings)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cobble", |c| {
+        mass_storage(storage, c.session().world().metadata(storage).unwrap())
+            .unwrap()
+            .slots[0]
+            .count
+            == 10
+    })
+    .await;
+
+    // and the requester keeps 5 apples in the chest
+    let from = slot_of(&client, "default:apple");
+    client
+        .logistica()
+        .set_request(requester, 0, Some(from), 5)
+        .await
+        .unwrap();
+    client
+        .logistica()
+        .set_requester_on(requester, true)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the apples", |c| {
+        held(c, chest, "main", "default:apple") == 5
+    })
+    .await;
     client.disconnect().await.unwrap();
 }
