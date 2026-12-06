@@ -96,11 +96,12 @@ fn cell_of(p: V3f) -> V3s16 {
     }
 }
 
-/// Places to stand on in the column at `x`, `z`, near height `y`: air for
-/// the feet and the head above something that is not air or a liquid.
-fn standing_places(client: &TestClient, x: i16, y: i16, z: i16) -> Vec<V3s16> {
+/// Places to stand on in the column at `x`, `z`, at most `reach` from height
+/// `y`, highest first: air for the feet and the head above something that is
+/// not air or a liquid.
+fn standing_places(client: &TestClient, x: i16, z: i16, y: i16, reach: i16) -> Vec<V3s16> {
     let free = |pos| node_at(client, pos).as_deref() == Some("air");
-    (y - 16..=y + 16)
+    (y - reach..=y + reach)
         .rev()
         .map(|y| V3s16 { x, y, z })
         .filter(|&feet| {
@@ -118,6 +119,61 @@ fn standing_places(client: &TestClient, x: i16, y: i16, z: i16) -> Vec<V3s16> {
                     .is_some_and(|n| n != "air" && !n.contains("water") && !n.contains("lava"))
         })
         .collect()
+}
+
+/// The columns `distance` nodes from a center (on a square's edge), every
+/// fourth one.
+fn ring(distance: i16) -> Vec<(i16, i16)> {
+    (-distance..distance)
+        .step_by(4)
+        .flat_map(|t| {
+            [
+                (t, -distance),
+                (distance, t),
+                (-t, distance),
+                (-distance, -t),
+            ]
+        })
+        .collect()
+}
+
+/// Puts the player on dry, open ground near `x`, `z`, which [`visit`] has
+/// just seen, and waits until it stands there. Returns where its feet are.
+async fn land(client: &mut TestClient, x: i16, z: i16) -> V3s16 {
+    let feet = (0..=LOOK_RADIUS)
+        .flat_map(|d| if d == 0 { vec![(0, 0)] } else { ring(d) })
+        .find_map(|(dx, dz)| {
+            // the highest place in the column, so not in a cave
+            let top = *standing_places(client, x + dx, z + dz, VISIT_HEIGHT / 2, 60).first()?;
+            let below = node_at(
+                client,
+                V3s16 {
+                    y: top.y - 1,
+                    ..top
+                },
+            )?;
+            (!below.contains("leaves") && !below.contains("tree")).then_some(top)
+        })
+        .unwrap_or_else(|| panic!("no dry ground near {x} {z}"));
+    client
+        .send_command("teleport", &format!("{},{},{}", feet.x, feet.y, feet.z))
+        .await
+        .unwrap();
+    wait_until(client, "the landing", |c| {
+        c.session()
+            .player()
+            .position()
+            .is_some_and(|p| cell_of(p) == feet)
+    })
+    .await;
+    // face ahead and a little down, so the server sends the map around
+    client.set_look(20.0, 0.0);
+    // stand on the ground for a moment, as the server wants positions
+    for _ in 0..10 {
+        client.walk(WalkInput::default(), 0.09).expect("walk");
+        settle(client, Duration::from_millis(90)).await;
+    }
+    feet
 }
 
 /// Walks the player along `path` with the library's physics, every 0.09 s as
@@ -384,49 +440,38 @@ fn write_found_places(world: &str, found: &std::collections::BTreeMap<String, (i
 
 #[tokio::test]
 #[ignore = "needs the generated-world test server"]
-async fn live_a_path_over_real_terrain_is_found_and_walked() {
+async fn live_a_path_over_rough_ground_is_found_and_walked() {
     let mut client = join("walk").await;
-    settle(&mut client, Duration::from_secs(3)).await;
-    // stand still on the ground first: the player may spawn in the air
-    let start = loop {
-        let p = client.session().player().position().unwrap();
-        client.walk(WalkInput::default(), 0.09).expect("walk");
-        settle(&mut client, Duration::from_millis(90)).await;
-        let q = client.session().player().position().unwrap();
-        if (p.y - q.y).abs() < 0.001 {
-            break cell_of(q);
-        }
-    };
+    let (x, z) = place_of(&mut client, Place::HillsAndWater).await;
+    let start = land(&mut client, x, z).await;
 
-    // somewhere around 20 nodes off, on the ground, that a path reaches
+    // somewhere 12 to 24 nodes off that is not a stroll in a straight line:
+    // up or down a hill, or round water
     let mut chosen = None;
-    'search: for (dx, dz) in [
-        (20, 0),
-        (0, 20),
-        (-20, 0),
-        (0, -20),
-        (14, 14),
-        (-14, 14),
-        (14, -14),
-        (-14, -14),
-    ] {
-        for goal in standing_places(&client, start.x + dx, start.y, start.z + dz) {
-            if let Ok(path) = client.find_path(goal, &PathOptions::default()) {
-                chosen = Some((goal, path));
-                break 'search;
+    'search: for distance in [16i16, 12, 20, 24] {
+        for (dx, dz) in ring(distance) {
+            for goal in standing_places(&client, start.x + dx, start.z + dz, start.y, 16) {
+                let Ok(path) = client.find_path(goal, &PathOptions::default()) else {
+                    continue;
+                };
+                let straight = f32::from(dx).hypot(f32::from(dz));
+                let climb = (goal.y - start.y).abs();
+                if climb >= 4 || path.len() as f32 >= 1.4 * straight {
+                    chosen = Some((goal, path));
+                    break 'search;
+                }
             }
         }
     }
     let (goal, path) =
-        chosen.unwrap_or_else(|| panic!("no reachable ground about 20 nodes from {start:?}"));
+        chosen.unwrap_or_else(|| panic!("no goal up a hill or round water near {start:?}"));
     println!("from {start:?} to {goal:?}: {} places", path.len());
 
-    let (arrived, moved_back) = follow(&mut client, path, Duration::from_secs(40)).await;
+    let (arrived, moved_back) = follow(&mut client, path, Duration::from_secs(60)).await;
     let p = client.session().player().position().unwrap();
     assert!(arrived, "never reached {goal:?}: at {p:?}");
     assert_eq!(moved_back, 0, "the server moved the player back");
-    assert_eq!(cell_of(p).x, goal.x);
-    assert_eq!(cell_of(p).z, goal.z);
+    assert_eq!((cell_of(p).x, cell_of(p).z), (goal.x, goal.z));
     client.disconnect().await.unwrap();
 }
 
