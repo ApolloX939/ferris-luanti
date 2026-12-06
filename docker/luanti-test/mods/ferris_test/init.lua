@@ -759,4 +759,54 @@ if core.get_modpath("technic") then
 			return true
 		end,
 	})
+
+	-- A row of technic chests for the tests: each call builds a new one,
+	-- further along, placed as by the calling player, on a stone floor, and
+	-- reports its corner (x, y, z). Along x from there: iron, copper,
+	-- silver, gold and mithril chests, and a locked iron chest at x+5. The
+	-- iron and copper chests hold 5 dirt, 30 sticks, 20 cobble and 3 dirt,
+	-- in slots 1, 3, 5 and 7: unsorted. The player is to stand at
+	-- (x+2, y, z+2).
+	local CHESTS_ORIGIN = vector.new(-120, 9, -60)
+	local rows_built = 0
+	local CHESTS = { "iron", "copper", "silver", "gold", "mithril", "iron_locked" }
+	local UNSORTED = { [1] = "default:dirt 5", [3] = "default:stick 30", [5] = "default:cobble 20",
+		[7] = "default:dirt 3" }
+
+	core.register_chatcommand("ft_chests", {
+		description = "Build a row of technic chests, some holding unsorted items",
+		func = function(name)
+			local player = core.get_player_by_name(name)
+			if not player then
+				return false, "ferris_test: no player"
+			end
+			local at = CHESTS_ORIGIN:offset(0, 0, 8 * rows_built)
+			rows_built = rows_built + 1
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(8, 3, 4), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				for dx = -1, 7 do
+					for dz = -1, 3 do
+						core.set_node(at:offset(dx, -1, dz), { name = "default:stone" })
+						for dy = 0, 2 do
+							core.remove_node(at:offset(dx, dy, dz))
+						end
+					end
+				end
+				for i, kind in ipairs(CHESTS) do
+					local pos = at:offset(i - 1, 0, 0)
+					core.place_node(pos, { name = "technic:" .. kind .. "_chest" }, player)
+					if i <= 2 then
+						local inv = core.get_meta(pos):get_inventory()
+						for slot, stack in pairs(UNSORTED) do
+							inv:set_stack("main", slot, ItemStack(stack))
+						end
+					end
+				end
+				core.chat_send_player(name, ("ferris_test: chests at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
 end

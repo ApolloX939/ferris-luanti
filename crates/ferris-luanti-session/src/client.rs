@@ -875,25 +875,14 @@ impl<A: AuthProvider> Client<A> {
         timing: ReplyTiming,
         done: impl Fn(&str) -> bool,
     ) -> Result<String, ClientError> {
-        let limit = Instant::now() + timing.limit;
-        loop {
-            // reading takes what the session has already first
-            let read = timeout_at(limit, self.read_event()).await;
-            let Some(event) = read.map_err(|_| ModError::NoAnswer)?? else {
-                return Err(ModError::NoAnswer.into());
-            };
-            let found = match &event {
-                Event::ShowFormspec {
-                    formname: name,
-                    formspec,
-                } if name == formname && done(formspec) => Some(formspec.clone()),
-                _ => None,
-            };
-            self.held.push_back(event);
-            if let Some(form) = found {
-                return Ok(form);
-            }
-        }
+        self.event_answer(timing, |event| match event {
+            Event::ShowFormspec {
+                formname: name,
+                formspec,
+            } if name == formname && done(formspec) => Some(formspec.clone()),
+            _ => None,
+        })
+        .await
     }
 
     /// Reads events until a chat message comes that `read` makes something
@@ -905,19 +894,65 @@ impl<A: AuthProvider> Client<A> {
         timing: ReplyTiming,
         read: impl Fn(&str) -> Option<T>,
     ) -> Result<T, ClientError> {
+        self.event_answer(timing, |event| match event {
+            Event::Chat { message, .. } => read(message),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Reads events until one comes that `read` makes something of, and
+    /// returns that. Every event read, that one included, still comes from
+    /// [`next_event`](Self::next_event). Call it after whatever makes the
+    /// server send the event.
+    pub(crate) async fn event_answer<T>(
+        &mut self,
+        timing: ReplyTiming,
+        read: impl Fn(&Event) -> Option<T>,
+    ) -> Result<T, ClientError> {
         let limit = Instant::now() + timing.limit;
         loop {
+            // reading takes what the session has already first
             let event = timeout_at(limit, self.read_event()).await;
             let Some(event) = event.map_err(|_| ModError::NoAnswer)?? else {
                 return Err(ModError::NoAnswer.into());
             };
-            let found = match &event {
-                Event::Chat { message, .. } => read(message),
-                _ => None,
-            };
+            let found = read(&event);
             self.held.push_back(event);
             if let Some(found) = found {
                 return Ok(found);
+            }
+        }
+    }
+
+    /// Reads events until one comes that `matches`, then until
+    /// [`ReplyTiming::quiet`] passes with no other that does: for a change
+    /// the server may send in parts, or after an older copy of the same
+    /// thing. Every event read still comes from
+    /// [`next_event`](Self::next_event). [`ModError::NoAnswer`] if none comes
+    /// within [`ReplyTiming::limit`].
+    pub(crate) async fn settled(
+        &mut self,
+        timing: ReplyTiming,
+        matches: impl Fn(&Event) -> bool,
+    ) -> Result<(), ClientError> {
+        self.event_answer(timing, |e| matches(e).then_some(()))
+            .await?;
+        let limit = Instant::now() + timing.limit;
+        let mut quiet = Instant::now() + timing.quiet;
+        loop {
+            let Ok(event) = timeout_at(quiet.min(limit), self.read_event()).await else {
+                return Ok(());
+            };
+            let Some(event) = event? else {
+                return Err(ModError::NoAnswer.into());
+            };
+            if matches(&event) {
+                quiet = Instant::now() + timing.quiet;
+            }
+            self.held.push_back(event);
+            if Instant::now() >= limit {
+                return Ok(());
             }
         }
     }

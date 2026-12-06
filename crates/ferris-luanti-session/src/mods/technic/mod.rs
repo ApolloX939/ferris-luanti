@@ -27,6 +27,9 @@
 //! it holds, and takes the charge of one in its discharge slot
 //! ([`Technic::charge_tool`], [`Technic::discharge_tool`]). [`tool_charge`]
 //! reads what a power tool holds.
+//!
+//! Technic's **chests**, iron to mithril, sort what they hold and take a
+//! label; see [`Chest`].
 
 use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation, ItemStack};
 use ferris_luanti_proto::nodemeta::NodeMetadata;
@@ -37,8 +40,10 @@ use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
 use crate::session::{AuthProvider, Session};
 
+mod chests;
 mod tools;
 
+pub use chests::{Chest, ChestLock, ChestMaterial, SortMode, chest};
 pub use tools::{
     Charge, Drill, DrillMode, Prospect, Prospector, drill, max_charge, prospector, tool_charge,
 };

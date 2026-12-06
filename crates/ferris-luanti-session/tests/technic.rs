@@ -22,9 +22,9 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
-    BATTERY, Charge, Drill, DrillMode, MachineKind, MachineStatus, Prospect, Prospector,
-    StationStatus, Tier, battery_box, drill, machine, power_monitor, switching_station,
-    tool_charge,
+    BATTERY, Charge, Chest, ChestLock, ChestMaterial, Drill, DrillMode, MachineKind, MachineStatus,
+    Prospect, Prospector, SortMode, StationStatus, Tier, battery_box, chest, drill, machine,
+    power_monitor, switching_station, tool_charge,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -688,5 +688,153 @@ async fn live_a_prospector_finds_gold_below_but_not_beside_it() {
     let charge = charge_of(&client, "technic:prospector").unwrap();
     let used = 300_000 - charge.charge;
     assert!(used.abs_diff(10 * 504) <= 30, "{charge:?}");
+    client.disconnect().await.unwrap();
+}
+
+/// The items of `chest`, the empty slots left out.
+fn held(chest: &Chest) -> Vec<(&str, u16)> {
+    chest
+        .items
+        .iter()
+        .flatten()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect()
+}
+
+/// Has the test mod build a new row of chests (see `/ft_chests`), goes to
+/// stand by it, and waits for its chests to be in sight. Gives its corner.
+async fn chests_row(client: &mut TestClient) -> V3s16 {
+    client.send_command("ft_chests", "").await.unwrap();
+    let corner = reported(client, "ferris_test: chests at ").await;
+    go_to(
+        client,
+        V3s16 {
+            x: corner.x + 2,
+            z: corner.z + 2,
+            ..corner
+        },
+    )
+    .await;
+    let locked = V3s16 {
+        x: corner.x + 5,
+        ..corner
+    };
+    wait_until(client, "the chests", |c| read(c, locked, chest).is_some()).await;
+    corner
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_chest_sorts_in_the_order_chosen_and_takes_a_label() {
+    let mut client = join(Server::Technic, "chest").await;
+    let iron = chests_row(&mut client).await;
+    let chest = client.technic().chest(iron).unwrap();
+    assert_eq!(
+        (chest.material, chest.lock, chest.sort_mode, chest.autosort),
+        (ChestMaterial::Iron, ChestLock::Open, SortMode::Item, None)
+    );
+    assert_eq!(chest.items.len(), 45);
+    assert_eq!(
+        held(&chest),
+        [
+            ("default:dirt", 5),
+            ("default:stick", 30),
+            ("default:cobble", 20),
+            ("default:dirt", 3)
+        ]
+    );
+
+    let chest = client
+        .technic()
+        .set_sort_mode(iron, SortMode::Quantity)
+        .await
+        .unwrap();
+    assert_eq!(chest.sort_mode, SortMode::Quantity);
+    let chest = client.technic().sort_chest(iron).await.unwrap();
+    assert_eq!(
+        chest.items[..4],
+        [
+            Some(("default:stick".to_string(), 30)),
+            Some(("default:cobble".to_string(), 20)),
+            Some(("default:dirt".to_string(), 8)),
+            None
+        ]
+    );
+    // round past the other three
+    client
+        .technic()
+        .set_sort_mode(iron, SortMode::Item)
+        .await
+        .unwrap();
+    let chest = client.technic().sort_chest(iron).await.unwrap();
+    assert_eq!(
+        held(&chest),
+        [
+            ("default:cobble", 20),
+            ("default:dirt", 8),
+            ("default:stick", 30)
+        ]
+    );
+    // sorted already: nothing changes, and the client sees that
+    let chest = client.technic().sort_chest(iron).await.unwrap();
+    assert_eq!(held(&chest)[0], ("default:cobble", 20));
+
+    let chest = client
+        .technic()
+        .set_chest_label(iron, "Odds and ends")
+        .await
+        .unwrap();
+    assert_eq!(chest.label, "Odds and ends");
+
+    // an iron chest does not sort itself
+    let error = client.technic().set_autosort(iron, true).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+
+    // the locked one is the player's, whose name starts with the tag
+    let locked = V3s16 {
+        x: iron.x + 5,
+        ..iron
+    };
+    let chest = client.technic().chest(locked).unwrap();
+    assert_eq!(chest.lock, ChestLock::Locked);
+    let owner = chest.owner.unwrap();
+    assert!(owner.starts_with("chest"), "{owner}");
+    assert!(
+        chest.label.ends_with(&format!("(owned by {owner})")),
+        "{}",
+        chest.label
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_copper_chest_set_to_sorts_itself_on_closing() {
+    let mut client = join(Server::Technic, "autosort").await;
+    let iron = chests_row(&mut client).await;
+    let copper = V3s16 {
+        x: iron.x + 1,
+        ..iron
+    };
+    let chest = client.technic().set_autosort(copper, true).await.unwrap();
+    assert_eq!(
+        (chest.material, chest.autosort),
+        (ChestMaterial::Copper, Some(true))
+    );
+    assert_eq!(held(&chest)[0], ("default:dirt", 5));
+    let chest = client.technic().close_chest(copper).await.unwrap();
+    assert_eq!(
+        held(&chest),
+        [
+            ("default:cobble", 20),
+            ("default:dirt", 8),
+            ("default:stick", 30)
+        ]
+    );
+    let chest = client.technic().set_autosort(copper, false).await.unwrap();
+    assert_eq!(chest.autosort, Some(false));
     client.disconnect().await.unwrap();
 }
