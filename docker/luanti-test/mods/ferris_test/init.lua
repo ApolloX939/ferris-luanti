@@ -363,3 +363,13 @@ core.register_chatcommand("ft_biter", {
 		return true, "ferris_test: biter ready"
 	end,
 })
+
+-- What made the world, so the generated-world tests can tell whether the
+-- places they know of are still there.
+core.register_chatcommand("ft_world", {
+	description = "Report the map generator and the map seed",
+	func = function()
+		return true, "ferris_test: world " .. core.get_mapgen_setting("mg_name")
+			.. " " .. core.get_mapgen_setting("seed")
+	end,
+})

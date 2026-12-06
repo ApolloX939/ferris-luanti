@@ -1,7 +1,8 @@
 # Throwaway Luanti 5.18.0 servers for Ferris Luanti's integration tests: one in
-# creative mode with damage off, and one for survival.
+# creative mode with damage off, one for survival, both on a flat, bare world,
+# and one for survival on a normally generated world.
 #
-# They listen on 127.0.0.1 only (30010/udp and 30011/udp), do not announce
+# They listen on 127.0.0.1 only (30010/udp, 30011/udp and 30017/udp), do not announce
 # themselves, and keep their worlds in memory, so they start fresh every time.
 name: ferris-luanti-test
 
@@ -39,6 +40,16 @@ services:
             - "127.0.0.1:30011:30000/udp"
         volumes:
             - ./minetest-survival.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./mods:/mods:ro
+            - ./world.mt:/world.mt:ro
+
+    generated:
+        <<: *server
+        ports:
+            - "127.0.0.1:30017:30000/udp"
+        volumes:
+            - ./minetest-generated.conf:/etc/minetest/minetest.conf:ro
             - ./games:/games:ro
             - ./mods:/mods:ro
             - ./world.mt:/world.mt:ro

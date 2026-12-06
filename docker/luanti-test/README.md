@@ -1,6 +1,6 @@
 # Luanti Test Server
 
-Throwaway Luanti 5.18.0 servers for Ferris Luanti's integration tests, separate from any real server. The main one has a flat, bare world (stone up to height 8, nothing on it, set in `minetest.conf`), `minetest_game` and the test-only mod in `mods/ferris_test`, is not announced, and is published on `127.0.0.1:30010/udp` only. The `survival` one (`minetest-survival.conf`, `127.0.0.1:30011/udp`) is the same but with damage on and creative mode off.
+Throwaway Luanti 5.18.0 servers for Ferris Luanti's integration tests, separate from any real server. The main one has a flat, bare world (stone up to height 8, nothing on it, set in `minetest.conf`), `minetest_game` and the test-only mod in `mods/ferris_test`, is not announced, and is published on `127.0.0.1:30010/udp` only. The `survival` one (`minetest-survival.conf`, `127.0.0.1:30011/udp`) is the same but with damage on and creative mode off. The `generated` one (`minetest-generated.conf`, `127.0.0.1:30017/udp`) is also in survival, but its world is made the usual way, by Luanti's default map generator (v7), with hills, water, caves, ores and trees.
 
 ## One-time setup
 
@@ -37,6 +37,7 @@ The world is kept in memory, so stopping the server resets it.
 - `/ft_inventory N` puts that much dirt in a detached inventory of yours, `ferris_test_<name>`, and `/ft_inventory remove` removes it.
 - `/ft_movement_privs grant` gives you `fly`, `fast` and `noclip`, and `/ft_movement_privs revoke` takes them away.
 - `/ft_physics fast` doubles your speed and allows the sneak glitch, and `/ft_physics reset` undoes that.
+- `/ft_world` reports the map generator and the map seed.
 
 ## Tests
 
@@ -45,6 +46,13 @@ Integration tests are opt-in and need this server running. Run them one at a tim
 ```sh
 cargo test -p ferris-luanti-session --test server -- --ignored --test-threads=1
 cargo test -p ferris-luanti-session --test survival -- --ignored --test-threads=1
+cargo test -p ferris-luanti-session --test generated -- --ignored --test-threads=1
 ```
 
-Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`), and `FERRIS_LUANTI_SURVIVAL_SERVER` for the survival one (default `127.0.0.1:30011`).
+Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`), `FERRIS_LUANTI_SURVIVAL_SERVER` for the survival one (default `127.0.0.1:30011`), and `FERRIS_LUANTI_GENERATED_SERVER` for the generated one (default `127.0.0.1:30017`).
+
+### Places in the generated world
+
+The generated world has a fixed seed, and its tests start from places found in a survey of it: hills that rise above water, water beside flat ground, and a forest. Before using one, a test asks `/ft_world` whether the world is still the one surveyed, then looks to see the place still has what it should. If either check fails (another seed, another map generator, or a newer `minetest_game` that makes the land differently), the tests search outward from spawn and keep what they find in `target/tmp/generated-world-places.txt`, which later runs use first. Delete that file to search again. A search takes a few minutes.
+
+To look at the map, a test floats above the hills and looks straight down: past the nearest few blocks, the server sends only what is in the player's sight, and nothing hidden behind solid ground.
