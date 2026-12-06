@@ -134,6 +134,8 @@ In the order to do it. "(from alternate source)" means the code or design is cop
   - **done, 2026-12-01** Test server (`docker/skyblock-test`). Its inventory is `sbz_ui`, a fork of `unified_inventory` built with Flow, with buttons named by their place, so a program has to find them by their picture or tooltip
   - **done, 2026-12-02** Item search, recipes and usages from its inventory (`Client::sbz_ui()`, announced for the recorder). Left: moving a recipe to the craft grid and the craft page's buttons
 - Check against Minetest Game, simplest and most common (also tends to have additives, like `logistica`, `technic`, `techage`)
+  - **done, 2026-12-06** A test server with a generated world (`generated` in `docker/luanti-test`: Luanti's default map generator, a fixed seed, survival). On it, a path over hills is found and walked, the sea drowns and a path keeps out of it, lava in a cave burns and a path keeps out of it, a trunk, dirt and coal are dug with their tools and collected, and a way over hills that only long-term memory knows is found and walked
+  - Left: `logistica`, `technic` and `techage`, each on a server of its own (`technic` and `techage` never together), with helpers for their machines
 
 ### 11. Older servers
 
