@@ -345,40 +345,69 @@ fn look_around(client: &TestClient, x: i16, z: i16) -> Surroundings {
 /// until the map below stops arriving. The server sends only what is in the
 /// player's sight past the nearest few blocks, and nothing hidden behind
 /// solid ground, so it has to be seen from the open air. The player is left
-/// there, floating: do not walk until landed.
-async fn visit(client: &mut TestClient, x: i16, z: i16) {
+/// there, floating: do not walk until landed. Returns whether the map below
+/// came.
+async fn visit(client: &mut TestClient, x: i16, z: i16) -> bool {
     client
         .send_command("teleport", &format!("{x},{VISIT_HEIGHT},{z}"))
         .await
         .unwrap();
     wait_until(client, "the teleport", |c| {
-        c.session()
-            .player()
-            .position()
-            .is_some_and(|p| (p.x - f32::from(x)).abs() < 1.0 && (p.z - f32::from(z)).abs() < 1.0)
+        c.session().player().position().is_some_and(|p| {
+            // the height too: a player already at `x`, `z` has not
+            // been moved yet
+            (p.x - f32::from(x)).abs() < 1.0
+                && (p.y - f32::from(VISIT_HEIGHT)).abs() < 1.0
+                && (p.z - f32::from(z)).abs() < 1.0
+        })
     })
     .await;
     // the teleport sets which way the player looks too
     client.set_look(90.0, 0.0);
+    // first something under the player, in the column below, which is
+    // always in sight (some blocks of air over the sea never come); a server
+    // still making the land may take a while
+    let topped = |c: &TestClient| {
+        LOOK_HEIGHTS
+            .rev()
+            .any(|y| node_at(c, V3s16 { x, y, z }).is_some_and(|n| n != "air"))
+    };
+    let below = timeout(Duration::from_secs(30), async {
+        while !topped(client) {
+            client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("the connection closed");
+        }
+    })
+    .await;
+    if below.is_err() {
+        println!("no map came below {x} {z}");
+        return false;
+    }
+    // then the rest, until it stops coming; what is out of sight (the view
+    // is a cone) or behind a hill never does
     let mut last = client.session().world().block_count();
-    let end = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < end {
-        settle(client, Duration::from_millis(700)).await;
+    loop {
+        settle(client, Duration::from_millis(1500)).await;
         let count = client.session().world().block_count();
         if count == last {
             break;
         }
         last = count;
     }
+    true
 }
 
 /// Above the highest hills near spawn (100), and within
 /// [`Config::view_range`] of sea level.
 const VISIT_HEIGHT: i16 = 104;
 
-/// Where to find `place`: the known one if the world is still the one it was
-/// found in and it still looks right, else one found by searching outward
-/// from spawn, which is kept in [`FOUND_PLACES`] for later runs.
+/// Where to find `place`: the surveyed one if the world is still the one it
+/// was found in and it still looks right, else one an earlier search kept in
+/// [`FOUND_PLACES`] if it still looks right, else one found by searching
+/// outward from spawn, which is kept there for later runs.
 async fn place_of(client: &mut TestClient, place: Place) -> (i16, i16) {
     let reply = client
         .run_command("ft_world", "", ReplyTiming::default())
@@ -391,15 +420,14 @@ async fn place_of(client: &mut TestClient, place: Place) -> (i16, i16) {
         .expect("the test mod's answer to /ft_world")
         .to_string();
     let mut candidates = Vec::new();
-    if let Some(found) = read_found_places(&world) {
-        candidates.extend(found.get(place.key()).copied());
-    }
     if world == SURVEYED_WORLD {
         candidates.push(place.surveyed());
     }
+    if let Some(found) = read_found_places(&world) {
+        candidates.extend(found.get(place.key()).copied());
+    }
     for (x, z) in candidates {
-        visit(client, x, z).await;
-        if place.fits(&look_around(client, x, z)) {
+        if visit(client, x, z).await && place.fits(&look_around(client, x, z)) {
             return (x, z);
         }
     }
@@ -425,7 +453,9 @@ async fn search(client: &mut TestClient) -> std::collections::BTreeMap<String, (
         .collect();
     spots.sort_by_key(|&(x, z)| i32::from(x).pow(2) + i32::from(z).pow(2));
     for (x, z) in spots {
-        visit(client, x, z).await;
+        if !visit(client, x, z).await {
+            continue;
+        }
         let around = look_around(client, x, z);
         for place in Place::ALL {
             if place.fits(&around) {
@@ -515,7 +545,10 @@ async fn live_each_known_place_is_found_and_has_what_it_should() {
     let mut client = join("places").await;
     for place in Place::ALL {
         let (x, z) = place_of(&mut client, place).await;
-        visit(&mut client, x, z).await;
+        assert!(
+            visit(&mut client, x, z).await,
+            "no map of {place:?} at {x} {z}"
+        );
         assert!(
             place.fits(&look_around(&client, x, z)),
             "{place:?} at {x} {z}"
@@ -537,7 +570,10 @@ async fn live_a_search_from_spawn_finds_every_kind_of_place() {
         let &(x, z) = found
             .get(place.key())
             .unwrap_or_else(|| panic!("no {place:?} found; found {found:?}"));
-        visit(&mut client, x, z).await;
+        assert!(
+            visit(&mut client, x, z).await,
+            "no map of {place:?} at {x} {z}"
+        );
         assert!(
             place.fits(&look_around(&client, x, z)),
             "{place:?} at {x} {z}"
@@ -595,5 +631,127 @@ async fn live_water_drowns_and_a_path_goes_round_it() {
         client.session().player().hp() == Some(20),
         "hurt on the way"
     );
+    client.disconnect().await.unwrap();
+}
+
+/// Asks the test mod for the nearest `node` under the player, at most
+/// `radius` away and no lower than `lowest`, with a place to stand beside it,
+/// and returns both.
+async fn find_node(
+    client: &mut TestClient,
+    node: &str,
+    radius: u16,
+    lowest: i16,
+) -> (V3s16, V3s16) {
+    client
+        .send_command("ft_find_node", &format!("{node} {radius} {lowest}"))
+        .await
+        .unwrap();
+    // the answer comes once the server has made the area, which takes a while
+    let line = timeout(Duration::from_secs(120), async {
+        loop {
+            let event = client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("the connection closed");
+            if let Event::Chat { message, .. } = event
+                && message.starts_with("ferris_test: ")
+            {
+                return message;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no answer to /ft_find_node {node}"));
+    let line = line
+        .strip_prefix("ferris_test: found ")
+        .unwrap_or_else(|| panic!("no {node} found: {line:?}"));
+    let n: Vec<i16> = line
+        .split(|c: char| !(c == '-' || c.is_ascii_digit()))
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let [x, y, z, sx, sy, sz] = n[..] else {
+        panic!("cannot read {line:?}");
+    };
+    (
+        V3s16 { x, y, z },
+        V3s16 {
+            x: sx,
+            y: sy,
+            z: sz,
+        },
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs the generated-world test server"]
+async fn live_lava_in_a_cave_is_reported_kept_out_of_and_really_hurts() {
+    let mut client = join("lava").await;
+    // lava is only in large caves (from y -33 down, half of them flooded,
+    // with water or lava); the nearest to spawn is near y -300
+    let (lava, stand) = find_node(&mut client, "default:lava_source", 96, -400).await;
+    println!("lava at {lava:?}, standing at {stand:?}");
+    client
+        .send_command("teleport", &format!("{},{},{}", stand.x, stand.y, stand.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cave", |c| {
+        c.session()
+            .player()
+            .position()
+            .is_some_and(|p| cell_of(p) == stand)
+            && node_at(c, lava).as_deref() == Some("default:lava_source")
+    })
+    .await;
+    client.set_look(20.0, 0.0);
+    settle(&mut client, Duration::from_secs(2)).await;
+
+    // lava burns 8 a second and drowns (docs/games/minetest_game.md)
+    let hazard = client.session().hazard_at(lava).unwrap();
+    assert_eq!(hazard.damage_per_second, 8, "{hazard:?}");
+    assert!(hazard.drowning > 0, "{hazard:?}");
+    assert!(!client.session().hazard_at(stand).unwrap().is_dangerous());
+
+    // no path in the cave puts any part of the body in lava
+    let hot = |c: &TestClient, p: V3s16| {
+        [p, V3s16 { y: p.y + 1, ..p }].into_iter().any(|q| {
+            c.session()
+                .hazard_at(q)
+                .is_some_and(|h| h.damage_per_second > 0)
+        })
+    };
+    let mut paths = 0;
+    for dz in -6..=6 {
+        for dx in -6..=6 {
+            for goal in standing_places(&client, stand.x + dx, stand.z + dz, stand.y, 3) {
+                if let Ok(path) = client.find_path(goal, &PathOptions::default()) {
+                    paths += 1;
+                    assert!(
+                        !path.iter().any(|&p| hot(&client, p)),
+                        "{path:?} goes through lava"
+                    );
+                }
+            }
+        }
+    }
+    println!("{paths} paths in the cave, none through lava");
+    assert!(paths > 0, "nowhere to walk to in the cave");
+    let straight = client.find_path(lava, &PathOptions::default().with_avoid_hazards(false));
+    let safe = client.find_path(lava, &PathOptions::default());
+    assert!(
+        safe.is_err(),
+        "a safe path into lava: {safe:?} (unsafe: {straight:?})"
+    );
+
+    // and stepping in hurts
+    client
+        .send_command("teleport", &format!("{},{},{}", lava.x, lava.y, lava.z))
+        .await
+        .unwrap();
+    wait_until(&mut client, "the burn", |c| {
+        c.session().player().hp().is_some_and(|hp| hp < 20)
+    })
+    .await;
     client.disconnect().await.unwrap();
 }

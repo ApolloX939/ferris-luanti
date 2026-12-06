@@ -373,3 +373,67 @@ core.register_chatcommand("ft_world", {
 			.. " " .. core.get_mapgen_setting("seed")
 	end,
 })
+
+-- Where `pos` has room for a player: air for the feet and the head, on
+-- something to stand on that is not `avoid`.
+local function room_at(pos, avoid)
+	local below = core.get_node(pos:offset(0, -1, 0)).name
+	local def = core.registered_nodes[below]
+	return core.get_node(pos).name == "air"
+		and core.get_node(pos:offset(0, 1, 0)).name == "air"
+		and def ~= nil and def.walkable and below ~= avoid
+end
+
+-- Finds the nearest node of a kind under the player, within `radius` (48
+-- by default) and no lower than `lowest` (-192), with room to stand within
+-- a few nodes of it, so a test can go there in the world as it was made
+-- (lava in a cave, say).
+core.register_chatcommand("ft_find_node", {
+	params = "<node name> [<radius> [<lowest y>]]",
+	description = "Find the nearest node of a kind below you, with room to stand beside it",
+	func = function(name, param)
+		local node, radius, lowest = param:match("^(%S+)%s*(%-?%d*)%s*(%-?%d*)$")
+		radius = tonumber(radius) or 48
+		lowest = tonumber(lowest) or -192
+		local player = core.get_player_by_name(name)
+		if not player or not node or not core.registered_nodes[node] then
+			return false, "ferris_test: no such node or player"
+		end
+		local here = vector.round(player:get_pos())
+		local minp = vector.new(here.x - radius, lowest, here.z - radius)
+		local maxp = vector.new(here.x + radius, here.y, here.z + radius)
+		core.emerge_area(minp, maxp, function(_, _, calls_remaining)
+			if calls_remaining > 0 then
+				return
+			end
+			-- in layers: the server refuses to search too big an area at once
+			local found = {}
+			for y = minp.y, maxp.y, 16 do
+				local layer = core.find_nodes_in_area(vector.new(minp.x, y, minp.z),
+					vector.new(maxp.x, math.min(y + 15, maxp.y), maxp.z), node)
+				for _, pos in ipairs(layer) do
+					found[#found + 1] = pos
+				end
+			end
+			table.sort(found, function(a, b)
+				return vector.distance(a, here) < vector.distance(b, here)
+			end)
+			for _, pos in ipairs(found) do
+				for dy = -1, 2 do
+					for dz = -3, 3 do
+						for dx = -3, 3 do
+							local stand = pos:offset(dx, dy, dz)
+							if room_at(stand, node) then
+								core.chat_send_player(name, ("ferris_test: found %d %d %d, stand at %d %d %d")
+									:format(pos.x, pos.y, pos.z, stand.x, stand.y, stand.z))
+								return
+							end
+						end
+					end
+				end
+			end
+			core.chat_send_player(name, ("ferris_test: none found (%d without room beside)"):format(#found))
+		end)
+		return true
+	end,
+})

@@ -69,7 +69,7 @@ There are no creatures: Minetest Game has no mobs of its own, so a server that h
 
 ## Dangerous nodes
 
-- **Lava** hurts 8 a second and drowns.
+- **Lava** hurts 8 a second and drowns. On Luanti's default map generator (v7) it is found only underground: large caves, from y -33 down, are half of them flooded, with water or lava (the biomes' `node_cave_liquid`).
 - **Fire** hurts 4 a second, the basic flame and the permanent one alike.
 - **Water**, in the sea and in rivers, drowns.
 - **TNT** explodes when lit, hurting by distance from it. It is only there when `enable_tnt` is on, which by default it is only in singleplayer, so a server does not have it unless it sets that. Burning gunpowder is a fuse that lights it.
