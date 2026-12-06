@@ -8,6 +8,12 @@
 //! What it lists can be searched, filtered and sorted. The access point keeps
 //! those settings, and the page, for everyone who opens it.
 //!
+//! A **requester** keeps the inventory behind it (a chest, a furnace's fuel)
+//! stocked from the network: each of its slots names an item and how many
+//! to keep. The server sends every client what a requester is set to, in its
+//! node metadata, so [`Logistica::requester`] reads it without opening it;
+//! changing it uses its form.
+//!
 //! Each method right-clicks a machine or answers its form and waits for the
 //! server's new form, at most [`ReplyTiming::limit`]. Events read meanwhile
 //! still come from [`Client::next_event`].
@@ -16,6 +22,7 @@ use std::collections::HashMap;
 
 use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
+use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
 use super::{ModError, flatten, plain};
@@ -45,6 +52,33 @@ const CLEAR_SEARCH: &str = "clear";
 /// and the one under each of the others.
 const HIGHLIGHT: &str = "logistica_icon_highlight.png";
 const NO_HIGHLIGHT: &str = "logistica_blank.png";
+
+/// The name of a requester's form.
+const REQUESTER_FORM: &str = "logistica_requester";
+
+/// A requester's list of the items it asks for, one of each.
+const REQUEST_LIST: &str = "filter";
+
+/// How many slots a requester has.
+const REQUEST_SLOTS: u32 = 8;
+
+/// The prefix of a requester's metadata fields, and of its form's fields,
+/// that give how many of each slot's item to keep; `reqamt1` is the first.
+const REQUEST_AMOUNT: &str = "reqamt";
+
+/// A requester's form button that saves the amounts.
+const SAVE_REQUESTS: &str = "save_btn";
+
+/// A requester's form button that switches it on or off.
+const ON_OFF: &str = "on_off_btn";
+
+/// A requester's form list of the lists it can fill, and the metadata field
+/// that gives which one it fills.
+const TARGET_PICKER: &str = "push_pick";
+const TARGET_LIST: &str = "demtarlist";
+
+/// The metadata field a machine is on in, when it is `1`.
+const ON_FIELD: &str = "logonoff";
 
 /// The metadata an access point puts on a listed stack whose count the
 /// stack cannot show: a tool's, or one over 65535.
@@ -174,6 +208,64 @@ pub struct AccessPoint {
     pub error: Option<String>,
     /// The detached inventory the items are listed in.
     inventory: String,
+}
+
+/// One of a requester's slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The item it asks for, if any.
+    pub item: Option<String>,
+    /// How many of it to keep in the target. 0 asks for none.
+    pub amount: u32,
+}
+
+/// What a requester is set to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requester {
+    /// Where the requester is.
+    pub pos: V3s16,
+    /// Whether it is on: it asks for nothing while off.
+    pub on: bool,
+    /// The list it fills in the inventory behind it, such as `main` of a
+    /// chest or `fuel` of a furnace.
+    pub target_list: String,
+    /// Its slots, in order.
+    pub slots: Vec<Request>,
+}
+
+/// Reads what a requester is set to from its node metadata. `None` if the
+/// metadata is not a requester's.
+#[must_use]
+pub fn requester(pos: V3s16, metadata: &NodeMetadata) -> Option<Requester> {
+    let field = |name: &str| {
+        metadata
+            .fields
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+    };
+    let list = metadata.inventory.list(REQUEST_LIST)?;
+    let slots = (0..REQUEST_SLOTS)
+        .map(|slot| {
+            let item = list
+                .items
+                .get(slot as usize)
+                .filter(|s| !s.name.is_empty())
+                .map(|s| s.name.clone());
+            let amount = field(&format!("{REQUEST_AMOUNT}{}", slot + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            Request { item, amount }
+        })
+        .collect();
+    Some(Requester {
+        pos,
+        on: field(ON_FIELD)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0)
+            > 0,
+        target_list: field(TARGET_LIST).unwrap_or_default().to_string(),
+        slots,
+    })
 }
 
 /// How many of a listed item the network holds: the count the access point
@@ -441,6 +533,163 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         self.ask(ap, Ask::Press(turn.button(), &[])).await
     }
 
+    /// What the requester at `pos` is set to, from the map the client has.
+    /// `None` if the client has no requester there.
+    #[must_use]
+    pub fn requester(&self, pos: V3s16) -> Option<Requester> {
+        requester(pos, self.client.session().world().metadata(pos)?)
+    }
+
+    /// Sets slot `slot` (from 0) of the requester at `pos` to keep `amount`
+    /// in its target: of the item in slot `from` of the player's main list,
+    /// which the player keeps, or with `from` `None` of the item the slot
+    /// already asks for. Opens the requester (with a right click, so it must
+    /// be in reach) and waits until the client sees the change.
+    /// [`ModError::NoItem`] if slot `from` is empty; the requester keeps at
+    /// most 9999.
+    pub async fn set_request(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        from: Option<u32>,
+        amount: u16,
+    ) -> Result<Requester, ClientError> {
+        let item = match from {
+            Some(from) => Some(
+                self.client
+                    .session()
+                    .inventory()
+                    .list("main")
+                    .and_then(|l| l.items.get(from as usize))
+                    .filter(|s| !s.name.is_empty())
+                    .ok_or(ModError::NoItem)?
+                    .name
+                    .clone(),
+            ),
+            None => None,
+        };
+        self.open_requester(pos).await?;
+        if let Some(from) = from {
+            let action = InventoryAction::Move {
+                count: 1,
+                from: InventoryLocation::CurrentPlayer,
+                from_list: "main".to_string(),
+                from_index: from,
+                to: InventoryLocation::NodeMeta(pos),
+                to_list: REQUEST_LIST.to_string(),
+                to_index: slot,
+            };
+            self.client.inventory_action(action).await?;
+        }
+        let amount = amount.min(9999);
+        let field = format!("{REQUEST_AMOUNT}{}", slot + 1);
+        let fields = [(SAVE_REQUESTS, String::new()), (&field, amount.to_string())];
+        self.send_requester(&fields).await?;
+        self.wait_for_requester(pos, |r| {
+            let s = &r.slots[slot as usize];
+            s.amount == u32::from(amount) && (item.is_none() || s.item == item)
+        })
+        .await
+    }
+
+    /// Empties slot `slot` (from 0) of the requester at `pos`, so it asks
+    /// for nothing there. Opens it, as [`set_request`](Self::set_request)
+    /// does.
+    pub async fn clear_request(&mut self, pos: V3s16, slot: u32) -> Result<Requester, ClientError> {
+        self.open_requester(pos).await?;
+        let action = InventoryAction::MoveSomewhere {
+            count: 1,
+            from: InventoryLocation::NodeMeta(pos),
+            from_list: REQUEST_LIST.to_string(),
+            from_index: slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        let field = format!("{REQUEST_AMOUNT}{}", slot + 1);
+        self.send_requester(&[(SAVE_REQUESTS, String::new()), (&field, "0".to_string())])
+            .await?;
+        self.wait_for_requester(pos, |r| {
+            r.slots[slot as usize]
+                == Request {
+                    item: None,
+                    amount: 0,
+                }
+        })
+        .await
+    }
+
+    /// Switches the requester at `pos` on or off, opening it unless it
+    /// already is.
+    pub async fn set_requester_on(
+        &mut self,
+        pos: V3s16,
+        on: bool,
+    ) -> Result<Requester, ClientError> {
+        if let Some(r) = self.requester(pos).filter(|r| r.on == on) {
+            return Ok(r);
+        }
+        self.open_requester(pos).await?;
+        self.send_requester(&[(ON_OFF, String::new())]).await?;
+        self.wait_for_requester(pos, |r| r.on == on).await
+    }
+
+    /// Has the requester at `pos` fill the list `list` of the inventory
+    /// behind it, one its form offers (a furnace offers `src` and `fuel`).
+    /// Opens it.
+    pub async fn set_requester_target_list(
+        &mut self,
+        pos: V3s16,
+        list: &str,
+    ) -> Result<Requester, ClientError> {
+        self.open_requester(pos).await?;
+        self.send_requester(&[(TARGET_PICKER, list.to_string())])
+            .await?;
+        self.wait_for_requester(pos, |r| r.target_list == list)
+            .await
+    }
+
+    /// Right-clicks the requester at `pos`, which the server must have done
+    /// before it takes an answer to the requester's form, and waits for its
+    /// form.
+    async fn open_requester(&mut self, pos: V3s16) -> Result<(), ClientError> {
+        let above = V3s16 {
+            y: pos.y + 1,
+            ..pos
+        };
+        self.client.place(pos, above).await?;
+        self.client
+            .shown_form(REQUESTER_FORM, ReplyTiming::default(), |_| true)
+            .await?;
+        Ok(())
+    }
+
+    async fn send_requester(&mut self, fields: &[(&str, String)]) -> Result<(), ClientError> {
+        let fields = fields
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect();
+        self.client
+            .send_form_fields(REQUESTER_FORM, &Submission { fields })
+            .await
+    }
+
+    /// Waits until the requester at `pos` is as `done` says, as the client
+    /// sees it, at most [`ReplyTiming::limit`].
+    async fn wait_for_requester(
+        &mut self,
+        pos: V3s16,
+        done: impl Fn(&Requester) -> bool,
+    ) -> Result<Requester, ClientError> {
+        let read = |s: &crate::session::Session<A>| requester(pos, s.world().metadata(pos)?);
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                read(s).is_some_and(|r| done(&r))
+            })
+            .await?;
+        read(self.client.session()).ok_or_else(|| ModError::NotAvailable.into())
+    }
+
     /// Sends `ask` to the access point `ap` shows, which answers with its
     /// form again, and reads that.
     async fn ask(&mut self, ap: &AccessPoint, ask: Ask<'_>) -> Result<AccessPoint, ClientError> {
@@ -525,6 +774,45 @@ mod tests {
                 .insert(COUNT_META.to_string(), text.as_bytes().to_vec());
         }
         stack
+    }
+
+    #[test]
+    fn a_requesters_metadata_gives_its_slots_and_state() {
+        let mut metadata = NodeMetadata::default();
+        let mut items = vec![ItemStack::empty(); 8];
+        items[2] = ItemStack::new("default:dirt", 1);
+        metadata
+            .inventory
+            .set_list(ferris_luanti_proto::inventory::InventoryList {
+                name: REQUEST_LIST.to_string(),
+                width: 0,
+                items,
+            });
+        for (field, value) in [("reqamt3", "5"), ("logonoff", "1"), ("demtarlist", "fuel")] {
+            metadata
+                .fields
+                .insert(field.to_string(), value.as_bytes().to_vec());
+        }
+        let pos = V3s16 { x: 1, y: 2, z: 3 };
+        let read = requester(pos, &metadata).unwrap();
+        assert!(read.on);
+        assert_eq!(read.target_list, "fuel");
+        assert_eq!(read.slots.len(), 8);
+        assert_eq!(
+            read.slots[2],
+            Request {
+                item: Some("default:dirt".to_string()),
+                amount: 5
+            }
+        );
+        assert_eq!(
+            read.slots[0],
+            Request {
+                item: None,
+                amount: 0
+            }
+        );
+        assert!(requester(pos, &NodeMetadata::default()).is_none());
     }
 
     #[test]

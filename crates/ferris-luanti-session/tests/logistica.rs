@@ -331,3 +331,150 @@ async fn live_an_access_point_turns_its_pages() {
     assert_eq!(ap.page, 1);
     client.disconnect().await.unwrap();
 }
+
+impl Network {
+    fn requester(&self) -> V3s16 {
+        self.at(3, 1)
+    }
+
+    /// The chest, or furnace, the requester fills.
+    fn target(&self) -> V3s16 {
+        self.at(3, 2)
+    }
+}
+
+/// How many of `name` the node at `pos` holds in its list `list`, as far as
+/// the client knows.
+fn held(client: &TestClient, pos: V3s16, list: &str, name: &str) -> u32 {
+    client
+        .session()
+        .world()
+        .metadata(pos)
+        .and_then(|m| m.inventory.list(list))
+        .map_or(0, |l| {
+            l.items
+                .iter()
+                .filter(|i| i.name == name)
+                .map(|i| u32::from(i.count))
+                .sum()
+        })
+}
+
+/// The slot of the player's main list holding `name`.
+fn slot_of(client: &TestClient, name: &str) -> u32 {
+    let list = client.session().inventory().list("main").unwrap();
+    let slot = list.items.iter().position(|i| i.name == name).unwrap();
+    u32::try_from(slot).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_requester_keeps_a_chest_stocked() {
+    let mut client = join("req").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.requester();
+
+    let requester = client.logistica().requester(pos).unwrap();
+    assert!(!requester.on, "{requester:?}");
+    assert_eq!(requester.target_list, "main");
+    assert_eq!(requester.slots.len(), 8);
+    assert!(
+        requester
+            .slots
+            .iter()
+            .all(|s| s.item.is_none() && s.amount == 0)
+    );
+
+    // ask for 5 dirt, with dirt of the player's own to show which item
+    client.send_command("giveme", "default:dirt").await.unwrap();
+    wait_until(&mut client, "the dirt", |c| {
+        count_of(c, "default:dirt") == 1
+    })
+    .await;
+    let from = slot_of(&client, "default:dirt");
+    let requester = client
+        .logistica()
+        .set_request(pos, 2, Some(from), 5)
+        .await
+        .unwrap();
+    let slot = &requester.slots[2];
+    assert_eq!(
+        (slot.item.as_deref(), slot.amount),
+        (Some("default:dirt"), 5)
+    );
+    // the player keeps their dirt
+    assert_eq!(count_of(&client, "default:dirt"), 1);
+
+    // switched on, it fills the chest
+    let requester = client
+        .logistica()
+        .set_requester_on(pos, true)
+        .await
+        .unwrap();
+    assert!(requester.on);
+    let chest = network.target();
+    wait_until(&mut client, "the chest to fill", |c| {
+        held(c, chest, "main", "default:dirt") == 5
+    })
+    .await;
+
+    // a new amount, for the item already there
+    let requester = client
+        .logistica()
+        .set_request(pos, 2, None, 8)
+        .await
+        .unwrap();
+    assert_eq!(requester.slots[2].amount, 8);
+    wait_until(&mut client, "the chest to fill more", |c| {
+        held(c, chest, "main", "default:dirt") == 8
+    })
+    .await;
+
+    let requester = client.logistica().clear_request(pos, 2).await.unwrap();
+    assert_eq!(requester.slots[2].item, None);
+    let requester = client
+        .logistica()
+        .set_requester_on(pos, false)
+        .await
+        .unwrap();
+    assert!(!requester.on);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_requester_fills_the_list_it_is_set_to() {
+    let mut client = join("fuel").await;
+    let network = new_network(&mut client, "furnace").await;
+    let pos = network.requester();
+
+    let requester = client
+        .logistica()
+        .set_requester_target_list(pos, "fuel")
+        .await
+        .unwrap();
+    assert_eq!(requester.target_list, "fuel");
+    client.send_command("giveme", "default:wood").await.unwrap();
+    wait_until(&mut client, "the wood", |c| {
+        count_of(c, "default:wood") == 1
+    })
+    .await;
+    let from = slot_of(&client, "default:wood");
+    client
+        .logistica()
+        .set_request(pos, 0, Some(from), 3)
+        .await
+        .unwrap();
+    client
+        .logistica()
+        .set_requester_on(pos, true)
+        .await
+        .unwrap();
+    let furnace = network.target();
+    wait_until(&mut client, "the fuel", |c| {
+        held(c, furnace, "fuel", "default:wood") == 3
+    })
+    .await;
+    assert_eq!(held(&client, furnace, "src", "default:wood"), 0);
+    client.disconnect().await.unwrap();
+}

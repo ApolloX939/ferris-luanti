@@ -448,15 +448,17 @@ core.register_chatcommand("ft_find_node", {
 --   and holding 50, 30 and 20; x+3 bulk requester filling a chest at z+2;
 --   x+4 passive supplier chest with 10 apples; x+5 tool chest with a
 --   steel pick; with `many`, x+6 another passive supplier chest, the two
---   holding one each of 60 more kinds of item from Minetest Game.
+--   holding one each of 60 more kinds of item from Minetest Game; with
+--   `furnace`, a furnace in place of the chest the requester fills.
 -- The player is to stand at (x+3, y, z+4).
 if core.get_modpath("logistica") then
 	local LOGISTICA_ORIGIN = vector.new(-150, 9, -150)
 	local networks_built = 0
 
 	core.register_chatcommand("ft_logistica", {
-		params = "[many]",
-		description = "Build a new small Logistica network; with many, 60 more kinds of item in a second supplier",
+		params = "[many] [furnace]",
+		description = "Build a new small Logistica network; with many, 60 more kinds of item in a second supplier; "
+			.. "with furnace, a furnace for the requester to fill instead of a chest",
 		func = function(name, param)
 			local player = core.get_player_by_name(name)
 			if not player then
@@ -468,8 +470,14 @@ if core.get_modpath("logistica") then
 				if calls_remaining > 0 then
 					return
 				end
+				-- placing as the player turns the node to face them, so a
+				-- facing given is set afterwards
 				local function place(dx, dz, node, param2)
-					core.place_node(at:offset(dx, 0, dz), { name = node, param2 = param2 or 0 }, player)
+					local pos = at:offset(dx, 0, dz)
+					core.place_node(pos, { name = node }, player)
+					if param2 then
+						core.swap_node(pos, { name = node, param2 = param2 })
+					end
 				end
 				place(0, 0, "logistica:simple_controller")
 				for dx = 1, 6 do
@@ -477,7 +485,11 @@ if core.get_modpath("logistica") then
 				end
 				place(1, 1, "logistica:access_point")
 				place(2, 1, "logistica:mass_storage_basic")
-				place(3, 2, "default:chest")
+				local options = {}
+				for word in (param or ""):gmatch("%S+") do
+					options[word] = true
+				end
+				place(3, 2, options.furnace and "default:furnace" or "default:chest")
 				-- facing -z, so it fills what is behind it, at +z
 				place(3, 1, "logistica:requester_stack", 0)
 				place(4, 1, "logistica:passive_supplier")
@@ -495,7 +507,7 @@ if core.get_modpath("logistica") then
 				local supplier = at:offset(4, 0, 1)
 				core.get_meta(supplier):get_inventory():set_stack("main", 1, ItemStack("default:apple 10"))
 				core.get_meta(at:offset(5, 0, 1)):get_inventory():set_stack("main", 1, ItemStack("default:pick_steel"))
-				if param == "many" then
+				if options.many then
 					place(6, 1, "logistica:passive_supplier")
 					local held = {
 						["default:cobble"] = true,
