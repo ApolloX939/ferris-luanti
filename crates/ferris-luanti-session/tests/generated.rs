@@ -32,26 +32,8 @@ async fn live_a_path_over_rough_ground_is_found_and_walked() {
     let (x, z) = place_of(&mut client, Place::HillsAndWater).await;
     let start = land(&mut client, x, z).await;
 
-    // somewhere 12 to 24 nodes off that is not a stroll in a straight line:
-    // up or down a hill, or round water
-    let mut chosen = None;
-    'search: for distance in [16i16, 12, 20, 24] {
-        for (dx, dz) in ring(distance) {
-            for goal in standing_places(&client, start.x + dx, start.z + dz, start.y, 16) {
-                let Ok(path) = client.find_path(goal, &PathOptions::default()) else {
-                    continue;
-                };
-                let straight = f32::from(dx).hypot(f32::from(dz));
-                let climb = (goal.y - start.y).abs();
-                if climb >= 4 || path.len() as f32 >= 1.4 * straight {
-                    chosen = Some((goal, path));
-                    break 'search;
-                }
-            }
-        }
-    }
-    let (goal, path) =
-        chosen.unwrap_or_else(|| panic!("no goal up a hill or round water near {start:?}"));
+    let (goal, path) = climb_from(&mut client, start)
+        .unwrap_or_else(|| panic!("no goal up a hill or round water near {start:?}"));
     println!("from {start:?} to {goal:?}: {} places", path.len());
 
     let (arrived, moved_back) = follow(&mut client, path, Duration::from_secs(60)).await;

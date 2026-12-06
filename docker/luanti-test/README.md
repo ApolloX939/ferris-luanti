@@ -48,6 +48,7 @@ Integration tests are opt-in and need this server running. Run them one at a tim
 cargo test -p ferris-luanti-session --test server -- --ignored --test-threads=1
 cargo test -p ferris-luanti-session --test survival -- --ignored --test-threads=1
 cargo test -p ferris-luanti-session --test generated -- --ignored --test-threads=1
+cargo test -p ferris-luanti-storage --test generated -- --ignored --test-threads=1
 ```
 
 Set `FERRIS_LUANTI_TEST_SERVER` to use a different address (default `127.0.0.1:30010`), `FERRIS_LUANTI_SURVIVAL_SERVER` for the survival one (default `127.0.0.1:30011`), and `FERRIS_LUANTI_GENERATED_SERVER` for the generated one (default `127.0.0.1:30017`).

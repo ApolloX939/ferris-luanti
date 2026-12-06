@@ -29,14 +29,19 @@ pub(crate) fn server_addr() -> String {
 
 /// Joins under a name no earlier run used, and waits to be placed.
 pub(crate) async fn join(tag: &str) -> TestClient {
+    // enough to see from above the hills down to the sea (see `visit`)
+    join_with_view_range(tag, 7).await
+}
+
+/// [`join`], asking the server for blocks only `blocks` around the player.
+pub(crate) async fn join_with_view_range(tag: &str, blocks: u8) -> TestClient {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
     config.media = MediaPolicy::None;
-    // enough to see from above the hills down to the sea (see `visit`)
-    config.view_range = 7;
+    config.view_range = blocks;
     let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
         .await
         .expect("could not reach the generated-world server; is docker/luanti-test running?");
@@ -89,8 +94,8 @@ pub(crate) fn cell_of(p: V3f) -> V3s16 {
 }
 
 /// Places to stand on in the column at `x`, `z`, at most `reach` from height
-/// `y`, highest first: air for the feet and the head above something that is
-/// not air or a liquid.
+/// `y`, highest first: air for the feet and the head above something a
+/// player cannot fall through (not a plant, say, or a liquid).
 pub(crate) fn standing_places(
     client: &TestClient,
     x: i16,
@@ -111,12 +116,21 @@ pub(crate) fn standing_places(
                 y: feet.y + 1,
                 ..feet
             };
-            free(feet)
-                && free(head)
-                && node_at(client, below)
-                    .is_some_and(|n| n != "air" && !n.contains("water") && !n.contains("lava"))
+            free(feet) && free(head) && walkable(client, below)
         })
         .collect()
+}
+
+/// Whether the node at `pos` holds a player up, by its definition.
+pub(crate) fn walkable(client: &TestClient, pos: V3s16) -> bool {
+    let Some(node) = client.session().world().node(pos) else {
+        return false;
+    };
+    client
+        .session()
+        .node_defs()
+        .and_then(|defs| defs.get(node.content).ok().flatten())
+        .is_some_and(|def| def.walkable)
 }
 
 /// The columns `distance` nodes from a center (on a square's edge), every
@@ -172,6 +186,27 @@ pub(crate) async fn land(client: &mut TestClient, x: i16, z: i16) -> V3s16 {
         settle(client, Duration::from_millis(90)).await;
     }
     feet
+}
+
+/// Somewhere 12 to 24 nodes from `start` that is not a stroll in a straight
+/// line: at least 4 nodes up or down a hill, or a way at least 1.4 times as
+/// long as the straight line (round water, say), and the way there.
+pub(crate) fn climb_from(client: &mut TestClient, start: V3s16) -> Option<(V3s16, Vec<V3s16>)> {
+    for distance in [16i16, 12, 20, 24] {
+        for (dx, dz) in ring(distance) {
+            for goal in standing_places(client, start.x + dx, start.z + dz, start.y, 16) {
+                let Ok(path) = client.find_path(goal, &PathOptions::default()) else {
+                    continue;
+                };
+                let straight = f32::from(dx).hypot(f32::from(dz));
+                let climb = (goal.y - start.y).abs();
+                if climb >= 4 || path.len() as f32 >= 1.4 * straight {
+                    return Some((goal, path));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The water source nearest `from` at the height of its feet or a little
