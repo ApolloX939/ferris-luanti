@@ -278,6 +278,17 @@ core.register_chatcommand("ft_physics", {
 	end,
 })
 
+core.register_chatcommand("ft_controls", {
+	description = "Say which keys the server sees you hold, as get_player_control_bits",
+	func = function(name)
+		local player = core.get_player_by_name(name)
+		if not player then
+			return false, "ferris_test: no player"
+		end
+		return true, ("ferris_test: controls %d"):format(player:get_player_control_bits())
+	end,
+})
+
 core.register_chatcommand("ft_hurt", {
 	params = "<points>",
 	description = "Take that many health points from yourself",

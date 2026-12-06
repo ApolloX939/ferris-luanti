@@ -994,6 +994,12 @@ impl<A: AuthProvider> Client<A> {
         self.session.set_view_range(blocks);
     }
 
+    /// Holds `keys`, which the server is told with every report. See
+    /// [`Session::set_held_keys`].
+    pub fn set_held_keys(&mut self, keys: crate::session::Keys) {
+        self.session.set_held_keys(keys);
+    }
+
     /// Sets which way the player looks. See [`Session::set_look`].
     pub fn set_look(&mut self, pitch: f32, yaw: f32) {
         self.session.set_look(pitch, yaw);
