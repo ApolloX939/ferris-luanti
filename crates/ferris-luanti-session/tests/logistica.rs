@@ -19,7 +19,7 @@ use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
-    AccessPoint, Filter, PageTurn, SlotSettings, Sort, mass_storage,
+    AccessPoint, Filter, MassStorage, PageTurn, SlotSettings, Sort, mass_storage,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -647,6 +647,93 @@ async fn live_a_mass_storage_slot_is_set_to_an_item_and_pulls_its_demand() {
     let storage = client.logistica().clear_storage_item(pos, 4).await.unwrap();
     assert_eq!(storage.slots[4].item, None);
     assert_eq!(count_of(&client, "default:stone"), 1);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_items_are_stored_in_and_taken_from_a_mass_storage() {
+    let mut client = join("store").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+    let stored =
+        |s: &MassStorage| s.slots.iter().map(|s| s.count).collect::<Vec<_>>()[..3].to_vec();
+
+    // 15 of 20 cobble, through the input slot
+    client
+        .send_command("giveme", "default:cobble 20")
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cobble", |c| {
+        count_of(c, "default:cobble") == 20
+    })
+    .await;
+    let from = slot_of(&client, "default:cobble");
+    let storage = client.logistica().store(pos, from, 15).await.unwrap();
+    assert_eq!(stored(&storage), [65, 30, 20], "{storage:?}");
+    wait_until(&mut client, "the cobble to go", |c| {
+        count_of(c, "default:cobble") == 5
+    })
+    .await;
+
+    // everything it has a slot for, with Deposit
+    for item in ["default:dirt 10", "default:apple 3"] {
+        client.send_command("giveme", item).await.unwrap();
+    }
+    wait_until(&mut client, "the dirt and apples", |c| {
+        count_of(c, "default:dirt") == 10 && count_of(c, "default:apple") == 3
+    })
+    .await;
+    let storage = client.logistica().store_all(pos).await.unwrap();
+    assert_eq!(stored(&storage), [70, 40, 20], "{storage:?}");
+    wait_until(&mut client, "the deposit", |c| {
+        count_of(c, "default:cobble") == 0 && count_of(c, "default:dirt") == 0
+    })
+    .await;
+    assert_eq!(count_of(&client, "default:apple"), 3);
+
+    // nowhere for apples to go
+    let from = slot_of(&client, "default:apple");
+    let error = client.logistica().store(pos, from, 1).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoRoom)),
+        "{error:?}"
+    );
+
+    // 30 cobble back out
+    let storage = client
+        .logistica()
+        .take_from_storage(pos, 0, 30)
+        .await
+        .unwrap();
+    assert_eq!(stored(&storage), [40, 40, 20]);
+    wait_until(&mut client, "the cobble back", |c| {
+        count_of(c, "default:cobble") == 30
+    })
+    .await;
+
+    // asking for more than a slot holds takes what it has
+    let storage = client
+        .logistica()
+        .take_from_storage(pos, 2, 30)
+        .await
+        .unwrap();
+    assert_eq!(stored(&storage), [40, 40, 0]);
+    wait_until(&mut client, "the wood", |c| {
+        count_of(c, "default:wood") == 20
+    })
+    .await;
+
+    // and an empty slot has nothing to take
+    let error = client
+        .logistica()
+        .take_from_storage(pos, 2, 1)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
     client.disconnect().await.unwrap();
 }
 

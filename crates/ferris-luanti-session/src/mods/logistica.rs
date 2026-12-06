@@ -101,6 +101,11 @@ const DEMAND_FIELD: &str = "demand";
 const DEMAND_CRAFTING_FIELD: &str = "demand_crafting";
 const SAVE_SLOT: &str = "save";
 
+/// A mass storage's slot to put items in, which it moves to the slot for
+/// them, and its form button that puts in all the player has a slot for.
+const STORAGE_INPUT: &str = "main";
+const STORE_ALL: &str = "deposit";
+
 /// A mass storage's list of the item each slot holds, one of each; its list
 /// of what it holds; and its list of upgrades.
 const RESERVED_LIST: &str = "filter";
@@ -325,6 +330,16 @@ pub struct SlotSettings {
     pub demand: u32,
     /// Whether to pull from suppliers that craft too.
     pub demand_crafting: bool,
+}
+
+/// How many of `item` a mass storage holds, in all its slots.
+fn stored(storage: &MassStorage, item: &str) -> u32 {
+    storage
+        .slots
+        .iter()
+        .filter(|s| s.item.as_deref() == Some(item))
+        .map(|s| s.count)
+        .sum()
 }
 
 /// The text of the metadata field `name`, if it has one.
@@ -748,6 +763,111 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             .await
     }
 
+    /// Puts `count` of the items in slot `from` of the player's main list
+    /// into the mass storage at `pos`, through its input slot, into the
+    /// slot set to hold them. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does, and waits until
+    /// the client sees what went in, which is less if the slot fills.
+    /// [`ModError::NoItem`] if slot `from` is empty; [`ModError::NoRoom`]
+    /// if no slot is set to the item or it is full.
+    pub async fn store(
+        &mut self,
+        pos: V3s16,
+        from: u32,
+        count: u16,
+    ) -> Result<MassStorage, ClientError> {
+        let item = self.main_item(from)?;
+        let storage = self.known_storage(pos)?;
+        let before = stored(&storage, &item);
+        let room = storage
+            .slots
+            .iter()
+            .any(|s| s.item.as_deref() == Some(item.as_str()) && s.count < storage.capacity);
+        if !room {
+            return Err(ModError::NoRoom.into());
+        }
+        self.open(pos, STORAGE_FORM).await?;
+        let action = InventoryAction::Move {
+            count,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: from,
+            to: InventoryLocation::NodeMeta(pos),
+            to_list: STORAGE_INPUT.to_string(),
+            to_index: 0,
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, mass_storage, |s| stored(s, &item) > before)
+            .await
+    }
+
+    /// Puts all the player holds that the mass storage at `pos` has a slot
+    /// for into it, with its Deposit button. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does, and waits until
+    /// the client sees what went in. [`ModError::NoItem`] if the player
+    /// holds nothing it has a slot for.
+    pub async fn store_all(&mut self, pos: V3s16) -> Result<MassStorage, ClientError> {
+        let storage = self.known_storage(pos)?;
+        let items: Vec<String> = storage
+            .slots
+            .iter()
+            .filter_map(|s| s.item.clone())
+            .collect();
+        let held = self
+            .client
+            .session()
+            .inventory()
+            .list("main")
+            .is_some_and(|l| l.items.iter().any(|i| items.contains(&i.name)));
+        if !held {
+            return Err(ModError::NoItem.into());
+        }
+        let counts = |s: &MassStorage| s.slots.iter().map(|s| s.count).collect::<Vec<_>>();
+        let before = counts(&storage);
+        self.open(pos, STORAGE_FORM).await?;
+        self.send(STORAGE_FORM, &[(STORE_ALL, String::new())])
+            .await?;
+        self.wait_for(pos, mass_storage, |s| counts(s) != before)
+            .await
+    }
+
+    /// Takes `count` items out of slot `slot` (from 0) of the mass storage
+    /// at `pos`, or all it holds if less, into the player's main list: at
+    /// most a stack's worth. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does, and waits until
+    /// the client sees them go. [`ModError::NoItem`] if the slot is empty.
+    pub async fn take_from_storage(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        count: u16,
+    ) -> Result<MassStorage, ClientError> {
+        let storage = self.known_storage(pos)?;
+        let before = storage.slots.get(slot as usize).map_or(0, |s| s.count);
+        if before == 0 {
+            return Err(ModError::NoItem.into());
+        }
+        self.open(pos, STORAGE_FORM).await?;
+        let action = InventoryAction::MoveSomewhere {
+            count: count.min(u16::try_from(before).unwrap_or(u16::MAX)),
+            from: InventoryLocation::NodeMeta(pos),
+            from_list: STORAGE_LIST.to_string(),
+            from_index: slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, mass_storage, |s| s.slots[slot as usize].count < before)
+            .await
+    }
+
+    /// The mass storage at `pos`, as the client has it.
+    /// [`ModError::NotAvailable`] if the client has no mass storage there.
+    fn known_storage(&self, pos: V3s16) -> Result<MassStorage, ClientError> {
+        self.mass_storage(pos)
+            .ok_or_else(|| ModError::NotAvailable.into())
+    }
+
     /// The name of the item in slot `from` of the player's main list.
     /// [`ModError::NoItem`] if it is empty.
     fn main_item(&self, from: u32) -> Result<String, ClientError> {
@@ -765,7 +885,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
     /// Checks that slot `slot` of the mass storage at `pos` holds nothing,
     /// as its item can only be changed then.
     fn empty_storage_slot(&self, pos: V3s16, slot: u32) -> Result<(), ClientError> {
-        let storage = self.mass_storage(pos).ok_or(ModError::NotAvailable)?;
+        let storage = self.known_storage(pos)?;
         match storage.slots.get(slot as usize) {
             Some(s) if s.count == 0 => Ok(()),
             Some(_) => Err(ModError::NotEmpty.into()),
