@@ -4,9 +4,11 @@
 //!
 //! Every chest sorts what it holds, by one of five orders, and has a label,
 //! its infotext. From copper up a chest can sort itself each time it is
-//! closed. Its form is in its node metadata, which the server sends every
-//! client, so these read it from the map and answer it as a player does;
-//! the chest must be in reach.
+//! closed; from silver up it moves items to and from the player at a press
+//! ([`QuickMove`]); a gold chest takes a color, which is in its node name.
+//! Its form is in its node metadata, which the server sends every client,
+//! so these read it from the map and answer it as a player does; the chest
+//! must be in reach.
 
 use ferris_luanti_proto::formspec::Form;
 use ferris_luanti_proto::nodemeta::NodeMetadata;
@@ -16,7 +18,7 @@ use super::{Technic, field, number, stacks};
 use crate::client::ClientError;
 use crate::command::ReplyTiming;
 use crate::mods::{ModError, plain};
-use crate::session::{AuthProvider, Event};
+use crate::session::{AuthProvider, Event, Session};
 
 /// A chest's list of what it holds.
 const MAIN_LIST: &str = "main";
@@ -105,6 +107,17 @@ impl SortMode {
         Self::Wear,
         Self::Natural,
     ];
+}
+
+/// What a silver, gold or mithril chest's quick move buttons move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickMove {
+    /// All the player's main list into the chest.
+    AllToChest,
+    /// What of the player's main list the chest holds some of already.
+    MatchingToChest,
+    /// All the chest holds into the player's main list.
+    AllToPlayer,
 }
 
 /// A technic chest.
@@ -234,7 +247,7 @@ impl<A: AuthProvider> Technic<'_, A> {
         }
         // the pencil puts a field for the label in the form
         self.press_in_chest(pos, "edit_infotext").await?;
-        let editing = |s: &crate::session::Session<A>| {
+        let editing = |s: &Session<A>| {
             s.node_formspec(pos)
                 .is_some_and(|f| f.input_names().any(|n| n == "infotext"))
         };
@@ -276,6 +289,79 @@ impl<A: AuthProvider> Technic<'_, A> {
             .session()
             .node_formspec(pos)
             .ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// Moves items between the chest at `pos` and the player as its quick
+    /// move buttons do, as far as there is room, and waits until the client
+    /// sees them moved. [`ModError::NotAvailable`] if the client has no
+    /// silver, gold or mithril chest there; [`ModError::NoAnswer`] if there
+    /// was something to move but no room for any of it.
+    pub async fn quick_move(&mut self, pos: V3s16, how: QuickMove) -> Result<Chest, ClientError> {
+        let current = self.known(pos, chest)?;
+        if matches!(
+            current.material,
+            ChestMaterial::Iron | ChestMaterial::Copper
+        ) {
+            return Err(ModError::NotAvailable.into());
+        }
+        let main = |s: &Session<A>| {
+            s.inventory()
+                .list("main")
+                .map(|l| l.items.clone())
+                .unwrap_or_default()
+        };
+        let before = main(self.client.session());
+        let in_chest = |name: &str| current.items.iter().flatten().any(|(n, _)| n == name);
+        let (anything, button) = match how {
+            QuickMove::AllToChest => (before.iter().any(|s| !s.is_empty()), "all_to_chest"),
+            QuickMove::MatchingToChest => (
+                before.iter().any(|s| !s.is_empty() && in_chest(&s.name)),
+                "existing_to_chest",
+            ),
+            QuickMove::AllToPlayer => (current.items.iter().any(Option::is_some), "all_to_inv"),
+        };
+        if !anything {
+            return Ok(current);
+        }
+        self.press_in_chest(pos, button).await?;
+        self.chest_changed(pos).await?;
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| main(s) != before)
+            .await?;
+        self.known(pos, chest)
+    }
+
+    /// Colors the gold chest at `pos` `color`, one of the 15 its form has
+    /// (such as `dark_green`), or takes its color off with `None`, and waits
+    /// until the client sees it. [`ModError::NotAvailable`] if the client has
+    /// no gold chest there, or there is no such color.
+    pub async fn set_chest_color(
+        &mut self,
+        pos: V3s16,
+        color: Option<&str>,
+    ) -> Result<Chest, ClientError> {
+        let current = self.known(pos, chest)?;
+        if current.material != ChestMaterial::Gold {
+            return Err(ModError::NotAvailable.into());
+        }
+        // the buttons are numbered from 1, the 16th for no color
+        let button = match color {
+            None => COLORS.len() + 1,
+            Some(color) => {
+                COLORS
+                    .iter()
+                    .position(|c| *c == color)
+                    .ok_or(ModError::NotAvailable)?
+                    + 1
+            }
+        };
+        if current.color.as_deref() == color {
+            return Ok(current);
+        }
+        self.press_in_chest(pos, &format!("color_button{button}"))
+            .await?;
+        self.wait_for(pos, chest, |c| c.color.as_deref() == color)
+            .await
     }
 
     /// Presses `button` in the form of the chest at `pos`.

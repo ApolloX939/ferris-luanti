@@ -43,7 +43,7 @@ use crate::session::{AuthProvider, Session};
 mod chests;
 mod tools;
 
-pub use chests::{Chest, ChestLock, ChestMaterial, SortMode, chest};
+pub use chests::{Chest, ChestLock, ChestMaterial, QuickMove, SortMode, chest};
 pub use tools::{
     Charge, Drill, DrillMode, Prospect, Prospector, drill, max_charge, prospector, tool_charge,
 };

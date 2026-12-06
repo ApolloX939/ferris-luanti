@@ -23,8 +23,8 @@ use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
     BATTERY, Charge, Chest, ChestLock, ChestMaterial, Drill, DrillMode, MachineKind, MachineStatus,
-    Prospect, Prospector, SortMode, StationStatus, Tier, battery_box, chest, drill, machine,
-    power_monitor, switching_station, tool_charge,
+    Prospect, Prospector, QuickMove, SortMode, StationStatus, Tier, battery_box, chest, drill,
+    machine, power_monitor, switching_station, tool_charge,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -836,5 +836,88 @@ async fn live_a_copper_chest_set_to_sorts_itself_on_closing() {
     );
     let chest = client.technic().set_autosort(copper, false).await.unwrap();
     assert_eq!(chest.autosort, Some(false));
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_silver_chest_moves_items_at_a_press_and_a_gold_one_takes_a_color() {
+    let mut client = join(Server::Technic, "quickmove").await;
+    let iron = chests_row(&mut client).await;
+    let along = |dx: i16| V3s16 {
+        x: iron.x + dx,
+        ..iron
+    };
+    let silver = along(2);
+    give(&mut client, "default:dirt", 10).await;
+    let chest = client
+        .technic()
+        .quick_move(silver, QuickMove::AllToChest)
+        .await
+        .unwrap();
+    assert_eq!(chest.material, ChestMaterial::Silver);
+    assert_eq!(held(&chest), [("default:dirt", 10)]);
+    assert_eq!(count_of(&client, "default:dirt"), 0);
+
+    // only what the chest has some of
+    give(&mut client, "default:dirt", 3).await;
+    give(&mut client, "default:stick", 5).await;
+    let chest = client
+        .technic()
+        .quick_move(silver, QuickMove::MatchingToChest)
+        .await
+        .unwrap();
+    assert_eq!(held(&chest), [("default:dirt", 13)]);
+    assert_eq!(
+        (
+            count_of(&client, "default:dirt"),
+            count_of(&client, "default:stick")
+        ),
+        (0, 5)
+    );
+
+    let chest = client
+        .technic()
+        .quick_move(silver, QuickMove::AllToPlayer)
+        .await
+        .unwrap();
+    assert!(held(&chest).is_empty(), "{chest:?}");
+    assert_eq!(count_of(&client, "default:dirt"), 13);
+    // an iron chest has no such buttons
+    let error = client
+        .technic()
+        .quick_move(iron, QuickMove::AllToChest)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+
+    let gold = along(3);
+    let chest = client
+        .technic()
+        .set_chest_color(gold, Some("dark_green"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (chest.material, chest.color.as_deref()),
+        (ChestMaterial::Gold, Some("dark_green"))
+    );
+    assert_eq!(
+        node_at(&client, gold).as_deref(),
+        Some("technic:gold_chest_dark_green")
+    );
+    let chest = client.technic().set_chest_color(gold, None).await.unwrap();
+    assert_eq!(chest.color, None);
+    let error = client
+        .technic()
+        .set_chest_color(silver, Some("red"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
     client.disconnect().await.unwrap();
 }
