@@ -28,6 +28,8 @@ The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unif
 
 On the `logistica` server, the test mod's `/ft_logistica` builds a new small network each time it is called, further along, owned by whoever called it, and reports its corner (see the command in `mods/ferris_test/init.lua` for what is where). `/ft_logistica many` adds a second supplier chest and puts 60 more kinds of item in the two, so an access point lists two pages. `/ft_logistica furnace` puts a furnace behind the requester in place of the chest. The two can go together.
 
+It places the controller last, so the network forms around the machines. Logistica starts a mass storage's timer, which pulls the items its slots demand from suppliers, only when a network forms around it: a mass storage placed into a network already there never pulls its demand.
+
 ## Use
 
 ```sh

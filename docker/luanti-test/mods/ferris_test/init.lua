@@ -479,7 +479,9 @@ if core.get_modpath("logistica") then
 						core.swap_node(pos, { name = node, param2 = param2 })
 					end
 				end
-				place(0, 0, "logistica:simple_controller")
+				-- the controller goes last, so the network forms around the
+				-- machines: a mass storage added to a network already there never
+				-- starts the timer that pulls its demand
 				for dx = 1, 6 do
 					place(dx, 0, "logistica:optic_cable")
 				end
@@ -500,7 +502,6 @@ if core.get_modpath("logistica") then
 				for i, item in ipairs({ "default:cobble", "default:dirt", "default:wood" }) do
 					inv:set_stack("filter", i, ItemStack(item))
 				end
-				logistica.update_cache_at_pos(storage, LOG_CACHE_MASS_STORAGE)
 				for _, stack in ipairs({ "default:cobble 50", "default:dirt 30", "default:wood 20" }) do
 					logistica.insert_item_into_mass_storage(storage, inv, ItemStack(stack))
 				end
@@ -530,10 +531,9 @@ if core.get_modpath("logistica") then
 						local slot = i <= 31 and i + 1 or i - 30
 						core.get_meta(chest):get_inventory():set_stack("main", slot, ItemStack(others[i]))
 					end
-					logistica.update_cache_at_pos(suppliers[2], LOG_CACHE_SUPPLIER)
 				end
 
-				logistica.update_cache_at_pos(supplier, LOG_CACHE_SUPPLIER)
+				place(0, 0, "logistica:simple_controller")
 				core.chat_send_player(name, ("ferris_test: logistica network at %d %d %d"):format(at.x, at.y, at.z))
 			end)
 			return true

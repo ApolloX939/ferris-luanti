@@ -692,6 +692,87 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         mass_storage(pos, self.client.session().world().metadata(pos)?)
     }
 
+    /// Sets slot `slot` (from 0) of the mass storage at `pos` to hold the
+    /// item in slot `from` of the player's main list, which the player
+    /// keeps. Opens it, as [`set_storage_slot`](Self::set_storage_slot)
+    /// does. [`ModError::NoItem`] if slot `from` is empty;
+    /// [`ModError::NotEmpty`] if the slot holds items. The mass storage
+    /// takes no item that only stacks to one, such as a tool: the server
+    /// then does not answer, [`ModError::NoAnswer`].
+    pub async fn set_storage_item(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+        from: u32,
+    ) -> Result<MassStorage, ClientError> {
+        let item = self.main_item(from)?;
+        self.empty_storage_slot(pos, slot)?;
+        self.open(pos, STORAGE_FORM).await?;
+        let action = InventoryAction::Move {
+            count: 1,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: from,
+            to: InventoryLocation::NodeMeta(pos),
+            to_list: RESERVED_LIST.to_string(),
+            to_index: slot,
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, mass_storage, |s| {
+            s.slots[slot as usize].item.as_deref() == Some(item.as_str())
+        })
+        .await
+    }
+
+    /// Clears the item slot `slot` (from 0) of the mass storage at `pos` is
+    /// set to, so it holds nothing. Opens it, as
+    /// [`set_storage_slot`](Self::set_storage_slot) does.
+    /// [`ModError::NotEmpty`] if the slot holds items.
+    pub async fn clear_storage_item(
+        &mut self,
+        pos: V3s16,
+        slot: u32,
+    ) -> Result<MassStorage, ClientError> {
+        self.empty_storage_slot(pos, slot)?;
+        self.open(pos, STORAGE_FORM).await?;
+        let action = InventoryAction::MoveSomewhere {
+            count: 1,
+            from: InventoryLocation::NodeMeta(pos),
+            from_list: RESERVED_LIST.to_string(),
+            from_index: slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.client.inventory_action(action).await?;
+        self.wait_for(pos, mass_storage, |s| s.slots[slot as usize].item.is_none())
+            .await
+    }
+
+    /// The name of the item in slot `from` of the player's main list.
+    /// [`ModError::NoItem`] if it is empty.
+    fn main_item(&self, from: u32) -> Result<String, ClientError> {
+        let item = self
+            .client
+            .session()
+            .inventory()
+            .list("main")
+            .and_then(|l| l.items.get(from as usize))
+            .filter(|s| !s.name.is_empty())
+            .ok_or(ModError::NoItem)?;
+        Ok(item.name.clone())
+    }
+
+    /// Checks that slot `slot` of the mass storage at `pos` holds nothing,
+    /// as its item can only be changed then.
+    fn empty_storage_slot(&self, pos: V3s16, slot: u32) -> Result<(), ClientError> {
+        let storage = self.mass_storage(pos).ok_or(ModError::NotAvailable)?;
+        match storage.slots.get(slot as usize) {
+            Some(s) if s.count == 0 => Ok(()),
+            Some(_) => Err(ModError::NotEmpty.into()),
+            None => Err(ModError::NoItem.into()),
+        }
+    }
+
     /// Sets slot `slot` (from 0) of the mass storage at `pos` to `settings`,
     /// through its slot's form. Opens it (with a right click, so it must be
     /// in reach) and waits until the client sees the change.
@@ -759,20 +840,7 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         from: Option<u32>,
         amount: u16,
     ) -> Result<Requester, ClientError> {
-        let item = match from {
-            Some(from) => Some(
-                self.client
-                    .session()
-                    .inventory()
-                    .list("main")
-                    .and_then(|l| l.items.get(from as usize))
-                    .filter(|s| !s.name.is_empty())
-                    .ok_or(ModError::NoItem)?
-                    .name
-                    .clone(),
-            ),
-            None => None,
-        };
+        let item = from.map(|from| self.main_item(from)).transpose()?;
         self.open(pos, REQUESTER_FORM).await?;
         if let Some(from) = from {
             let action = InventoryAction::Move {

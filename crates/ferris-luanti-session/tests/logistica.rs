@@ -16,7 +16,8 @@
 use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
-use ferris_luanti_session::client::Client;
+use ferris_luanti_session::client::{Client, ClientError};
+use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::logistica::{
     AccessPoint, Filter, PageTurn, SlotSettings, Sort, mass_storage,
 };
@@ -564,6 +565,88 @@ async fn live_a_mass_storage_slot_keeps_its_reserve_from_a_requester() {
         (slot.reserve, slot.demand, slot.demand_crafting),
         (1024, 0, false)
     );
+    client.disconnect().await.unwrap();
+}
+
+/// Gives the player one `item` and returns the slot it is in.
+async fn give_one(client: &mut TestClient, item: &str) -> u32 {
+    client.send_command("giveme", item).await.unwrap();
+    wait_until(client, item, |c| count_of(c, item) == 1).await;
+    slot_of(client, item)
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_mass_storage_slot_is_set_to_an_item_and_pulls_its_demand() {
+    let mut client = join("slot").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+
+    // the fourth slot takes apples, from the player's own, which they keep
+    let from = give_one(&mut client, "default:apple").await;
+    let storage = client
+        .logistica()
+        .set_storage_item(pos, 3, from)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.slots[3].item.as_deref(),
+        Some("default:apple"),
+        "{storage:?}"
+    );
+    assert_eq!(count_of(&client, "default:apple"), 1);
+
+    // and pulls 6 of the supplier chest's 10
+    let settings = SlotSettings {
+        reserve: 0,
+        demand: 6,
+        demand_crafting: false,
+    };
+    client
+        .logistica()
+        .set_storage_slot(pos, 3, settings)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the apples", |c| {
+        mass_storage(pos, c.session().world().metadata(pos).unwrap())
+            .unwrap()
+            .slots[3]
+            .count
+            == 6
+    })
+    .await;
+
+    // a slot holding items keeps its item
+    let error = client
+        .logistica()
+        .clear_storage_item(pos, 3)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotEmpty)),
+        "{error:?}"
+    );
+    let from = give_one(&mut client, "default:stone").await;
+    let error = client
+        .logistica()
+        .set_storage_item(pos, 0, from)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotEmpty)),
+        "{error:?}"
+    );
+
+    // an empty one is set and cleared
+    let storage = client
+        .logistica()
+        .set_storage_item(pos, 4, from)
+        .await
+        .unwrap();
+    assert_eq!(storage.slots[4].item.as_deref(), Some("default:stone"));
+    let storage = client.logistica().clear_storage_item(pos, 4).await.unwrap();
+    assert_eq!(storage.slots[4].item, None);
+    assert_eq!(count_of(&client, "default:stone"), 1);
     client.disconnect().await.unwrap();
 }
 
