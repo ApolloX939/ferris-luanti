@@ -1,0 +1,193 @@
+//! Integration tests against the `technic` and `technic-armor` test servers
+//! from `docker/mods-test`: Minetest Game with Technic, in survival, and the
+//! same with 3d_armor.
+//!
+//! These are opt-in (`#[ignore]`):
+//!
+//! ```sh
+//! cargo test -p ferris-luanti-session --test technic -- --ignored --test-threads=1
+//! ```
+//!
+//! Set `FERRIS_LUANTI_TECHNIC_SERVER` and `FERRIS_LUANTI_TECHNIC_ARMOR_SERVER`
+//! to override the addresses (default `127.0.0.1:30019` and
+//! `127.0.0.1:30020`). Only ever point these at throwaway servers.
+
+// Test code: panicking on unexpected results is the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::Duration;
+
+use ferris_luanti_proto::wire::V3s16;
+use ferris_luanti_session::client::Client;
+use ferris_luanti_session::session::{Config, Event, MediaPolicy};
+use ferris_luanti_session::srp::SrpLogin;
+use tokio::time::timeout;
+
+type TestClient = Client<SrpLogin>;
+
+/// The test servers.
+#[derive(Clone, Copy)]
+enum Server {
+    /// Technic alone.
+    Technic,
+    /// Technic with 3d_armor.
+    TechnicArmor,
+}
+
+impl Server {
+    fn addr(self) -> String {
+        let (variable, default) = match self {
+            Self::Technic => ("FERRIS_LUANTI_TECHNIC_SERVER", "127.0.0.1:30019"),
+            Self::TechnicArmor => ("FERRIS_LUANTI_TECHNIC_ARMOR_SERVER", "127.0.0.1:30020"),
+        };
+        std::env::var(variable).unwrap_or_else(|_| default.to_string())
+    }
+}
+
+/// Joins `server` under a name no earlier run used, and waits to be placed.
+async fn join(server: Server, tag: &str) -> TestClient {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut config = Config::new(format!("{tag}{}", nanos % 1_000_000_000));
+    config.media = MediaPolicy::None;
+    config.view_range = 2;
+    let mut client = Client::connect(server.addr(), config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the technic server; is docker/mods-test running?");
+    client.wait_ready().await.expect("join");
+    wait_until(&mut client, "a position and health", |c| {
+        c.session().player().position().is_some() && c.session().player().hp().is_some()
+    })
+    .await;
+    client
+}
+
+/// Reads events until `done` says the client has what the test waits for.
+async fn wait_until(
+    client: &mut TestClient,
+    what: &str,
+    mut done: impl FnMut(&TestClient) -> bool,
+) {
+    timeout(Duration::from_secs(30), async {
+        while !done(client) {
+            client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("the connection closed");
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Waits for the test mod's chat line that starts with `prefix`, and gives
+/// the three numbers after it.
+async fn reported(client: &mut TestClient, prefix: &str) -> V3s16 {
+    let line = timeout(Duration::from_secs(30), async {
+        loop {
+            let event = client.next_event().await.unwrap().unwrap();
+            if let Event::Chat { message, .. } = event
+                && let Some(rest) = message.strip_prefix(prefix)
+            {
+                return rest.to_string();
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {prefix}"));
+    let n: Vec<i16> = line.split(' ').map(|w| w.parse().unwrap()).collect();
+    V3s16 {
+        x: n[0],
+        y: n[1],
+        z: n[2],
+    }
+}
+
+/// Teleports the player to stand at `at`, and waits to be there.
+async fn go_to(client: &mut TestClient, at: V3s16) {
+    client
+        .send_command("teleport", &format!("{},{},{}", at.x, at.y, at.z))
+        .await
+        .unwrap();
+    wait_until(client, "the teleport", |c| {
+        c.session().player().position().is_some_and(|p| {
+            (p.x - f32::from(at.x)).abs() < 0.5 && (p.z - f32::from(at.z)).abs() < 0.5
+        })
+    })
+    .await;
+}
+
+/// Reads events for `time`, and gives the least health the player had.
+async fn least_health(client: &mut TestClient, time: Duration) -> u16 {
+    let mut least = client.session().player().hp().unwrap();
+    let _ = timeout(time, async {
+        loop {
+            client.next_event().await.unwrap().unwrap();
+            least = least.min(client.session().player().hp().unwrap_or(least));
+        }
+    })
+    .await;
+    least
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_radiation_hurts_no_player_without_3d_armor() {
+    // technic's radiation protection, on by default, hurts a player only by
+    // the armor group 3d_armor gives; 2 nodes from the uranium it would
+    // otherwise hurt about 3 HP/s
+    let mut client = join(Server::Technic, "radnoarmor").await;
+    client.send_command("ft_radiation", "").await.unwrap();
+    let source = reported(&mut client, "ferris_test: uranium at ").await;
+    go_to(
+        &mut client,
+        V3s16 {
+            x: source.x - 2,
+            ..source
+        },
+    )
+    .await;
+    assert_eq!(least_health(&mut client, Duration::from_secs(10)).await, 20);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic-armor server from docker/mods-test"]
+async fn live_radiation_hurts_from_a_distance_but_not_through_lead_or_far_away() {
+    // a uranium block (radioactive 4: technic makes it natural uranium) with
+    // lead blocks 2 and 3 nodes from it along +x. Technic hurts
+    // strength^2 / distance^2 HP/s (to the player's middle), and nothing
+    // under 0.2: 8 nodes away that is about 0.25, two lead blocks cut it to
+    // about 0.16, and 10 nodes away it is about 0.16.
+    let mut open = join(Server::TechnicArmor, "radopen").await;
+    open.send_command("ft_radiation", "").await.unwrap();
+    let source = reported(&mut open, "ferris_test: uranium at ").await;
+    let mut shielded = join(Server::TechnicArmor, "radlead").await;
+    let mut far = join(Server::TechnicArmor, "radfar").await;
+    let at = |dx: i16, dz: i16| V3s16 {
+        x: source.x + dx,
+        z: source.z + dz,
+        ..source
+    };
+    go_to(&mut open, at(-8, 0)).await;
+    go_to(&mut shielded, at(8, 0)).await;
+    go_to(&mut far, at(0, 10)).await;
+
+    // a hit comes about one second in four, so 25 seconds misses it once in
+    // a thousand runs
+    let time = Duration::from_secs(25);
+    let (open_least, shielded_least, far_least) = tokio::join!(
+        least_health(&mut open, time),
+        least_health(&mut shielded, time),
+        least_health(&mut far, time),
+    );
+    assert!(open_least < 20, "the open player was not hurt");
+    assert_eq!(shielded_least, 20, "the player behind lead was hurt");
+    assert_eq!(far_least, 20, "the far player was hurt");
+    for mut client in [open, shielded, far] {
+        client.disconnect().await.unwrap();
+    }
+}

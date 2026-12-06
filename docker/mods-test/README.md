@@ -10,6 +10,8 @@ Throwaway Luanti 5.18.0 servers for Ferris Luanti's tests against mods that are 
 | `i3-armor` | `127.0.0.1:30016/udp` | the same with `i3` and `3d_armor` |
 | `armor-ui` | `127.0.0.1:30014/udp` | the same with `unified_inventory` and `fakelib`, whose inventory form has its own armor page |
 | `logistica` | `127.0.0.1:30018/udp` | `minetest_game`, `logistica`, in survival |
+| `technic` | `127.0.0.1:30019/udp` | `minetest_game`, the `technic` modpack, `pipeworks`, `basic_materials`, `xcompat`, `fakelib`, in survival |
+| `technic-armor` | `127.0.0.1:30020/udp` | the same with `3d_armor` |
 
 ## One-time setup
 
@@ -22,13 +24,21 @@ git clone --depth 1 https://github.com/OgelGames/fakelib mods/fakelib
 git clone --depth 1 https://github.com/minetest-mods/3d_armor mods/3d_armor
 git clone --depth 1 https://github.com/minetest-mods/i3 mods/i3
 git clone --depth 1 https://github.com/ZenonSeth/logistica mods/logistica
+git clone --depth 1 https://github.com/minetest-mods/technic mods/technic
+git clone --depth 1 https://github.com/mt-mods/pipeworks mods/pipeworks
+git clone --depth 1 https://github.com/mt-mods/basic_materials mods/basic_materials
+git clone --depth 1 https://github.com/mt-mods/xcompat mods/xcompat
 ```
 
-The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) `a4f311c` (`3d_armor`) `9437545` (`i3`) and `39bcf68` (`logistica`).
+The tests last passed with commits `3679deb`, `836ebf5` and `562dc35` (the `unified_inventory` ones) `a4f311c` (`3d_armor`) `9437545` (`i3`), `39bcf68` (`logistica`), `856ee6a` (`technic`), `39d1ba0` (`pipeworks`), `e495002` (`basic_materials`) and `13abe61` (`xcompat`).
 
 On the `logistica` server, the test mod's `/ft_logistica` builds a new small network each time it is called, further along, owned by whoever called it, and reports its corner (see the command in `mods/ferris_test/init.lua` for what is where). Each comes with a Wireless Upgrader beside it, off the network. `/ft_logistica many` adds a second supplier chest and puts 60 more kinds of item in the two, so an access point lists two pages. `/ft_logistica furnace` puts a furnace behind the requester in place of the chest. `/ft_logistica pad` gives you a wireless access pad with 250 range, as one round in a Wireless Upgrader would. They can go together.
 
 It places the controller last, so the network forms around the machines. Logistica starts a mass storage's timer, which pulls the items its slots demand from suppliers, only when a network forms around it: a mass storage placed into a network already there never pulls its demand. The one test that builds its own network, from the player's inventory, does the same, at x -170 beside them.
+
+On the `technic` servers, `/ft_radiation` places a uranium block, further along each time, with lead blocks 2 and 3 nodes from it on its +x side, as high as a player, and reports where the uranium is. The servers take some 15 seconds to start, loading technic.
+
+Technic's radiation hurts a player only through the `radiation` armor group, which `3d_armor` gives, unless the world's `technic.conf` turns `enable_radiation_protection` off. So it hurts players on `technic-armor`, and none on `technic`.
 
 ## Use
 
@@ -45,6 +55,7 @@ cargo test -p ferris-luanti-session --test unified_inventory -- --ignored --test
 cargo test -p ferris-luanti-session --test armor -- --ignored --test-threads=1
 cargo test -p ferris-luanti-session --test i3 -- --ignored --test-threads=1
 cargo test -p ferris-luanti-session --test logistica -- --ignored --test-threads=1
+cargo test -p ferris-luanti-session --test technic -- --ignored --test-threads=1
 ```
 
 The test that stores a looked-up recipe is with the storage crate:
@@ -53,4 +64,4 @@ The test that stores a looked-up recipe is with the storage crate:
 cargo test -p ferris-luanti-storage --test recorder live_a_recipe -- --ignored
 ```
 
-Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER`, `FERRIS_LUANTI_ARMOR_UI_SERVER`, `FERRIS_LUANTI_I3_SERVER`, `FERRIS_LUANTI_I3_ARMOR_SERVER` or `FERRIS_LUANTI_LOGISTICA_SERVER` to use a different address.
+Set `FERRIS_LUANTI_UNIFIED_INVENTORY_SERVER`, `FERRIS_LUANTI_ARMOR_SERVER`, `FERRIS_LUANTI_ARMOR_UI_SERVER`, `FERRIS_LUANTI_I3_SERVER`, `FERRIS_LUANTI_I3_ARMOR_SERVER`, `FERRIS_LUANTI_LOGISTICA_SERVER`, `FERRIS_LUANTI_TECHNIC_SERVER` or `FERRIS_LUANTI_TECHNIC_ARMOR_SERVER` to use a different address.

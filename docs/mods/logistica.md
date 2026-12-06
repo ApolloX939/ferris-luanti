@@ -4,7 +4,7 @@ id = "logistica"
 name = "Logistica"
 source = "https://github.com/ZenonSeth/logistica"
 commit = "39bcf68"
-tested = false
+tested = true
 
 [entities]
 hostile = []

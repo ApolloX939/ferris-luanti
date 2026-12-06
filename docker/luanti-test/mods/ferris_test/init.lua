@@ -631,3 +631,33 @@ if core.get_modpath("logistica") then
 		end,
 	})
 end
+
+-- A radiation source for the tests, where Technic is loaded: each call
+-- places a uranium block (radioactive 4), further along, with lead blocks
+-- 2 and 3 nodes from it along +x (as high as a player), and reports where
+-- the uranium is.
+if core.get_modpath("technic") then
+	local RADIATION_ORIGIN = vector.new(-150, 9, 150)
+	local sources_built = 0
+
+	core.register_chatcommand("ft_radiation", {
+		description = "Place a uranium block with lead blocks on its +x side, and say where",
+		func = function(name)
+			local at = RADIATION_ORIGIN:offset(0, 0, 30 * sources_built)
+			sources_built = sources_built + 1
+			core.emerge_area(at:offset(-6, -1, -6), at:offset(6, 2, 6), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				core.set_node(at, { name = "technic:uranium_block" })
+				for dx = 2, 3 do
+					for dy = 0, 1 do
+						core.set_node(at:offset(dx, dy, 0), { name = "technic:lead_block" })
+					end
+				end
+				core.chat_send_player(name, ("ferris_test: uranium at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
+end
