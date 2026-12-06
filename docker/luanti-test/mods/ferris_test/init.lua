@@ -810,3 +810,44 @@ if core.get_modpath("technic") then
 		end,
 	})
 end
+
+-- Fixtures for the tests, where techage is loaded.
+if core.get_modpath("techage") then
+	-- techage's hazards: each call builds a stone floor in the air, further
+	-- along, and reports its corner (x, y, z). On it: the flames 1 to 7
+	-- (which a coal burner makes) from (x+1, y, z) to (x+7, y, z), and an oil
+	-- source at (x+2, y, z+2) walled in by stone so it does not flow. The
+	-- player is to stand at (x+4, y, z+4).
+	local HAZARDS_ORIGIN = vector.new(-90, 20, 0)
+	local hazards_built = 0
+
+	core.register_chatcommand("ft_ta_hazards", {
+		description = "Place techage's flames and an oil source, and say where",
+		func = function(name)
+			local at = HAZARDS_ORIGIN:offset(0, 0, 10 * hazards_built)
+			hazards_built = hazards_built + 1
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(9, 3, 6), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				for dx = -1, 8 do
+					for dz = -1, 5 do
+						core.set_node(at:offset(dx, -1, dz), { name = "default:stone" })
+						for dy = 0, 2 do
+							core.remove_node(at:offset(dx, dy, dz))
+						end
+					end
+				end
+				for n = 1, 7 do
+					core.set_node(at:offset(n, 0, 0), { name = "techage:flame" .. n })
+				end
+				for _, wall in ipairs({ { 1, 2 }, { 3, 2 }, { 2, 1 }, { 2, 3 } }) do
+					core.set_node(at:offset(wall[1], 0, wall[2]), { name = "default:stone" })
+				end
+				core.set_node(at:offset(2, 0, 2), { name = "techage:oil_source" })
+				core.chat_send_player(name, ("ferris_test: techage hazards at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
+end

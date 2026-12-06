@@ -25,7 +25,7 @@ Everything here was read from the game's or mod's source, at the commit the file
 | 3d_armor | `docker/mods-test` | [3d_armor](mods/3d_armor.md) |
 | sbz_armor | none (in Skyblock: Zero) | [sbz_armor](mods/sbz_armor.md) |
 | technic | `docker/mods-test` | [technic](mods/technic.md) |
-| techage | none yet | [techage](mods/techage.md) |
+| techage | `docker/mods-test` | [techage](mods/techage.md) |
 | logistica | `docker/mods-test` | [logistica](mods/logistica.md) |
 
 ## Mods with mobs

@@ -4,7 +4,7 @@ id = "techage"
 name = "Techage"
 source = "https://github.com/joe7575/techage_modpack"
 commit = "de4c1a5"
-tested = false
+tested = true
 
 [entities]
 hostile = []

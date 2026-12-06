@@ -78,8 +78,8 @@ services:
             MODS: logistica
         ports:
             - "127.0.0.1:30018:30000/udp"
-    # technic is a modpack; technic and techage never share a server, as
-    # real servers never run them together
+    # technic is a modpack; technic and techage can share a server, but
+    # each is tested on its own
     technic:
         <<: *mods
         environment:
@@ -94,3 +94,13 @@ services:
             MODS: technic pipeworks basic_materials xcompat fakelib 3d_armor
         ports:
             - "127.0.0.1:30020:30000/udp"
+    # the whole techage modpack (techage, its libraries, signs_bot,
+    # hyperloop and the rest), which bundles its own basic_materials and
+    # unified_inventory; xcompat for basic_materials and towercrane, and
+    # 3d_armor for ta4_jetpack
+    techage:
+        <<: *mods
+        environment:
+            MODS: techage_modpack xcompat 3d_armor
+        ports:
+            - "127.0.0.1:30021:30000/udp"
