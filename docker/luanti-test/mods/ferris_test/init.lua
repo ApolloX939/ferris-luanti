@@ -447,15 +447,17 @@ core.register_chatcommand("ft_find_node", {
 --   x+1 access point; x+2 mass storage reserved for cobble, dirt and wood
 --   and holding 50, 30 and 20; x+3 bulk requester filling a chest at z+2;
 --   x+4 passive supplier chest with 10 apples; x+5 tool chest with a
---   steel pick.
+--   steel pick; with `many`, x+6 another passive supplier chest, the two
+--   holding one each of 60 more kinds of item from Minetest Game.
 -- The player is to stand at (x+3, y, z+4).
 if core.get_modpath("logistica") then
 	local LOGISTICA_ORIGIN = vector.new(-150, 9, -150)
 	local networks_built = 0
 
 	core.register_chatcommand("ft_logistica", {
-		description = "Build a new small Logistica network",
-		func = function(name)
+		params = "[many]",
+		description = "Build a new small Logistica network; with many, 60 more kinds of item in a second supplier",
+		func = function(name, param)
 			local player = core.get_player_by_name(name)
 			if not player then
 				return false, "ferris_test: no player"
@@ -492,9 +494,34 @@ if core.get_modpath("logistica") then
 				end
 				local supplier = at:offset(4, 0, 1)
 				core.get_meta(supplier):get_inventory():set_stack("main", 1, ItemStack("default:apple 10"))
-				logistica.update_cache_at_pos(supplier, LOG_CACHE_SUPPLIER)
 				core.get_meta(at:offset(5, 0, 1)):get_inventory():set_stack("main", 1, ItemStack("default:pick_steel"))
+				if param == "many" then
+					place(6, 1, "logistica:passive_supplier")
+					local held = {
+						["default:cobble"] = true,
+						["default:dirt"] = true,
+						["default:wood"] = true,
+						["default:apple"] = true,
+						["default:pick_steel"] = true,
+					}
+					local others = {}
+					for item, def in pairs(core.registered_items) do
+						if item:find("^default:") and not held[item]
+							and (def.groups.not_in_creative_inventory or 0) == 0 then
+							others[#others + 1] = item
+						end
+					end
+					table.sort(others)
+					local suppliers = { supplier, at:offset(6, 0, 1) }
+					for i = 1, 60 do
+						local chest = suppliers[i <= 31 and 1 or 2]
+						local slot = i <= 31 and i + 1 or i - 30
+						core.get_meta(chest):get_inventory():set_stack("main", slot, ItemStack(others[i]))
+					end
+					logistica.update_cache_at_pos(suppliers[2], LOG_CACHE_SUPPLIER)
+				end
 
+				logistica.update_cache_at_pos(supplier, LOG_CACHE_SUPPLIER)
 				core.chat_send_player(name, ("ferris_test: logistica network at %d %d %d"):format(at.x, at.y, at.z))
 			end)
 			return true

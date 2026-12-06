@@ -5,6 +5,8 @@
 //! the network holds through an **access point**: its form lists every item
 //! in the network's storage (mass storages, tool chests and supplier
 //! chests), a page at a time, in a detached inventory of the player's own.
+//! What it lists can be searched, filtered and sorted. The access point keeps
+//! those settings, and the page, for everyone who opens it.
 //!
 //! Each method right-clicks a machine or answers its form and waits for the
 //! server's new form, at most [`ReplyTiming::limit`]. Events read meanwhile
@@ -34,6 +36,16 @@ const INSERT_LIST: &str = "isert";
 /// The access point's button that puts the player's whole inventory in.
 const DEPOSIT_ALL: &str = "dep_all";
 
+/// The access point's search box, and the buttons that search and clear it.
+const SEARCH_FIELD: &str = "srch_fld";
+const SEARCH: &str = "search";
+const CLEAR_SEARCH: &str = "clear";
+
+/// The image an access point shows under the filter and the sort it uses,
+/// and the one under each of the others.
+const HIGHLIGHT: &str = "logistica_icon_highlight.png";
+const NO_HIGHLIGHT: &str = "logistica_blank.png";
+
 /// The metadata an access point puts on a listed stack whose count the
 /// stack cannot show: a tool's, or one over 65535.
 const COUNT_META: &str = "count_meta";
@@ -52,6 +64,93 @@ pub struct NetworkItem {
     pub rounded: bool,
 }
 
+/// Which kind of item an access point lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Every item.
+    All,
+    /// Items that are nodes, which can be placed.
+    Nodes,
+    /// Craft items: neither nodes nor tools.
+    CraftItems,
+    /// Tools.
+    Tools,
+    /// Items that give light.
+    Lights,
+}
+
+impl Filter {
+    /// In the order the form shows them.
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Nodes,
+        Self::CraftItems,
+        Self::Tools,
+        Self::Lights,
+    ];
+
+    fn button(self) -> &'static str {
+        match self {
+            Self::All => "filter_all",
+            Self::Nodes => "filter_blk",
+            Self::CraftItems => "filter_cft",
+            Self::Tools => "filter_tol",
+            Self::Lights => "filter_lig",
+        }
+    }
+}
+
+/// The order an access point lists items in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    /// By description, A to Z.
+    Name,
+    /// By item name, so by mod, A to Z.
+    Mod,
+    /// Most first.
+    Count,
+    /// Least worn first.
+    Wear,
+}
+
+impl Sort {
+    /// In the order the form shows them.
+    const ALL: [Self; 4] = [Self::Name, Self::Mod, Self::Count, Self::Wear];
+
+    fn button(self) -> &'static str {
+        match self {
+            Self::Name => "sort_name",
+            Self::Mod => "sort_mod",
+            Self::Count => "sort_cnt",
+            Self::Wear => "sort_wer",
+        }
+    }
+}
+
+/// Which page of its list an access point is to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTurn {
+    /// The first.
+    First,
+    /// The one before the page shown.
+    Previous,
+    /// The one after the page shown.
+    Next,
+    /// The last.
+    Last,
+}
+
+impl PageTurn {
+    fn button(self) -> &'static str {
+        match self {
+            Self::First => "frst",
+            Self::Previous => "prev",
+            Self::Next => "next",
+            Self::Last => "last",
+        }
+    }
+}
+
 /// What an access point's form shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessPoint {
@@ -61,8 +160,15 @@ pub struct AccessPoint {
     pub items: Vec<NetworkItem>,
     /// The page shown, counting from 1.
     pub page: usize,
-    /// How many pages there are.
+    /// How many pages there are: 0 when nothing is listed.
     pub pages: usize,
+    /// Which kind of item it lists.
+    pub filter: Filter,
+    /// The order it lists them in.
+    pub sort: Sort,
+    /// What it searches for: text in the items' descriptions, or
+    /// `group:<name>`. Empty for no search.
+    pub search: String,
     /// What the access point says went wrong with the last thing done, such
     /// as no room in the network for what was put in.
     pub error: Option<String>,
@@ -135,6 +241,22 @@ pub fn access_point<'i>(
         Element::Label { text, .. } => plain(text).strip_prefix("Error: ").map(str::to_string),
         _ => None,
     });
+    // the filter images come first, then the sort images
+    let highlights: Vec<bool> = elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Image { texture, .. } if texture == HIGHLIGHT => Some(true),
+            Element::Image { texture, .. } if texture == NO_HIGHLIGHT => Some(false),
+            _ => None,
+        })
+        .collect();
+    let (filters, sorts) = highlights.split_at_checked(Filter::ALL.len())?;
+    let filter = Filter::ALL[filters.iter().position(|&h| h)?];
+    let sort = Sort::ALL[sorts.iter().position(|&h| h)?];
+    let search = elements.iter().find_map(|e| match e {
+        Element::Field { name, default, .. } if name == SEARCH_FIELD => Some(default.clone()),
+        _ => None,
+    })?;
     let items = detached(&inventory)?
         .list(ITEM_LIST)?
         .items
@@ -156,6 +278,9 @@ pub fn access_point<'i>(
         items,
         page,
         pages,
+        filter,
+        sort,
+        search,
         error,
         inventory,
     })
@@ -165,8 +290,8 @@ pub fn access_point<'i>(
 enum Ask<'b> {
     /// An inventory change, such as taking from its list.
     Action(InventoryAction),
-    /// A press of the button of this name.
-    Press(&'b str),
+    /// A press of the button of this name, with these fields.
+    Press(&'b str, &'b [(&'b str, &'b str)]),
 }
 
 /// What the `logistica` mod offers; see the [module](self). Get it from
@@ -260,7 +385,60 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
     /// for into it, as the access point's "deposit all" button does, and
     /// reads its list again.
     pub async fn deposit_all(&mut self, ap: &AccessPoint) -> Result<AccessPoint, ClientError> {
-        self.ask(ap, Ask::Press(DEPOSIT_ALL)).await
+        self.ask(ap, Ask::Press(DEPOSIT_ALL, &[])).await
+    }
+
+    /// Has the access point `ap` shows list only the items whose description
+    /// holds `text` (in any case), or, for `group:<name>`, the items in that
+    /// group, and reads its list again.
+    pub async fn search(
+        &mut self,
+        ap: &AccessPoint,
+        text: &str,
+    ) -> Result<AccessPoint, ClientError> {
+        self.ask(ap, Ask::Press(SEARCH, &[(SEARCH_FIELD, text)]))
+            .await
+    }
+
+    /// Clears the search of the access point `ap` shows, and reads its list
+    /// again.
+    pub async fn clear_search(&mut self, ap: &AccessPoint) -> Result<AccessPoint, ClientError> {
+        self.ask(ap, Ask::Press(CLEAR_SEARCH, &[])).await
+    }
+
+    /// Has the access point `ap` shows list only items of one kind, and reads
+    /// its list again.
+    pub async fn filter(
+        &mut self,
+        ap: &AccessPoint,
+        filter: Filter,
+    ) -> Result<AccessPoint, ClientError> {
+        self.ask(ap, Ask::Press(filter.button(), &[])).await
+    }
+
+    /// Has the access point `ap` shows list its items in another order, and
+    /// reads its list again.
+    pub async fn sort(&mut self, ap: &AccessPoint, sort: Sort) -> Result<AccessPoint, ClientError> {
+        self.ask(ap, Ask::Press(sort.button(), &[])).await
+    }
+
+    /// Has the access point `ap` shows another page of its list, and reads
+    /// that. The access point does not answer a turn to the page it already
+    /// shows (before the first or past the last), so that gives `ap` back as
+    /// it is.
+    pub async fn turn_page(
+        &mut self,
+        ap: &AccessPoint,
+        turn: PageTurn,
+    ) -> Result<AccessPoint, ClientError> {
+        let stays = match turn {
+            PageTurn::First | PageTurn::Previous => ap.page <= 1,
+            PageTurn::Next | PageTurn::Last => ap.page >= ap.pages,
+        };
+        if stays {
+            return Ok(ap.clone());
+        }
+        self.ask(ap, Ask::Press(turn.button(), &[])).await
     }
 
     /// Sends `ask` to the access point `ap` shows, which answers with its
@@ -270,8 +448,11 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let before = self.listed();
         match ask {
             Ask::Action(action) => self.client.inventory_action(action).await?,
-            Ask::Press(button) => {
-                let fields = [(button.to_string(), String::new())].into();
+            Ask::Press(button, more) => {
+                let fields = std::iter::once((button, ""))
+                    .chain(more.iter().copied())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
                 self.client
                     .send_form_fields(ACCESS_POINT_FORM, &Submission { fields })
                     .await?;
@@ -367,7 +548,17 @@ mod tests {
     fn an_access_points_form_gives_its_page_and_the_listed_items() {
         let form = "formspec_version[4]size[15,12]\
             list[detached:Logistica_AP_ab12bob;fake;0.2,1.2;8,4;0]\
-            label[12.0,7.3;Page: 2 / 3]";
+            label[12.0,7.3;Page: 2 / 3]\
+            image[5.1,6.3;1,1;logistica_blank.png]\
+            image[6.0,6.3;1,1;logistica_blank.png]\
+            image[6.9,6.3;1,1;logistica_blank.png]\
+            image[7.8,6.3;1,1;logistica_icon_highlight.png]\
+            image[8.7,6.3;1,1;logistica_blank.png]\
+            image[11.0,6.3;1,1;logistica_blank.png]\
+            image[11.9,6.3;1,1;logistica_blank.png]\
+            image[12.8,6.3;1,1;logistica_icon_highlight.png]\
+            image[13.7,6.3;1,1;logistica_blank.png]\
+            field[5.2,7.5;2.8,0.8;srch_fld;;pick]";
         let mut inventory = Inventory::new();
         inventory.set_list(ferris_luanti_proto::inventory::InventoryList {
             name: ITEM_LIST.to_string(),
@@ -384,6 +575,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!((read.page, read.pages), (2, 3));
+        assert_eq!(
+            (read.filter, read.sort, read.search.as_str()),
+            (Filter::Tools, Sort::Count, "pick")
+        );
         assert_eq!(
             read.items,
             vec![

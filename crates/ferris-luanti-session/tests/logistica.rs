@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
+use ferris_luanti_session::mods::logistica::{AccessPoint, Filter, PageTurn, Sort};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -92,10 +93,11 @@ impl Network {
     }
 }
 
-/// Has the test mod build a new network, goes to stand by it, and waits for
+/// Has the test mod build a new network (with `many`, holding 60 more kinds
+/// of item in a second supplier chest), goes to stand by it, and waits for
 /// it to be in sight.
-async fn new_network(client: &mut TestClient) -> Network {
-    client.send_command("ft_logistica", "").await.unwrap();
+async fn new_network(client: &mut TestClient, options: &str) -> Network {
+    client.send_command("ft_logistica", options).await.unwrap();
     let line = timeout(Duration::from_secs(30), async {
         loop {
             let event = client.next_event().await.unwrap().unwrap();
@@ -133,7 +135,7 @@ async fn new_network(client: &mut TestClient) -> Network {
 #[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_an_access_point_lists_what_the_network_holds() {
     let mut client = join("ap").await;
-    let network = new_network(&mut client).await;
+    let network = new_network(&mut client, "").await;
 
     let ap = client
         .logistica()
@@ -167,7 +169,7 @@ fn count_of(client: &TestClient, name: &str) -> u32 {
     })
 }
 
-fn listed(ap: &ferris_luanti_session::mods::logistica::AccessPoint, name: &str) -> Option<u32> {
+fn listed(ap: &AccessPoint, name: &str) -> Option<u32> {
     ap.items.iter().find(|i| i.name == name).map(|i| i.count)
 }
 
@@ -175,7 +177,7 @@ fn listed(ap: &ferris_luanti_session::mods::logistica::AccessPoint, name: &str) 
 #[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_items_are_taken_from_and_put_back_into_a_network() {
     let mut client = join("take").await;
-    let network = new_network(&mut client).await;
+    let network = new_network(&mut client, "").await;
     let ap = client
         .logistica()
         .open_access_point(network.access_point())
@@ -232,5 +234,100 @@ async fn live_items_are_taken_from_and_put_back_into_a_network() {
     .await;
     assert_eq!(listed(&ap, "default:cobble"), Some(50), "{ap:?}");
     assert_eq!(listed(&ap, "default:dirt"), Some(33));
+    client.disconnect().await.unwrap();
+}
+
+fn names(ap: &AccessPoint) -> Vec<&str> {
+    ap.items.iter().map(|i| i.name.as_str()).collect()
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_searches_filters_and_sorts() {
+    let mut client = join("find").await;
+    let network = new_network(&mut client, "").await;
+    let mut logistica = client.logistica();
+    let ap = logistica
+        .open_access_point(network.access_point())
+        .await
+        .unwrap();
+    assert_eq!(
+        (ap.filter, ap.sort, ap.search.as_str()),
+        (Filter::All, Sort::Name, "")
+    );
+
+    // most first
+    let ap = logistica.sort(&ap, Sort::Count).await.unwrap();
+    assert_eq!(ap.sort, Sort::Count);
+    assert_eq!(
+        names(&ap),
+        [
+            "default:cobble",
+            "default:dirt",
+            "default:wood",
+            "default:apple",
+            "default:pick_steel"
+        ]
+    );
+
+    // the pick is the only tool; an apple is a node in Minetest Game
+    let ap = logistica.filter(&ap, Filter::Tools).await.unwrap();
+    assert_eq!(ap.filter, Filter::Tools);
+    assert_eq!(names(&ap), ["default:pick_steel"]);
+    let ap = logistica.filter(&ap, Filter::Nodes).await.unwrap();
+    assert_eq!(
+        names(&ap),
+        [
+            "default:cobble",
+            "default:dirt",
+            "default:wood",
+            "default:apple"
+        ]
+    );
+
+    // a search looks in the descriptions, or a group
+    let ap = logistica.search(&ap, "cobble").await.unwrap();
+    assert_eq!(ap.search, "cobble");
+    assert_eq!(names(&ap), ["default:cobble"]);
+    let ap = logistica.search(&ap, "group:wood").await.unwrap();
+    assert_eq!(names(&ap), ["default:wood"]);
+    let ap = logistica.clear_search(&ap).await.unwrap();
+    assert_eq!(ap.search, "");
+    assert_eq!(ap.items.len(), 4);
+    let ap = logistica.filter(&ap, Filter::All).await.unwrap();
+    assert_eq!(ap.items.len(), 5);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_an_access_point_turns_its_pages() {
+    let mut client = join("pages").await;
+    let network = new_network(&mut client, "many").await;
+    let mut logistica = client.logistica();
+    let ap = logistica
+        .open_access_point(network.access_point())
+        .await
+        .unwrap();
+    // 5 kinds and 60 more, 48 to a page
+    assert_eq!((ap.page, ap.pages, ap.items.len()), (1, 2, 48), "{ap:?}");
+
+    let first = names(&ap)
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let ap = logistica.turn_page(&ap, PageTurn::Next).await.unwrap();
+    assert_eq!((ap.page, ap.items.len()), (2, 17));
+    assert!(ap.items.iter().all(|i| !first.contains(&i.name)));
+    // there is no page after the last: nothing changes
+    let ap = logistica.turn_page(&ap, PageTurn::Last).await.unwrap();
+    assert_eq!(ap.page, 2);
+    let ap = logistica.turn_page(&ap, PageTurn::Previous).await.unwrap();
+    assert_eq!(ap.page, 1);
+    assert_eq!(names(&ap), first);
+    let ap = logistica.turn_page(&ap, PageTurn::Last).await.unwrap();
+    assert_eq!(ap.page, 2);
+    let ap = logistica.turn_page(&ap, PageTurn::First).await.unwrap();
+    assert_eq!(ap.page, 1);
     client.disconnect().await.unwrap();
 }
