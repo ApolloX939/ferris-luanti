@@ -644,15 +644,23 @@ if core.get_modpath("technic") then
 
 	-- A small LV network for the tests: each call builds a new one, further
 	-- along, placed as by the calling player, and reports its corner. From
-	-- the corner (x, y, z), on the ground: LV cable from x to x+5 along z;
+	-- the corner (x, y, z), on the ground: LV cable from x to x+10 along z;
 	-- on top of it (y+1) a switching station at x, a generator burning coal
-	-- at x+1, a battery box at x+2 and a power monitor at x+3; beside it, at
+	-- at x+1, a battery box at x+2, a power monitor at x+3, and the
+	-- machines: a grinder at x+4, an electric furnace at x+5, a compressor
+	-- at x+6, an extractor at x+7 and an alloy furnace at x+8; beside it, at
 	-- (x+4, y, z+1), a lamp, which takes 50 EU. With `nofuel` the generator
-	-- has no coal; with `charged` the battery box starts with 20000 EU.
-	-- The player is to stand at (x+2, y, z+4).
+	-- has no coal; with `charged` the battery box starts with 20000 EU; with
+	-- `mv` it is all MV, with no lamp, and a centrifuge at x+9 and a freezer
+	-- at x+10. The player is to stand at (x+2, y, z+4), or by the machines
+	-- at (x+6, y, z+3).
+	local LV_MACHINES = { "grinder", "electric_furnace", "compressor", "extractor", "alloy_furnace" }
+	local MV_MACHINES = { "grinder", "electric_furnace", "compressor", "extractor", "alloy_furnace",
+		"centrifuge", "freezer" }
+
 	core.register_chatcommand("ft_technic", {
-		params = "[nofuel] [charged]",
-		description = "Build a new small Technic LV network",
+		params = "[nofuel] [charged] [mv]",
+		description = "Build a new small Technic LV (or MV) network",
 		func = function(name, param)
 			local player = core.get_player_by_name(name)
 			if not player then
@@ -664,26 +672,32 @@ if core.get_modpath("technic") then
 			end
 			local at = TECHNIC_ORIGIN:offset(0, 0, -8 * networks_built)
 			networks_built = networks_built + 1
-			core.emerge_area(at:offset(-2, -2, -2), at:offset(8, 4, 6), function(_, _, calls_remaining)
+			core.emerge_area(at:offset(-2, -2, -2), at:offset(12, 4, 6), function(_, _, calls_remaining)
 				if calls_remaining > 0 then
 					return
 				end
 				local function place(dx, dy, dz, node)
 					core.place_node(at:offset(dx, dy, dz), { name = node }, player)
 				end
-				for dx = 0, 5 do
-					place(dx, 0, 0, "technic:lv_cable")
+				local tier = options.mv and "mv" or "lv"
+				for dx = 0, 10 do
+					place(dx, 0, 0, "technic:" .. tier .. "_cable")
 				end
-				place(1, 1, 0, "technic:lv_generator")
+				place(1, 1, 0, "technic:" .. tier .. "_generator")
 				if not options.nofuel then
 					core.get_meta(at:offset(1, 1, 0)):get_inventory():set_stack("src", 1, ItemStack("default:coal_lump 10"))
 				end
-				place(2, 1, 0, "technic:lv_battery_box0")
+				place(2, 1, 0, "technic:" .. tier .. "_battery_box0")
 				if options.charged then
 					core.get_meta(at:offset(2, 1, 0)):set_int("internal_EU_charge", 20000)
 				end
 				place(3, 1, 0, "technic:power_monitor")
-				place(4, 0, 1, "technic:lv_lamp")
+				for i, machine in ipairs(options.mv and MV_MACHINES or LV_MACHINES) do
+					place(3 + i, 1, 0, "technic:" .. tier .. "_" .. machine)
+				end
+				if not options.mv then
+					place(4, 0, 1, "technic:lv_lamp")
+				end
 				-- the station last, so it finds the whole network
 				place(0, 1, 0, "technic:switching_station")
 				core.chat_send_player(name, ("ferris_test: technic network at %d %d %d"):format(at.x, at.y, at.z))

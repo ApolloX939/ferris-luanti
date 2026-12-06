@@ -19,9 +19,11 @@ use std::time::Duration;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
-use ferris_luanti_session::client::Client;
+use ferris_luanti_session::client::{Client, ClientError};
+use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::technic::{
-    StationStatus, Tier, battery_box, power_monitor, switching_station,
+    BATTERY, MachineKind, MachineStatus, StationStatus, Tier, battery_box, machine, power_monitor,
+    switching_station,
 };
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -335,6 +337,160 @@ async fn live_a_battery_box_keeps_a_lamp_lit_without_fuel() {
     let start = battery.charge;
     wait_until(&mut client, "the battery box to run down", |c| {
         read(c, network.battery_box(), battery_box).is_some_and(|b| b.charge < start)
+    })
+    .await;
+    client.disconnect().await.unwrap();
+}
+
+impl Network {
+    /// The machines stand on the cable from x+4: a grinder, an electric
+    /// furnace, a compressor, an extractor and an alloy furnace.
+    fn grinder(&self) -> V3s16 {
+        self.at(4, 1, 0)
+    }
+}
+
+/// How many of `name` the player has in their main list.
+fn count_of(client: &TestClient, name: &str) -> u32 {
+    client.session().inventory().list("main").map_or(0, |l| {
+        l.items
+            .iter()
+            .filter(|i| i.name == name)
+            .map(|i| u32::from(i.count))
+            .sum()
+    })
+}
+
+/// The slot of the player's main list holding `name`.
+fn slot_of(client: &TestClient, name: &str) -> u32 {
+    let list = client.session().inventory().list("main").unwrap();
+    let slot = list.items.iter().position(|i| i.name == name).unwrap();
+    u32::try_from(slot).unwrap()
+}
+
+/// Gives the player `count` of `item` and returns the slot they are in.
+async fn give(client: &mut TestClient, item: &str, count: u32) -> u32 {
+    client
+        .send_command("giveme", &format!("{item} {count}"))
+        .await
+        .unwrap();
+    wait_until(client, item, |c| count_of(c, item) == count).await;
+    slot_of(client, item)
+}
+
+/// Builds a network with `options` and goes to stand by its machines.
+async fn machines_network(client: &mut TestClient, options: &str) -> Network {
+    let network = new_network(client, options).await;
+    go_to(client, network.at(6, 0, 3)).await;
+    let grinder = network.grinder();
+    wait_until(client, "the grinder", |c| {
+        read(c, grinder, machine).is_some()
+    })
+    .await;
+    network
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_an_lv_grinder_grinds_what_is_put_in() {
+    let mut client = join(Server::Technic, "grinder").await;
+    let network = machines_network(&mut client, "charged").await;
+    let pos = network.grinder();
+    let grinder = client.technic().machine(pos).unwrap();
+    assert_eq!(
+        (grinder.tier, grinder.kind),
+        (Tier::Lv, MachineKind::Grinder)
+    );
+    assert_eq!(grinder.input.len(), 1);
+    assert_eq!(grinder.output.len(), 4);
+
+    let from = give(&mut client, "default:cobble", 3).await;
+    client.technic().put_in(pos, from, 3).await.unwrap();
+    assert_eq!(count_of(&client, "default:cobble"), 0);
+    wait_until(&mut client, "the grinder to work", |c| {
+        read(c, pos, machine).is_some_and(|m| m.status == MachineStatus::Active && m.demand == 200)
+    })
+    .await;
+    // 3 seconds each
+    wait_until(&mut client, "the gravel", |c| {
+        read(c, pos, machine).is_some_and(|m| {
+            m.output
+                .iter()
+                .flatten()
+                .any(|(n, c)| n == "default:gravel" && *c == 3)
+        })
+    })
+    .await;
+    wait_until(&mut client, "the grinder to stop", |c| {
+        read(c, pos, machine).is_some_and(|m| m.status == MachineStatus::Idle && m.demand == 0)
+    })
+    .await;
+
+    let grinder = client.technic().take_output(pos).await.unwrap();
+    assert!(grinder.output.iter().all(Option::is_none), "{grinder:?}");
+    assert_eq!(count_of(&client, "default:gravel"), 3);
+
+    // an LV machine takes no upgrades
+    let gravel = slot_of(&client, "default:gravel");
+    let error = client
+        .technic()
+        .add_machine_upgrade(pos, gravel, 0)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_machine_without_power_says_so() {
+    let mut client = join(Server::Technic, "unpowered").await;
+    let network = machines_network(&mut client, "nofuel").await;
+    let pos = network.grinder();
+    let from = give(&mut client, "default:cobble", 1).await;
+    client.technic().put_in(pos, from, 1).await.unwrap();
+    wait_until(&mut client, "the grinder to want power", |c| {
+        read(c, pos, machine)
+            .is_some_and(|m| m.status == MachineStatus::Unpowered && m.demand == 200)
+    })
+    .await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the technic server from docker/mods-test"]
+async fn live_a_battery_upgrade_lowers_an_mv_machines_demand() {
+    let mut client = join(Server::Technic, "upgrade").await;
+    let network = machines_network(&mut client, "mv charged").await;
+    let pos = network.grinder();
+    assert_eq!(client.technic().machine(pos).unwrap().tier, Tier::Mv);
+
+    let from = give(&mut client, BATTERY, 1).await;
+    let grinder = client
+        .technic()
+        .add_machine_upgrade(pos, from, 0)
+        .await
+        .unwrap();
+    assert_eq!(grinder.upgrades, [Some(BATTERY.to_string()), None]);
+
+    let from = give(&mut client, "default:cobble", 20).await;
+    client.technic().put_in(pos, from, 20).await.unwrap();
+    wait_until(&mut client, "the grinder to work", |c| {
+        read(c, pos, machine).is_some_and(|m| m.status == MachineStatus::Active && m.demand == 450)
+    })
+    .await;
+    let grinder = client
+        .technic()
+        .remove_machine_upgrade(pos, 0)
+        .await
+        .unwrap();
+    assert_eq!(grinder.upgrades, [None, None]);
+    assert_eq!(count_of(&client, BATTERY), 1);
+    wait_until(&mut client, "the grinder's full demand", |c| {
+        read(c, pos, machine).is_some_and(|m| m.status == MachineStatus::Active && m.demand == 600)
     })
     .await;
     client.disconnect().await.unwrap();
