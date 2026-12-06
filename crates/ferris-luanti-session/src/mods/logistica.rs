@@ -14,6 +14,12 @@
 //! node metadata, so [`Logistica::requester`] reads it without opening it;
 //! changing it uses its form.
 //!
+//! A **mass storage** holds up to eight kinds of item, a great many of each:
+//! each slot is set to one item and holds only that. Its metadata gives what
+//! each slot holds, how many the network must leave in it (its reserve) and
+//! how many it pulls from suppliers (its demand), and its upgrades, so
+//! [`Logistica::mass_storage`] reads it without opening it.
+//!
 //! Each method right-clicks a machine or answers its form and waits for the
 //! server's new form, at most [`ReplyTiming::limit`]. Events read meanwhile
 //! still come from [`Client::next_event`].
@@ -79,6 +85,36 @@ const TARGET_LIST: &str = "demtarlist";
 
 /// The metadata field a machine is on in, when it is `1`.
 const ON_FIELD: &str = "logonoff";
+
+/// A mass storage's list of the item each slot holds, one of each; its list
+/// of what it holds; and its list of upgrades.
+const RESERVED_LIST: &str = "filter";
+const STORAGE_LIST: &str = "storage";
+const UPGRADE_LIST: &str = "upgrade";
+
+/// How many slots a mass storage has.
+const STORAGE_SLOTS: u32 = 8;
+
+/// How many of its item a slot of a mass storage holds with no upgrades:
+/// logistica's only mass storage, `logistica:mass_storage_basic`, holds
+/// 1024.
+const BASE_CAPACITY: u32 = 1024;
+
+/// The prefixes of a mass storage's metadata fields for each slot (`1` is
+/// the first): its reserve, its demand, and whether the demand includes
+/// crafting suppliers (`1`).
+const RESERVE: &str = "logresval";
+const DEMAND: &str = "logdemandval";
+const DEMAND_CRAFTING: &str = "logdemandcraft";
+
+/// A mass storage's metadata field that gives the slot its front shows,
+/// from 1, or 0 for none.
+const FRONT_IMAGE: &str = "logimgpick";
+
+/// A mass storage's metadata fields that give what its upgrades add to each
+/// slot, and what they multiply that by (0 for none).
+const UPGRADE_ADD: &str = "logstorupgr";
+const UPGRADE_MULTIPLY: &str = "logstorupgrmult";
 
 /// The metadata an access point puts on a listed stack whose count the
 /// stack cannot show: a tool's, or one over 65535.
@@ -233,38 +269,119 @@ pub struct Requester {
     pub slots: Vec<Request>,
 }
 
+/// One of a mass storage's slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageSlot {
+    /// The item it holds, if one is chosen. Only that item goes in.
+    pub item: Option<String>,
+    /// How many it holds.
+    pub count: u32,
+    /// How many the network leaves in it: it takes only what is over this.
+    pub reserve: u32,
+    /// How many it pulls from the network's suppliers to hold, 0 for none.
+    pub demand: u32,
+    /// Whether its demand also asks suppliers that craft.
+    pub demand_crafting: bool,
+}
+
+/// What a mass storage holds and is set to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MassStorage {
+    /// Where the mass storage is.
+    pub pos: V3s16,
+    /// How many of its item each slot holds at most, with its upgrades.
+    pub capacity: u32,
+    /// Its slots, in order.
+    pub slots: Vec<StorageSlot>,
+    /// The slot (from 0) whose item its front shows, if any.
+    pub front_image: Option<u32>,
+    /// Its upgrade slots, in order: the upgrade in each, if any.
+    pub upgrades: Vec<Option<String>>,
+}
+
+/// The text of the metadata field `name`, if it has one.
+fn meta_field<'m>(metadata: &'m NodeMetadata, name: &str) -> Option<&'m str> {
+    metadata
+        .fields
+        .get(name)
+        .and_then(|v| std::str::from_utf8(v).ok())
+}
+
+/// The number in the metadata field `name`, 0 if it has none.
+fn meta_number(metadata: &NodeMetadata, name: &str) -> u32 {
+    meta_field(metadata, name)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The names of the items in `list`, `None` for an empty slot, padded or cut
+/// to `slots`.
+fn item_names(metadata: &NodeMetadata, list: &str, slots: u32) -> Vec<Option<String>> {
+    let items = metadata.inventory.list(list).map(|l| l.items.as_slice());
+    (0..slots as usize)
+        .map(|slot| {
+            items
+                .and_then(|i| i.get(slot))
+                .filter(|s| !s.name.is_empty())
+                .map(|s| s.name.clone())
+        })
+        .collect()
+}
+
 /// Reads what a requester is set to from its node metadata. `None` if the
 /// metadata is not a requester's.
 #[must_use]
 pub fn requester(pos: V3s16, metadata: &NodeMetadata) -> Option<Requester> {
-    let field = |name: &str| {
-        metadata
-            .fields
-            .get(name)
-            .and_then(|v| std::str::from_utf8(v).ok())
-    };
-    let list = metadata.inventory.list(REQUEST_LIST)?;
-    let slots = (0..REQUEST_SLOTS)
-        .map(|slot| {
-            let item = list
-                .items
-                .get(slot as usize)
-                .filter(|s| !s.name.is_empty())
-                .map(|s| s.name.clone());
-            let amount = field(&format!("{REQUEST_AMOUNT}{}", slot + 1))
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            Request { item, amount }
+    metadata.inventory.list(REQUEST_LIST)?;
+    let slots = item_names(metadata, REQUEST_LIST, REQUEST_SLOTS)
+        .into_iter()
+        .enumerate()
+        .map(|(slot, item)| Request {
+            item,
+            amount: meta_number(metadata, &format!("{REQUEST_AMOUNT}{}", slot + 1)),
         })
         .collect();
     Some(Requester {
         pos,
-        on: field(ON_FIELD)
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0)
-            > 0,
-        target_list: field(TARGET_LIST).unwrap_or_default().to_string(),
+        on: meta_number(metadata, ON_FIELD) > 0,
+        target_list: meta_field(metadata, TARGET_LIST)
+            .unwrap_or_default()
+            .to_string(),
         slots,
+    })
+}
+
+/// Reads what a mass storage holds and is set to from its node metadata.
+/// `None` if the metadata is not a mass storage's.
+#[must_use]
+pub fn mass_storage(pos: V3s16, metadata: &NodeMetadata) -> Option<MassStorage> {
+    let stored = metadata.inventory.list(STORAGE_LIST)?;
+    let slots = item_names(metadata, RESERVED_LIST, STORAGE_SLOTS)
+        .into_iter()
+        .enumerate()
+        .map(|(slot, item)| {
+            let field = |prefix: &str| format!("{prefix}{}", slot + 1);
+            StorageSlot {
+                item,
+                count: stored.items.get(slot).map_or(0, |s| u32::from(s.count)),
+                reserve: meta_number(metadata, &field(RESERVE)),
+                demand: meta_number(metadata, &field(DEMAND)),
+                demand_crafting: meta_number(metadata, &field(DEMAND_CRAFTING)) == 1,
+            }
+        })
+        .collect();
+    let added = meta_number(metadata, UPGRADE_ADD);
+    let multiplier = meta_number(metadata, UPGRADE_MULTIPLY).max(1);
+    let upgrade_slots = metadata
+        .inventory
+        .list(UPGRADE_LIST)
+        .map_or(0, |l| u32::try_from(l.items.len()).unwrap_or(u32::MAX));
+    Some(MassStorage {
+        pos,
+        capacity: ((BASE_CAPACITY + added) * multiplier).min(u32::from(u16::MAX)),
+        slots,
+        front_image: meta_number(metadata, FRONT_IMAGE).checked_sub(1),
+        upgrades: item_names(metadata, UPGRADE_LIST, upgrade_slots),
     })
 }
 
@@ -540,6 +657,13 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         requester(pos, self.client.session().world().metadata(pos)?)
     }
 
+    /// What the mass storage at `pos` holds and is set to, from the map the
+    /// client has. `None` if the client has no mass storage there.
+    #[must_use]
+    pub fn mass_storage(&self, pos: V3s16) -> Option<MassStorage> {
+        mass_storage(pos, self.client.session().world().metadata(pos)?)
+    }
+
     /// Sets slot `slot` (from 0) of the requester at `pos` to keep `amount`
     /// in its target: of the item in slot `from` of the player's main list,
     /// which the player keeps, or with `from` `None` of the item the slot
@@ -813,6 +937,86 @@ mod tests {
             }
         );
         assert!(requester(pos, &NodeMetadata::default()).is_none());
+    }
+
+    fn list(name: &str, items: Vec<ItemStack>) -> ferris_luanti_proto::inventory::InventoryList {
+        ferris_luanti_proto::inventory::InventoryList {
+            name: name.to_string(),
+            width: 0,
+            items,
+        }
+    }
+
+    #[test]
+    fn a_mass_storages_metadata_gives_its_slots_upgrades_and_capacity() {
+        let mut metadata = NodeMetadata::default();
+        let mut filter = vec![ItemStack::empty(); 8];
+        filter[0] = ItemStack::new("default:cobble", 1);
+        filter[2] = ItemStack::new("default:dirt", 1);
+        let mut storage = vec![ItemStack::empty(); 8];
+        storage[0] = ItemStack::new("default:cobble", 3000);
+        let mut upgrades = vec![ItemStack::empty(); 4];
+        upgrades[1] = ItemStack::new("logistica:storage_upgrade_2", 1);
+        upgrades[3] = ItemStack::new("logistica:storage_upgrade_multiplier", 1);
+        metadata.inventory.set_list(list("filter", filter));
+        metadata.inventory.set_list(list("storage", storage));
+        metadata.inventory.set_list(list("upgrade", upgrades));
+        for (field, value) in [
+            ("logresval1", "10"),
+            ("logdemandval3", "64"),
+            ("logdemandcraft3", "1"),
+            ("logimgpick", "3"),
+            ("logstorupgr", "1024"),
+            ("logstorupgrmult", "16"),
+        ] {
+            metadata
+                .fields
+                .insert(field.to_string(), value.as_bytes().to_vec());
+        }
+        let pos = V3s16 { x: 1, y: 2, z: 3 };
+        let read = mass_storage(pos, &metadata).unwrap();
+        // (1024 + 1024) * 16, past what a stack can count
+        assert_eq!(read.capacity, 32768);
+        assert_eq!(read.front_image, Some(2));
+        assert_eq!(read.slots.len(), 8);
+        assert_eq!(
+            read.slots[0],
+            StorageSlot {
+                item: Some("default:cobble".to_string()),
+                count: 3000,
+                reserve: 10,
+                demand: 0,
+                demand_crafting: false,
+            }
+        );
+        assert_eq!(
+            read.slots[2],
+            StorageSlot {
+                item: Some("default:dirt".to_string()),
+                count: 0,
+                reserve: 0,
+                demand: 64,
+                demand_crafting: true,
+            }
+        );
+        assert_eq!(read.slots[1].item, None);
+        assert_eq!(
+            read.upgrades,
+            [
+                None,
+                Some("logistica:storage_upgrade_2".to_string()),
+                None,
+                Some("logistica:storage_upgrade_multiplier".to_string())
+            ]
+        );
+        assert!(mass_storage(pos, &NodeMetadata::default()).is_none());
+
+        // with no upgrades, the bare 1024
+        let mut bare = NodeMetadata::default();
+        bare.inventory
+            .set_list(list("storage", vec![ItemStack::empty(); 8]));
+        let read = mass_storage(pos, &bare).unwrap();
+        assert_eq!((read.capacity, read.front_image), (1024, None));
     }
 
     #[test]

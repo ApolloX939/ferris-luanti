@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::Client;
-use ferris_luanti_session::mods::logistica::{AccessPoint, Filter, PageTurn, Sort};
+use ferris_luanti_session::mods::logistica::{AccessPoint, Filter, PageTurn, Sort, mass_storage};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
 use tokio::time::timeout;
@@ -438,6 +438,54 @@ async fn live_a_requester_keeps_a_chest_stocked() {
         .await
         .unwrap();
     assert!(!requester.on);
+    client.disconnect().await.unwrap();
+}
+
+impl Network {
+    fn mass_storage(&self) -> V3s16 {
+        self.at(2, 1)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_mass_storage_is_read_from_the_map() {
+    let mut client = join("mass").await;
+    let network = new_network(&mut client, "").await;
+    let pos = network.mass_storage();
+    wait_until(&mut client, "the mass storage's metadata", |c| {
+        c.session()
+            .world()
+            .metadata(pos)
+            .and_then(|m| mass_storage(pos, m))
+            .is_some()
+    })
+    .await;
+    let storage = client.logistica().mass_storage(pos).unwrap();
+    assert_eq!(storage.capacity, 1024, "{storage:?}");
+    assert_eq!(storage.slots.len(), 8);
+    let held: Vec<_> = storage
+        .slots
+        .iter()
+        .map(|s| (s.item.as_deref(), s.count))
+        .collect();
+    assert_eq!(
+        held[..4],
+        [
+            (Some("default:cobble"), 50),
+            (Some("default:dirt"), 30),
+            (Some("default:wood"), 20),
+            (None, 0)
+        ]
+    );
+    assert!(
+        storage
+            .slots
+            .iter()
+            .all(|s| s.reserve == 0 && s.demand == 0 && !s.demand_crafting)
+    );
+    assert_eq!(storage.front_image, None);
+    assert_eq!(storage.upgrades, [None, None, None, None]);
     client.disconnect().await.unwrap();
 }
 
