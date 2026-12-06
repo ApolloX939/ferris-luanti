@@ -1010,9 +1010,9 @@ pub fn crafting_tab<'i>(
     };
     Some(CraftingTab {
         pos,
-        enabled: !labels
-            .iter()
-            .any(|(_, t)| t.starts_with("Insert Autocrafting Upgrade")),
+        enabled: !labels.iter().any(|(_, t)| {
+            t.starts_with("Insert Autocrafting Upgrade") || t.starts_with("Easy Crafting via")
+        }),
         search: elements
             .iter()
             .find_map(|e| match e {
@@ -1102,6 +1102,75 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
         let form = self.open(pos, ACCESS_POINT_FORM).await?;
         let form = self.show_tab(form, CRAFTING_TAB, timing).await?;
         self.read_crafting(pos, &form)
+    }
+
+    /// Opens the access point the pad in slot `slot` of the player's main
+    /// list is synced to, from wherever the player is within the pad's
+    /// range, as [`open_access_point`](Self::open_access_point) does: the
+    /// player holds the pad and right-clicks the air. The pad must be in the
+    /// hotbar. [`ModError::NoItem`] if the slot holds no pad;
+    /// [`ModError::NotAvailable`] if the pad has no range, is synced to
+    /// nothing, or is out of range.
+    pub async fn open_access_point_with_pad(
+        &mut self,
+        slot: u32,
+    ) -> Result<AccessPoint, ClientError> {
+        let timing = ReplyTiming::default();
+        let before = self.listed();
+        let (pos, form) = self.open_with_pad(slot, timing).await?;
+        let form = self.show_tab(form, MAIN_TAB, timing).await?;
+        self.read_access_point(pos, &form, &before, timing).await
+    }
+
+    /// Opens the Easy Crafting tab of the access point the pad in slot
+    /// `slot` is synced to, as
+    /// [`open_access_point_with_pad`](Self::open_access_point_with_pad)
+    /// does. Through a pad the tab only works if the access point has a
+    /// recursive upgrade synchronized in a Wireless Upgrader; else it is
+    /// not [`enabled`](CraftingTab::enabled).
+    pub async fn open_crafting_with_pad(&mut self, slot: u32) -> Result<CraftingTab, ClientError> {
+        let timing = ReplyTiming::default();
+        let (pos, form) = self.open_with_pad(slot, timing).await?;
+        let form = self.show_tab(form, CRAFTING_TAB, timing).await?;
+        self.read_crafting(pos, &form)
+    }
+
+    /// Holds the pad in slot `slot`, right-clicks the air with it and waits
+    /// for the access point's form; gives where the access point is and
+    /// the form.
+    async fn open_with_pad(
+        &mut self,
+        slot: u32,
+        timing: ReplyTiming,
+    ) -> Result<(V3s16, String), ClientError> {
+        let pad = self.pad_in(slot)?;
+        let pos = pad
+            .synced_to
+            .filter(|_| pad.range > 0)
+            .ok_or(ModError::NotAvailable)?;
+        let player = self
+            .client
+            .session()
+            .player()
+            .position()
+            .ok_or(ModError::NotAvailable)?;
+        let distance = ((player.x - f32::from(pos.x)).powi(2)
+            + (player.y - f32::from(pos.y)).powi(2)
+            + (player.z - f32::from(pos.z)).powi(2))
+        .sqrt();
+        // the pad's range is far below where f32 loses whole numbers
+        #[allow(clippy::cast_precision_loss)]
+        if distance > pad.range as f32 {
+            return Err(ModError::NotAvailable.into());
+        }
+        let wield = u16::try_from(slot).map_err(|_| ModError::NoItem)?;
+        self.client.set_wield_index(wield).await?;
+        self.client.activate().await?;
+        let form = self
+            .client
+            .shown_form(ACCESS_POINT_FORM, timing, |_| true)
+            .await?;
+        Ok((pos, form))
     }
 
     /// Ticks or clears the crafting tab's "Also use player inventory", so
@@ -2506,6 +2575,12 @@ mod tests {
         let without = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
             label[10.1,3.0;Insert Recursive Crafting Upgrade to enable]";
         assert!(!crafting_tab(pos, without, |_| None).unwrap().recursive);
+
+        // through a pad, without a synchronized recursive upgrade
+        let pad = "tabheader[0,0;ap_tab;a,b,c,d;4;false;true]\
+            label[4.5,4.0;Easy Crafting via\nWireless Access Pad\nonly available with\na Synchronized Recursive Upgrade]";
+        let tab = crafting_tab(pos, pad, |_| None).unwrap();
+        assert!(!tab.enabled && !tab.recursive);
     }
 
     #[test]

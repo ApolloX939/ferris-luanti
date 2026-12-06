@@ -1230,6 +1230,70 @@ async fn live_a_wireless_access_pad_syncs_to_an_access_point() {
     client.disconnect().await.unwrap();
 }
 
+/// Teleports the player `dz` nodes along z from the network's corner, a
+/// node up, and waits to be there.
+async fn go_from(client: &mut TestClient, network: &Network, dz: i16) {
+    let to = network.at(0, dz);
+    client
+        .send_command("teleport", &format!("{},{},{}", to.x, to.y + 1, to.z))
+        .await
+        .unwrap();
+    wait_until(client, "the teleport", |c| {
+        c.session()
+            .player()
+            .position()
+            .is_some_and(|p| (p.z - f32::from(to.z)).abs() < 1.0)
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_a_wireless_access_pad_opens_its_access_point_from_afar() {
+    let mut client = join("padopen").await;
+    let (network, slot) = network_with_pad(&mut client).await;
+    let ap = network.access_point();
+    client.logistica().sync_pad(slot, ap).await.unwrap();
+
+    // 100 nodes away, with the access point far out of sight
+    go_from(&mut client, &network, 100).await;
+    let opened = client
+        .logistica()
+        .open_access_point_with_pad(slot)
+        .await
+        .unwrap();
+    assert_eq!(opened.pos, ap);
+    assert_eq!(listed(&opened, "default:cobble"), Some(50), "{opened:?}");
+    // and take from it
+    let opened = client
+        .logistica()
+        .take(&opened, "default:dirt", 5)
+        .await
+        .unwrap();
+    assert_eq!(listed(&opened, "default:dirt"), Some(25));
+
+    // crafting through a pad takes a synchronized recursive upgrade
+    let tab = client
+        .logistica()
+        .open_crafting_with_pad(slot)
+        .await
+        .unwrap();
+    assert!(!tab.enabled, "{tab:?}");
+
+    // out of range
+    go_from(&mut client, &network, 300).await;
+    let error = client
+        .logistica()
+        .open_access_point_with_pad(slot)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NotAvailable)),
+        "{error:?}"
+    );
+    client.disconnect().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs the logistica server from docker/mods-test"]
 async fn live_a_requester_fills_the_list_it_is_set_to() {

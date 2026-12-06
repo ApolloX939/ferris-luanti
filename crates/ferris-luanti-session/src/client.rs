@@ -1146,6 +1146,14 @@ impl<A: AuthProvider> Client<A> {
         Ok(())
     }
 
+    /// Uses the wielded item on nothing, as a right click on the air does.
+    /// See [`Session::activate`].
+    pub async fn activate(&mut self) -> Result<(), ClientError> {
+        self.session.activate()?;
+        self.send_pending().await?;
+        Ok(())
+    }
+
     /// Comes back to life after dying. See [`Session::respawn`].
     pub async fn respawn(&mut self) -> Result<(), ClientError> {
         self.session.respawn()?;
