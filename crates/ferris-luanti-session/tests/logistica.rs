@@ -155,3 +155,82 @@ async fn live_an_access_point_lists_what_the_network_holds() {
     assert_eq!((ap.page, ap.pages), (1, 1));
     client.disconnect().await.unwrap();
 }
+
+/// How many of `name` the player's main list holds.
+fn count_of(client: &TestClient, name: &str) -> u32 {
+    client.session().inventory().list("main").map_or(0, |l| {
+        l.items
+            .iter()
+            .filter(|i| i.name == name)
+            .map(|i| u32::from(i.count))
+            .sum()
+    })
+}
+
+fn listed(ap: &ferris_luanti_session::mods::logistica::AccessPoint, name: &str) -> Option<u32> {
+    ap.items.iter().find(|i| i.name == name).map(|i| i.count)
+}
+
+#[tokio::test]
+#[ignore = "needs the logistica server from docker/mods-test"]
+async fn live_items_are_taken_from_and_put_back_into_a_network() {
+    let mut client = join("take").await;
+    let network = new_network(&mut client).await;
+    let ap = client
+        .logistica()
+        .open_access_point(network.access_point())
+        .await
+        .unwrap();
+
+    // take ten cobble out
+    let ap = client
+        .logistica()
+        .take(&ap, "default:cobble", 10)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cobble", |c| {
+        count_of(c, "default:cobble") == 10
+    })
+    .await;
+    assert_eq!(listed(&ap, "default:cobble"), Some(40), "{ap:?}");
+    assert_eq!(ap.error, None);
+
+    // put four back, from the slot they are in
+    let slot = client
+        .session()
+        .inventory()
+        .list("main")
+        .unwrap()
+        .items
+        .iter()
+        .position(|i| i.name == "default:cobble")
+        .unwrap();
+    let ap = client
+        .logistica()
+        .deposit(&ap, u32::try_from(slot).unwrap(), 4)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the cobble to go", |c| {
+        count_of(c, "default:cobble") == 6
+    })
+    .await;
+    assert_eq!(listed(&ap, "default:cobble"), Some(44), "{ap:?}");
+
+    // and the rest, with dirt the network has room for
+    client
+        .send_command("giveme", "default:dirt 3")
+        .await
+        .unwrap();
+    wait_until(&mut client, "the dirt", |c| {
+        count_of(c, "default:dirt") == 3
+    })
+    .await;
+    let ap = client.logistica().deposit_all(&ap).await.unwrap();
+    wait_until(&mut client, "the deposit", |c| {
+        count_of(c, "default:cobble") == 0 && count_of(c, "default:dirt") == 0
+    })
+    .await;
+    assert_eq!(listed(&ap, "default:cobble"), Some(50), "{ap:?}");
+    assert_eq!(listed(&ap, "default:dirt"), Some(33));
+    client.disconnect().await.unwrap();
+}

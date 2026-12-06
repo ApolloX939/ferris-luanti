@@ -12,8 +12,8 @@
 
 use std::collections::HashMap;
 
-use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation};
-use ferris_luanti_proto::inventory::{Inventory, InventoryLocation, ItemStack};
+use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Submission};
+use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
 use ferris_luanti_proto::wire::V3s16;
 
 use super::{ModError, flatten, plain};
@@ -28,6 +28,12 @@ const ACCESS_POINT_FORM: &str = "accesspoint_formspec";
 /// inventory.
 const ITEM_LIST: &str = "fake";
 
+/// The access point's slot to put an item in, for the network.
+const INSERT_LIST: &str = "isert";
+
+/// The access point's button that puts the player's whole inventory in.
+const DEPOSIT_ALL: &str = "dep_all";
+
 /// The metadata an access point puts on a listed stack whose count the
 /// stack cannot show: a tool's, or one over 65535.
 const COUNT_META: &str = "count_meta";
@@ -35,6 +41,8 @@ const COUNT_META: &str = "count_meta";
 /// An item the network holds, as an access point lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkItem {
+    /// The slot of the list it is shown in, counting from 0.
+    pub slot: u32,
     /// The item's name, such as `default:cobble`.
     pub name: String,
     /// How many the network holds, in all its storage.
@@ -55,6 +63,11 @@ pub struct AccessPoint {
     pub page: usize,
     /// How many pages there are.
     pub pages: usize,
+    /// What the access point says went wrong with the last thing done, such
+    /// as no room in the network for what was put in.
+    pub error: Option<String>,
+    /// The detached inventory the items are listed in.
+    inventory: String,
 }
 
 /// How many of a listed item the network holds: the count the access point
@@ -118,14 +131,20 @@ pub fn access_point<'i>(
         }
         _ => None,
     })?;
+    let error = elements.iter().find_map(|e| match e {
+        Element::Label { text, .. } => plain(text).strip_prefix("Error: ").map(str::to_string),
+        _ => None,
+    });
     let items = detached(&inventory)?
         .list(ITEM_LIST)?
         .items
         .iter()
-        .filter(|s| !s.name.is_empty())
-        .map(|s| {
+        .zip(0..)
+        .filter(|(s, _)| !s.name.is_empty())
+        .map(|(s, slot)| {
             let (count, rounded) = listed_count(s);
             NetworkItem {
+                slot,
                 name: s.name.clone(),
                 count,
                 rounded,
@@ -137,7 +156,17 @@ pub fn access_point<'i>(
         items,
         page,
         pages,
+        error,
+        inventory,
     })
+}
+
+/// What to send an access point.
+enum Ask<'b> {
+    /// An inventory change, such as taking from its list.
+    Action(InventoryAction),
+    /// A press of the button of this name.
+    Press(&'b str),
 }
 
 /// What the `logistica` mod offers; see the [module](self). Get it from
@@ -177,6 +206,82 @@ impl<'a, A: AuthProvider> Logistica<'a, A> {
             .shown_form(ACCESS_POINT_FORM, timing, |_| true)
             .await?;
         self.read_access_point(pos, &form, &before, timing).await
+    }
+
+    /// Takes up to `count` of `item` out of the network, into the player's
+    /// inventory, from the access point `ap` shows (which must still be the
+    /// form open), and reads its list again. The access point gives at most
+    /// a stack at a time; [`ModError::NoItem`] if it does not list `item`.
+    pub async fn take(
+        &mut self,
+        ap: &AccessPoint,
+        item: &str,
+        count: u16,
+    ) -> Result<AccessPoint, ClientError> {
+        let listed = ap
+            .items
+            .iter()
+            .find(|i| i.name == item)
+            .ok_or(ModError::NoItem)?;
+        let action = InventoryAction::MoveSomewhere {
+            count,
+            from: InventoryLocation::Detached(ap.inventory.clone()),
+            from_list: ITEM_LIST.to_string(),
+            from_index: listed.slot,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".to_string(),
+        };
+        self.ask(ap, Ask::Action(action)).await
+    }
+
+    /// Puts `count` items from slot `slot` of the player's main list into the
+    /// network, through the access point `ap` shows, and reads its list
+    /// again. What the network has no room for comes back, and
+    /// [`AccessPoint::error`] says so.
+    pub async fn deposit(
+        &mut self,
+        ap: &AccessPoint,
+        slot: u32,
+        count: u16,
+    ) -> Result<AccessPoint, ClientError> {
+        let action = InventoryAction::Move {
+            count,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: slot,
+            to: InventoryLocation::Detached(ap.inventory.clone()),
+            to_list: INSERT_LIST.to_string(),
+            to_index: 0,
+        };
+        self.ask(ap, Ask::Action(action)).await
+    }
+
+    /// Puts everything in the player's main list that the network has room
+    /// for into it, as the access point's "deposit all" button does, and
+    /// reads its list again.
+    pub async fn deposit_all(&mut self, ap: &AccessPoint) -> Result<AccessPoint, ClientError> {
+        self.ask(ap, Ask::Press(DEPOSIT_ALL)).await
+    }
+
+    /// Sends `ask` to the access point `ap` shows, which answers with its
+    /// form again, and reads that.
+    async fn ask(&mut self, ap: &AccessPoint, ask: Ask<'_>) -> Result<AccessPoint, ClientError> {
+        let timing = ReplyTiming::default();
+        let before = self.listed();
+        match ask {
+            Ask::Action(action) => self.client.inventory_action(action).await?,
+            Ask::Press(button) => {
+                let fields = [(button.to_string(), String::new())].into();
+                self.client
+                    .send_form_fields(ACCESS_POINT_FORM, &Submission { fields })
+                    .await?;
+            }
+        }
+        let form = self
+            .client
+            .shown_form(ACCESS_POINT_FORM, timing, |_| true)
+            .await?;
+        self.read_access_point(ap.pos, &form, &before, timing).await
     }
 
     /// The item lists of the access points the player has had open, by the
@@ -283,11 +388,13 @@ mod tests {
             read.items,
             vec![
                 NetworkItem {
+                    slot: 0,
                     name: "default:cobble".to_string(),
                     count: 50,
                     rounded: false
                 },
                 NetworkItem {
+                    slot: 2,
                     name: "default:pick_steel".to_string(),
                     count: 2,
                     rounded: false
