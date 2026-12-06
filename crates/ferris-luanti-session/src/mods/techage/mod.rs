@@ -14,6 +14,7 @@ use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
 use ferris_luanti_proto::formspec::{Element, Formspec};
+use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation, ItemStack};
 
 use super::{ModError, NODE_FORM, field, flatten, plain, read_in, stacks};
 use crate::client::{Client, ClientError};
@@ -149,6 +150,11 @@ pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machin
     })
 }
 
+/// Slot `index` of `list` of `machine`.
+fn slot(machine: &Machine, list: &str, index: usize) -> Slot {
+    machine.list(list)?.get(index)?.clone()
+}
+
 /// The state a machine's form shows on its start/stop button.
 fn state_in(formspec: &str) -> Option<MachineState> {
     let spec = Formspec::parse(formspec);
@@ -214,12 +220,101 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
             .await
     }
 
+    /// Puts up to `count` items from slot `from` of the player's main list
+    /// into `list` of the machine at `pos` (such as `src`), in its first slot
+    /// that is empty or holds the same item, as a player does: the machine
+    /// must be in reach. Waits until the client sees them there. The machine
+    /// may take fewer, as it allows. [`ModError::NotAvailable`] if the
+    /// client has no machine there; [`ModError::NoItem`] if slot `from` is
+    /// empty, or the machine has no such list; [`ModError::NotEmpty`] if no
+    /// slot of the list has room for the item; [`ModError::NoAnswer`] if the
+    /// machine takes none.
+    pub async fn put_in(
+        &mut self,
+        pos: V3s16,
+        list: &str,
+        from: u32,
+        count: u16,
+    ) -> Result<Machine, ClientError> {
+        let current = self.known(pos)?;
+        let slots = current.list(list).ok_or(ModError::NoItem)?;
+        let stack = self.main_stack(from)?;
+        let to = slots
+            .iter()
+            .position(|s| s.as_ref().is_none_or(|(name, _)| *name == stack.name))
+            .ok_or(ModError::NotEmpty)?;
+        let before = slots[to].clone();
+        let action = InventoryAction::Move {
+            count: count.min(stack.count),
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".to_string(),
+            from_index: from,
+            to: InventoryLocation::NodeMeta(pos),
+            to_list: list.to_string(),
+            to_index: u32::try_from(to).unwrap_or(0),
+        };
+        self.client.inventory_action(action).await?;
+        // the machine's lists come after the player's
+        self.wait_for(pos, |m| slot(m, list, to) != before).await
+    }
+
+    /// Takes everything out of `list` of the machine at `pos` (such as
+    /// `dst`) into the player's main list, as far as there is room, and waits
+    /// until the client sees each slot it took from change.
+    /// [`ModError::NotAvailable`] if the client has no machine there;
+    /// [`ModError::NoItem`] if it has no such list.
+    pub async fn take_out(&mut self, pos: V3s16, list: &str) -> Result<Machine, ClientError> {
+        let current = self.known(pos)?;
+        let slots = current.list(list).ok_or(ModError::NoItem)?.to_vec();
+        for (index, stack) in slots.iter().enumerate() {
+            let Some((_, count)) = stack else { continue };
+            let action = InventoryAction::MoveSomewhere {
+                count: *count,
+                from: InventoryLocation::NodeMeta(pos),
+                from_list: list.to_string(),
+                from_index: u32::try_from(index).unwrap_or(0),
+                to: InventoryLocation::CurrentPlayer,
+                to_list: "main".to_string(),
+            };
+            self.client.inventory_action(action).await?;
+        }
+        // each slot taken from changes, though the machine may fill it again
+        self.wait_for(pos, |m| {
+            slots
+                .iter()
+                .enumerate()
+                .all(|(i, before)| before.is_none() || slot(m, list, i) != *before)
+        })
+        .await
+    }
+
+    /// The machine at `pos`. [`ModError::NotAvailable`] if the client has
+    /// none there.
+    fn known(&self, pos: V3s16) -> Result<Machine, ClientError> {
+        self.machine(pos)
+            .ok_or_else(|| ModError::NotAvailable.into())
+    }
+
+    /// The stack in slot `from` of the player's main list.
+    /// [`ModError::NoItem`] if it is empty.
+    fn main_stack(&self, from: u32) -> Result<ItemStack, ClientError> {
+        self.client
+            .session()
+            .inventory()
+            .item("main", from as usize)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .ok_or_else(|| ModError::NoItem.into())
+    }
+
     /// The machine at `pos`, which has a start/stop button.
     /// [`ModError::NotAvailable`] if the client has none there.
     fn with_button(&self, pos: V3s16) -> Result<Machine, ClientError> {
-        self.machine(pos)
-            .filter(|m| m.state.is_some())
-            .ok_or_else(|| ModError::NotAvailable.into())
+        let machine = self.known(pos)?;
+        if machine.state.is_none() {
+            return Err(ModError::NotAvailable.into());
+        }
+        Ok(machine)
     }
 
     /// Presses `button` in the form of the node at `pos`.
@@ -247,8 +342,7 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
                 read_in(s, pos, machine).is_some_and(|m| done(&m))
             })
             .await?;
-        self.machine(pos)
-            .ok_or_else(|| ModError::NotAvailable.into())
+        self.known(pos)
     }
 }
 

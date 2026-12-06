@@ -17,7 +17,8 @@
 use std::time::Duration;
 
 use ferris_luanti_proto::wire::V3s16;
-use ferris_luanti_session::client::Client;
+use ferris_luanti_session::client::{Client, ClientError};
+use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::techage::{Machine, MachineState, machine};
 use ferris_luanti_session::session::{Config, Event, MediaPolicy};
 use ferris_luanti_session::srp::SrpLogin;
@@ -195,5 +196,78 @@ async fn live_a_machine_is_read_started_and_stopped() {
     assert_eq!(grinder.age, Some(3));
     let number = grinder.number.unwrap();
     assert!(number.chars().all(|c| c.is_ascii_digit()), "{number}");
+    client.disconnect().await.unwrap();
+}
+
+/// How many of `name` the player has in their main list.
+fn count_of(client: &TestClient, name: &str) -> u32 {
+    client.session().inventory().list("main").map_or(0, |l| {
+        l.items
+            .iter()
+            .filter(|i| i.name == name)
+            .map(|i| u32::from(i.count))
+            .sum()
+    })
+}
+
+/// Gives the player `count` of `item` and returns the slot they are in.
+async fn give(client: &mut TestClient, item: &str, count: u32) -> u32 {
+    client
+        .send_command("giveme", &format!("{item} {count}"))
+        .await
+        .unwrap();
+    wait_until(client, item, |c| count_of(c, item) == count).await;
+    let list = client.session().inventory().list("main").unwrap();
+    let slot = list.items.iter().position(|i| i.name == item).unwrap();
+    u32::try_from(slot).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_items_go_into_and_come_out_of_a_machine() {
+    let mut client = join("taitems").await;
+    client.send_command("ft_ta_machines", "").await.unwrap();
+    let grinder = reported(&mut client, "ferris_test: techage machines at ").await;
+    go_to(&mut client, offset(grinder, 1, 0, 3)).await;
+    wait_until(&mut client, "the grinder", |c| {
+        read_machine(c, grinder).is_some()
+    })
+    .await;
+
+    let from = give(&mut client, "default:cobble", 12).await;
+    let machine = client
+        .techage()
+        .put_in(grinder, "src", from, 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        machine.list("src").unwrap()[0],
+        Some(("default:cobble".to_string(), 5))
+    );
+    assert_eq!(count_of(&client, "default:cobble"), 7);
+    // the same item goes on the same stack
+    client
+        .techage()
+        .put_in(grinder, "src", from, 7)
+        .await
+        .unwrap();
+    assert_eq!(count_of(&client, "default:cobble"), 0);
+
+    let machine = client.techage().take_out(grinder, "src").await.unwrap();
+    assert!(
+        machine.list("src").unwrap().iter().all(Option::is_none),
+        "{machine:?}"
+    );
+    assert_eq!(count_of(&client, "default:cobble"), 12);
+
+    let error = client
+        .techage()
+        .take_out(grinder, "fuel")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Mod(ModError::NoItem)),
+        "{error:?}"
+    );
     client.disconnect().await.unwrap();
 }
