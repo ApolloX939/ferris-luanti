@@ -801,24 +801,6 @@ impl<A: AuthProvider> Client<A> {
         I3::new(self)
     }
 
-    /// What the `logistica` mod's machines offer. See
-    /// [`mods::logistica`](crate::mods::logistica).
-    pub fn logistica(&mut self) -> crate::mods::logistica::Logistica<'_, A> {
-        crate::mods::logistica::Logistica::new(self)
-    }
-
-    /// What the `techage` modpack's machines offer. See
-    /// [`mods::techage`](crate::mods::techage).
-    pub fn techage(&mut self) -> crate::mods::techage::Techage<'_, A> {
-        crate::mods::techage::Techage::new(self)
-    }
-
-    /// What the `technic` modpack's machines offer. See
-    /// [`mods::technic`](crate::mods::technic).
-    pub fn technic(&mut self) -> crate::mods::technic::Technic<'_, A> {
-        crate::mods::technic::Technic::new(self)
-    }
-
     /// What the inventory of Skyblock: Zero offers. See
     /// [`mods::sbz_ui`](crate::mods::sbz_ui).
     pub fn sbz_ui(&mut self) -> SbzUi<'_, A> {
@@ -874,98 +856,6 @@ impl<A: AuthProvider> Client<A> {
             self.held.push_back(event);
             if changed && let Some(form) = self.session.inventory_formspec().filter(|f| done(f)) {
                 return Ok(form.to_string());
-            }
-        }
-    }
-
-    /// Reads events until the server shows a form named `formname` that
-    /// `done` accepts, and returns it. Every event read, the form included,
-    /// still comes from [`next_event`](Self::next_event). Call it after
-    /// whatever makes the server show the form.
-    pub(crate) async fn shown_form(
-        &mut self,
-        formname: &str,
-        timing: ReplyTiming,
-        done: impl Fn(&str) -> bool,
-    ) -> Result<String, ClientError> {
-        self.event_answer(timing, |event| match event {
-            Event::ShowFormspec {
-                formname: name,
-                formspec,
-            } if name == formname && done(formspec) => Some(formspec.clone()),
-            _ => None,
-        })
-        .await
-    }
-
-    /// Reads events until a chat message comes that `read` makes something
-    /// of, and returns that. Every event read, the message included, still
-    /// comes from [`next_event`](Self::next_event). Call it after whatever
-    /// makes the server answer in chat.
-    pub(crate) async fn chat_answer<T>(
-        &mut self,
-        timing: ReplyTiming,
-        read: impl Fn(&str) -> Option<T>,
-    ) -> Result<T, ClientError> {
-        self.event_answer(timing, |event| match event {
-            Event::Chat { message, .. } => read(message),
-            _ => None,
-        })
-        .await
-    }
-
-    /// Reads events until one comes that `read` makes something of, and
-    /// returns that. Every event read, that one included, still comes from
-    /// [`next_event`](Self::next_event). Call it after whatever makes the
-    /// server send the event.
-    pub(crate) async fn event_answer<T>(
-        &mut self,
-        timing: ReplyTiming,
-        read: impl Fn(&Event) -> Option<T>,
-    ) -> Result<T, ClientError> {
-        let limit = Instant::now() + timing.limit;
-        loop {
-            // reading takes what the session has already first
-            let event = timeout_at(limit, self.read_event()).await;
-            let Some(event) = event.map_err(|_| ModError::NoAnswer)?? else {
-                return Err(ModError::NoAnswer.into());
-            };
-            let found = read(&event);
-            self.held.push_back(event);
-            if let Some(found) = found {
-                return Ok(found);
-            }
-        }
-    }
-
-    /// Reads events until one comes that `matches`, then until
-    /// [`ReplyTiming::quiet`] passes with no other that does: for a change
-    /// the server may send in parts, or after an older copy of the same
-    /// thing. Every event read still comes from
-    /// [`next_event`](Self::next_event). [`ModError::NoAnswer`] if none comes
-    /// within [`ReplyTiming::limit`].
-    pub(crate) async fn settled(
-        &mut self,
-        timing: ReplyTiming,
-        matches: impl Fn(&Event) -> bool,
-    ) -> Result<(), ClientError> {
-        self.event_answer(timing, |e| matches(e).then_some(()))
-            .await?;
-        let limit = Instant::now() + timing.limit;
-        let mut quiet = Instant::now() + timing.quiet;
-        loop {
-            let Ok(event) = timeout_at(quiet.min(limit), self.read_event()).await else {
-                return Ok(());
-            };
-            let Some(event) = event? else {
-                return Err(ModError::NoAnswer.into());
-            };
-            if matches(&event) {
-                quiet = Instant::now() + timing.quiet;
-            }
-            self.held.push_back(event);
-            if Instant::now() >= limit {
-                return Ok(());
             }
         }
     }

@@ -51,7 +51,6 @@
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
 //! | Recipes and item search | [`Client::unified_inventory`] or [`Client::i3`], on servers with either mod (`i3` refuses a [`Config::formspec_version`] below 6); [`Client::sbz_ui`] on Skyblock: Zero |
 //! | Armor worn, and the totals | [`Client::armor`], on servers with `3d_armor` |
-//! | Item networks | [`Client::logistica`], on servers with `logistica` |
 //! | What attacks | [`Session::hostility`], [`Session::is_hostile_object`], [`Event::UnexplainedDamage`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
