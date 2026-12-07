@@ -19,7 +19,8 @@
 //! electricity, a coal power station with cables, accu boxes and a power
 //! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`], and its thermal
 //! energy storage in [`ta4_storage`]. Hydrogen, made by an electrolyzer and
-//! turned back into power by a fuel cell, is in [`hydrogen`].
+//! turned back into power by a fuel cell, is in [`hydrogen`], and the TA5 teleport blocks, which are paired
+//! by name, are in [`teleport`].
 
 pub mod hydrogen;
 pub mod iron_age;
@@ -28,6 +29,7 @@ pub mod ta2_power;
 pub mod ta3_power;
 pub mod ta4_power;
 pub mod ta4_storage;
+pub mod teleport;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;

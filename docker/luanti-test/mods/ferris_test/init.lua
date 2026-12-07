@@ -922,6 +922,22 @@ if core.get_modpath("techage") then
 		end,
 	})
 
+	-- Gives the player <points> techage experience points, which TA5
+	-- blocks (a teleport block's pairing, for one) ask for.
+	core.register_chatcommand("ft_ta_expoints", {
+		params = "<points>",
+		description = "Set the player's techage experience points",
+		func = function(name, param)
+			local points = tonumber(param)
+			local player = core.get_player_by_name(name)
+			if not points or not player then
+				return false, "ferris_test: no such points"
+			end
+			techage.set_expoints(player, points)
+			return true, "ferris_test: experience points set"
+		end,
+	})
+
 	-- Sets the time of day to <hour> (0 to 24), as solar modules (6 to 18)
 	-- and wind turbines (5 to 9 and 17 to 21) need it.
 	core.register_chatcommand("ft_ta_time", {

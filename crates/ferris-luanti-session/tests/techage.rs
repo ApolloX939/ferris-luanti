@@ -34,6 +34,7 @@ use ferris_luanti_session::mods::techage::ta4_power::{
     self, LinkPlan, grid_link, laser_link, solar_plant, wind_turbine,
 };
 use ferris_luanti_session::mods::techage::ta4_storage::{self, thermal_storage};
+use ferris_luanti_session::mods::techage::teleport::TELE_TUBE;
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -1286,4 +1287,67 @@ async fn live_a_ta4_grinder_runs_on_wind_power() {
         })
         .await
         .unwrap();
+}
+
+/// Gives the player `points` experience points, and waits for the test
+/// mod to say so.
+async fn expoints(client: &mut TestClient, points: u32) {
+    client
+        .send_command("ft_ta_expoints", &points.to_string())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let event = client.next_event().await.unwrap().unwrap();
+            if let Event::Chat { message, .. } = event
+                && message.starts_with("ferris_test: experience points set")
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("no word of the experience points");
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_two_teleport_blocks_are_paired_by_name() {
+    let mut client = join("tatele").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    give(&mut client, TELE_TUBE, 2).await;
+    let (near, far) = (offset(corner, 3, 0, 5), offset(corner, 7, 0, 5));
+    client
+        .build(
+            &[
+                Step::new(near, TELE_TUBE).facing(Facing::PlusZ),
+                Step::new(far, TELE_TUBE).facing(Facing::PlusZ),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+    let block = client.techage().teleport(near).unwrap();
+    assert_eq!((block.peer, block.name.as_deref()), (None, None));
+    // without the experience points the pairing says no
+    client
+        .techage()
+        .offer_teleport(far, "far")
+        .await
+        .unwrap_err();
+    expoints(&mut client, 30).await;
+    let server = client.techage().offer_teleport(far, "far").await.unwrap();
+    assert_eq!(server.name.as_deref(), Some("far"));
+    let paired = client
+        .techage()
+        .connect_teleport(near, "far")
+        .await
+        .unwrap();
+    assert_eq!(paired.peer, Some(far));
+    let other = client
+        .techage()
+        .wait_for_teleport(far, |t| t.peer.is_some())
+        .await
+        .unwrap();
+    assert_eq!(other.peer, Some(near));
 }
