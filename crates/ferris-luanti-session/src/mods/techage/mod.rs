@@ -21,10 +21,11 @@
 //! energy storage in [`ta4_storage`]. Hydrogen, made by an electrolyzer and
 //! turned back into power by a fuel cell, is in [`hydrogen`], and the TA5 teleport blocks, which are paired
 //! by name, are in [`teleport`]. Recipes for autocrafters and the
-//! recipe block are in [`recipes`].
+//! recipe block are in [`recipes`], and water from the sea into a tank in [`liquids`].
 
 pub mod hydrogen;
 pub mod iron_age;
+pub mod liquids;
 pub mod recipes;
 pub mod steam_age;
 pub mod ta2_power;

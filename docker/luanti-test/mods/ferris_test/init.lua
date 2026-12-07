@@ -956,8 +956,9 @@ if core.get_modpath("techage") then
 	-- A sea for a TA4 wind turbine, further along each time (turbines need
 	-- 14 nodes between them): techage wants the mast's 41 by 41 surroundings
 	-- to be water at y = 1 and mostly air from y = 2 to 22. In its middle is
-	-- a stone platform 13 by 5 at y = 1 to stand on; says where its middle
-	-- is.
+	-- a stone platform 19 by 5 at y = 1 to stand on (from 6 nodes before the
+	-- middle to 12 after it), and there is water at y = 0 everywhere, so that
+	-- a TA4 water inlet works at its edge; says where its middle is.
 	local OCEANS_ORIGIN = vector.new(400, 1, 0)
 	local oceans_made = 0
 
@@ -974,7 +975,8 @@ if core.get_modpath("techage") then
 				local water, air, stone = {}, {}, {}
 				for dx = -r, r do
 					for dz = -r, r do
-						local platform = math.abs(dx) <= 6 and math.abs(dz) <= 2
+						local platform = dx >= -6 and dx <= 12 and math.abs(dz) <= 2
+						table.insert(water, at:offset(dx, -1, dz))
 						table.insert(platform and stone or water, at:offset(dx, 0, dz))
 						for dy = 1, 21 do
 							table.insert(air, at:offset(dx, dy, dz))

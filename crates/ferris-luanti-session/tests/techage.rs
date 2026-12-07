@@ -27,6 +27,7 @@ use ferris_luanti_session::mods::techage::hydrogen::{self, hydrogen_line};
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
 };
+use ferris_luanti_session::mods::techage::liquids::{self, WATER_INLET, water_line};
 use ferris_luanti_session::mods::techage::recipes::{AUTOCRAFTER_TA4, RECIPE_BLOCK, autocrafter};
 use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
@@ -1149,21 +1150,29 @@ async fn live_a_laser_joins_two_grids() {
     light_lamp(&mut client, link.lamp).await;
 }
 
+/// Makes a sea with a stone platform in it, stands on the platform, and
+/// gives the platform's middle, one up.
+async fn sea(client: &mut TestClient) -> V3s16 {
+    client.send_command("ft_ta_ocean", "").await.unwrap();
+    let middle = reported(client, "ferris_test: ocean at ").await;
+    let floor = offset(middle, 0, 1, 0);
+    go_to(client, offset(floor, 0, 0, 2)).await;
+    wait_until(client, "the sea", |c| {
+        node_at(c, offset(middle, 14, 0, 4)).as_deref() == Some("default:water_source")
+            && node_at(c, offset(middle, 13, -1, 0)).as_deref() == Some("default:water_source")
+            && node_at(c, floor).as_deref() == Some("air")
+    })
+    .await;
+    floor
+}
+
 /// Makes a sea, stands the player on its platform, and builds a wind
 /// turbine there (with no lamp) that gives power to a line of cable along
 /// +x, with `cables` more cables in it than the turbine's own, and starts
 /// it. `extra` is given to the player too. Returns the end of the cable and
 /// where the turbine's rotor is.
 async fn wind_power(client: &mut TestClient, cables: u32, extra: &[(&str, u32)]) -> (V3s16, V3s16) {
-    client.send_command("ft_ta_ocean", "").await.unwrap();
-    let middle = reported(client, "ferris_test: ocean at ").await;
-    let floor = offset(middle, 0, 1, 0);
-    go_to(client, offset(floor, 0, 0, 2)).await;
-    wait_until(client, "the sea", |c| {
-        node_at(c, offset(middle, 8, 0, 4)).as_deref() == Some("default:water_source")
-            && node_at(c, floor).as_deref() == Some("air")
-    })
-    .await;
+    let floor = sea(client).await;
     client.send_command("ft_ta_time", "6").await.unwrap();
     let turbine = wind_turbine(offset(floor, -6, 0, 0));
     for (item, count) in [
@@ -1444,4 +1453,36 @@ async fn live_a_recipe_block_keeps_ten_recipes() {
         .await
         .unwrap();
     assert_eq!(still.number, Some(1));
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_water_inlet_fills_a_tank() {
+    let mut client = join("tawater").await;
+    let floor = sea(&mut client).await;
+    // the inlet is in the water, beside the platform's end
+    let inlet = offset(floor, 13, -1, 0);
+    let plan = water_line(inlet);
+    for (item, count) in [
+        (WATER_INLET, 1),
+        (ta4_storage::PIPE, 2),
+        (ta2_power::PUMP, 1),
+        (liquids::TANK_TA4, 1),
+    ] {
+        give(&mut client, item, count).await;
+    }
+    client.techage().build_water_line(&plan).await.unwrap();
+    assert!(client.techage().water_inlet(inlet).unwrap().working);
+    client.techage().switch(plan.pump, true).await.unwrap();
+    client.techage().watch(plan.tank).await.unwrap();
+    wait_until(&mut client, "water in the tank", |c| {
+        c.session()
+            .world()
+            .metadata(plan.tank)
+            .and_then(|m| liquids::tank(plan.tank, liquids::TANK_TA4, m))
+            .is_some_and(|t| t.amount() > 0)
+    })
+    .await;
+    let tank = client.techage().tank(plan.tank).unwrap();
+    assert_eq!(tank.liquid.unwrap().0, "techage:water");
 }
