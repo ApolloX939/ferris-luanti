@@ -27,8 +27,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-pub mod build;
-pub mod pickup;
+pub mod actions;
 
 use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_proto::message::DenyReason;
@@ -85,8 +84,10 @@ pub enum ClientError {
     Help(HelpError),
     /// A mod's form could not be used.
     Mod(ModError),
-    /// Building, or walking to build, stopped. See [`build`].
-    Build(build::BuildError),
+    /// Walking or wielding could not be done. See [`actions`].
+    Action(actions::ActionError),
+    /// The server did not answer in time.
+    NoAnswer,
 }
 
 impl fmt::Display for ClientError {
@@ -107,7 +108,8 @@ impl fmt::Display for ClientError {
             Self::Closed => write!(f, "the connection ended before the join finished"),
             Self::Help(e) => write!(f, "cannot list commands: {e}"),
             Self::Mod(e) => write!(f, "cannot use the mod: {e}"),
-            Self::Build(e) => write!(f, "cannot build: {e}"),
+            Self::Action(e) => write!(f, "{e}"),
+            Self::NoAnswer => f.write_str("the server did not answer in time"),
             Self::ClosedDuringJoin(reason) => {
                 write!(f, "connection closed before the join finished: {reason:?}")
             }
@@ -126,8 +128,8 @@ impl std::error::Error for ClientError {
             Self::Dig(e) => Some(e),
             Self::Help(e) => Some(e),
             Self::Mod(e) => Some(e),
-            Self::Build(e) => Some(e),
-            Self::Denied { .. } | Self::Closed => None,
+            Self::Action(e) => Some(e),
+            Self::Denied { .. } | Self::Closed | Self::NoAnswer => None,
         }
     }
 }
@@ -814,7 +816,7 @@ impl<A: AuthProvider> Client<A> {
     }
 
     /// Reads events, which are kept for [`next_event`](Self::next_event),
-    /// until the session is as `done` wants, or [`ModError::NoAnswer`] once
+    /// until the session is as `done` wants, or [`ClientError::NoAnswer`] once
     /// `limit` has passed.
     pub(crate) async fn wait_until(
         &mut self,
@@ -825,8 +827,8 @@ impl<A: AuthProvider> Client<A> {
         let limit = Instant::now() + limit;
         while !done(&self.session) {
             let read = timeout_at(limit, self.read_event()).await;
-            let Some(event) = read.map_err(|_| ModError::NoAnswer)?? else {
-                return Err(ModError::NoAnswer.into());
+            let Some(event) = read.map_err(|_| ClientError::NoAnswer)?? else {
+                return Err(ClientError::NoAnswer);
             };
             self.held.push_back(event);
         }
@@ -849,8 +851,8 @@ impl<A: AuthProvider> Client<A> {
         let limit = Instant::now() + timing.limit;
         loop {
             let read = timeout_at(limit, self.read_event()).await;
-            let Some(event) = read.map_err(|_| ModError::NoAnswer)?? else {
-                return Err(ModError::NoAnswer.into());
+            let Some(event) = read.map_err(|_| ClientError::NoAnswer)?? else {
+                return Err(ClientError::NoAnswer);
             };
             let changed = event == Event::InventoryFormspecChanged;
             self.held.push_back(event);
@@ -2219,6 +2221,55 @@ mod tests {
                 break;
             }
         }
+        server_task.await.unwrap();
+    }
+
+    /// Where the player is, and a hotbar of 8 empty slots.
+    async fn server_places(server: &mut UdpTransport) {
+        use ferris_luanti_proto::message::ToClient;
+        let list = format!(
+            "List main 8\nWidth 0\n{}EndInventoryList\n",
+            "Empty\n".repeat(8)
+        );
+        for message in [
+            ToClient::MovePlayer {
+                position: ferris_luanti_proto::wire::V3f::default(),
+                pitch: 0.0,
+                yaw: 0.0,
+            },
+            ToClient::Inventory {
+                data: format!("{list}EndInventory\n").into_bytes(),
+                skip_wield_anim: false,
+            },
+        ] {
+            server
+                .send(0, &message.encode().unwrap(), true)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_right_click_is_made_from_where_the_player_is() {
+        use ferris_luanti_proto::wire::{V3f, V3s16};
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_places(&mut server).await;
+            // TOSERVER_INTERACT, past the position reports
+            while server_recv(&mut server).await[..2] != [0x00, 0x39] {}
+            server
+        });
+        client.wait_ready().await.unwrap();
+        while client.session().hotbar_size() == 0 || client.session().player().position().is_none()
+        {
+            client.next_event().await.unwrap().expect("closed");
+        }
+
+        // far out of reach, and no map to walk on: the server is the judge
+        let far = V3s16 { x: 10, y: 0, z: 0 };
+        client.right_click(far).await.unwrap();
+        assert_eq!(client.session().player().position(), Some(V3f::default()));
         server_task.await.unwrap();
     }
 
