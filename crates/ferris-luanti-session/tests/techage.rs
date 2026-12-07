@@ -23,6 +23,7 @@ use ferris_luanti_session::client::build::{Facing, Step};
 use ferris_luanti_session::client::pickup::dropped_items_near;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
+use ferris_luanti_session::mods::techage::controllers::{MOVE_CONTROLLER, TURN_CONTROLLER};
 use ferris_luanti_session::mods::techage::furnace::{self, furnace_on_grid};
 use ferris_luanti_session::mods::techage::hydrogen::{self, hydrogen_line};
 use ferris_luanti_session::mods::techage::iron_age::{
@@ -1542,4 +1543,98 @@ async fn live_a_furnace_heater_lets_an_industrial_furnace_cook() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_move_controller_moves_blocks_up_and_back() {
+    let mut client = join("tamove").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    give(&mut client, MOVE_CONTROLLER, 1).await;
+    give(&mut client, "default:cobble", 2).await;
+    let controller = offset(corner, 2, 0, 5);
+    let blocks = [offset(corner, 6, 0, 5), offset(corner, 7, 0, 5)];
+    client
+        .build(
+            &[
+                Step::new(controller, MOVE_CONTROLLER),
+                Step::new(blocks[0], "default:cobble"),
+                Step::new(blocks[1], "default:cobble"),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+    let recorded = client
+        .techage()
+        .record_blocks(controller, &blocks, Some("0,3,0"))
+        .await
+        .unwrap();
+    assert_eq!(recorded.path.as_deref(), Some("0,3,0"));
+    let up = blocks.map(|b| offset(b, 0, 3, 0));
+    client
+        .techage()
+        .move_blocks(controller, false)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the blocks up", |c| {
+        up.iter()
+            .all(|p| node_at(c, *p).as_deref() == Some("default:cobble"))
+            && blocks
+                .iter()
+                .all(|p| node_at(c, *p).as_deref() == Some("air"))
+    })
+    .await;
+    client
+        .techage()
+        .move_blocks(controller, true)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the blocks back", |c| {
+        blocks
+            .iter()
+            .all(|p| node_at(c, *p).as_deref() == Some("default:cobble"))
+            && up.iter().all(|p| node_at(c, *p).as_deref() == Some("air"))
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_turn_controller_turns_blocks_around_the_first() {
+    let mut client = join("taturn").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    give(&mut client, TURN_CONTROLLER, 1).await;
+    give(&mut client, "default:cobble", 2).await;
+    let controller = offset(corner, 5, 0, 5);
+    let blocks = [offset(controller, 2, 0, 0), offset(controller, 3, 0, 0)];
+    client
+        .build(
+            &[
+                Step::new(controller, TURN_CONTROLLER),
+                Step::new(blocks[0], "default:cobble"),
+                Step::new(blocks[1], "default:cobble"),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+    client
+        .techage()
+        .record_blocks(controller, &blocks, None)
+        .await
+        .unwrap();
+    client
+        .techage()
+        .turn_blocks(controller, true)
+        .await
+        .unwrap();
+    // the blocks turn around the first one: the second, which was beside it
+    // along +x, is beside it along +z now
+    wait_until(&mut client, "the blocks turned", |c| {
+        node_at(c, blocks[0]).as_deref() == Some("default:cobble")
+            && node_at(c, offset(blocks[0], 0, 0, 1)).as_deref() == Some("default:cobble")
+            && node_at(c, blocks[1]).as_deref() == Some("air")
+    })
+    .await;
 }

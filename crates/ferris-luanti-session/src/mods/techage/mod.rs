@@ -22,8 +22,10 @@
 //! turned back into power by a fuel cell, is in [`hydrogen`], and the TA5 teleport blocks, which are paired
 //! by name, are in [`teleport`]. Recipes for autocrafters and the
 //! recipe block are in [`recipes`], and water from the sea into a tank in [`liquids`]. The furnace heater and the industrial furnace it
-//! heats are in [`furnace`].
+//! heats are in [`furnace`]. The TA4 move and turn controllers are in
+//! [`controllers`].
 
+pub mod controllers;
 pub mod furnace;
 pub mod hydrogen;
 pub mod iron_age;
