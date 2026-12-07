@@ -14,10 +14,12 @@
 //! pot, are in [`iron_age`]: plans the player builds with
 //! [`Client::build`](crate::client::Client::build), and readers of what they
 //! become. TA2's steam engine, which drives machines through axles, is in
-//! [`steam_age`].
+//! [`steam_age`]; the gearbox, the TA2 generator, the clutch and the winch
+//! that stores power by lifting a weight chest are in [`ta2_power`].
 
 pub mod iron_age;
 pub mod steam_age;
+pub mod ta2_power;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;

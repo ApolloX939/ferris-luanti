@@ -26,7 +26,8 @@ use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
 };
-use ferris_luanti_session::mods::techage::steam_age::steam_engine;
+use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
+use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -598,6 +599,30 @@ fn slot_of(client: &TestClient, item: &str) -> u32 {
     u32::try_from(list.items.iter().position(|s| s.name == item).unwrap()).unwrap()
 }
 
+/// Fills the boiler of the engine built to `plan` with 2 buckets of water,
+/// puts `coal` coal in its firebox, waits for steam and starts the flywheel.
+async fn start_steam_engine(client: &mut TestClient, plan: &EnginePlan, coal: u16) {
+    let boiler = client.techage().fill_boiler(plan.boiler, 2).await.unwrap();
+    assert_eq!(boiler.water, 2);
+    assert_eq!(count_of(client, "bucket:bucket_empty"), 2);
+    let from = slot_of(client, "default:coal_lump");
+    let firebox = client
+        .techage()
+        .fuel_firebox(plan.firebox, from, coal)
+        .await
+        .unwrap();
+    assert_eq!(
+        firebox.fuel.map(|(n, _)| n).as_deref(),
+        Some("default:coal_lump")
+    );
+
+    heat_boiler(client, plan.boiler).await;
+    assert!(client.techage().firebox(plan.firebox).unwrap().burning);
+
+    let flywheel = client.techage().start(plan.flywheel).await.unwrap();
+    assert_eq!(flywheel.state, Some(MachineState::Running));
+}
+
 #[tokio::test]
 #[ignore = "needs the techage server from docker/mods-test"]
 async fn live_the_player_builds_a_steam_engine_that_drives_a_grinder() {
@@ -627,37 +652,7 @@ async fn live_the_player_builds_a_steam_engine_that_drives_a_grinder() {
         assert!(placed.starts_with(expected), "{step:?} {placed}");
     }
 
-    let boiler = client.techage().fill_boiler(plan.boiler, 2).await.unwrap();
-    assert_eq!(boiler.water, 2);
-    assert_eq!(count_of(&client, "bucket:bucket_empty"), 2);
-    let coal = slot_of(&client, "default:coal_lump");
-    let firebox = client
-        .techage()
-        .fuel_firebox(plan.firebox, coal, 5)
-        .await
-        .unwrap();
-    assert_eq!(
-        firebox.fuel.map(|(n, _)| n).as_deref(),
-        Some("default:coal_lump")
-    );
-
-    // the water heats 10 degrees every 4 seconds, and steam comes above 80
-    client.techage().watch(plan.boiler).await.unwrap();
-    timeout(Duration::from_secs(60), async {
-        while client
-            .techage()
-            .boiler(plan.boiler)
-            .is_none_or(|b| b.temperature < 90)
-        {
-            client.next_event().await.unwrap().unwrap();
-        }
-    })
-    .await
-    .expect("the boiler heats up");
-    assert!(client.techage().firebox(plan.firebox).unwrap().burning);
-
-    let flywheel = client.techage().start(plan.flywheel).await.unwrap();
-    assert_eq!(flywheel.state, Some(MachineState::Running));
+    start_steam_engine(&mut client, &plan, 5).await;
     // the grinder finds the axles' power within a few cycles
     client.techage().start(plan.machine).await.unwrap();
     let grinder = client
@@ -702,4 +697,96 @@ async fn live_the_player_builds_a_steam_engine_that_drives_a_grinder() {
         .await
         .unwrap();
     assert_eq!(flywheel.state, Some(MachineState::Running));
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_generator_and_a_winch_on_a_gearbox() {
+    let mut client = join("tapower").await;
+    let corner = on_a_floor(&mut client, 9, 9).await;
+    let engine = steam_engine(offset(corner, 1, 0, 5), 1, ta2_power::GEARBOX);
+    let branches = gearbox_branches(engine.machine);
+    for (item, count) in [
+        ("techage:firebox", 1),
+        ("techage:boiler1", 1),
+        ("techage:boiler2", 1),
+        ("techage:cylinder", 1),
+        ("techage:flywheel", 1),
+        ("techage:steam_pipeS", 6),
+        ("techage:axle", 5),
+        (ta2_power::GEARBOX, 1),
+        (ta2_power::GENERATOR, 1),
+        (ta2_power::CABLE, 1),
+        (ta2_power::LAMP, 1),
+        (ta2_power::WEIGHT_CHEST, 1),
+        (ta2_power::CLUTCH, 1),
+        (ta2_power::WINCH, 1),
+        ("bucket:bucket_water", 2),
+        ("default:coal_lump", 10),
+        ("default:cobble", 33),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client.techage().build_steam_engine(&engine).await.unwrap();
+    client
+        .techage()
+        .build_gearbox_branches(&branches)
+        .await
+        .unwrap();
+    for step in engine.build.iter().chain(&branches.build) {
+        let placed = node_at(&client, step.at).unwrap();
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+    let cobble = slot_of(&client, "default:cobble");
+    let chest = client
+        .techage()
+        .load_weight_chest(branches.chest, cobble, 33)
+        .await
+        .unwrap();
+    assert_eq!(chest.load(), 33);
+
+    start_steam_engine(&mut client, &engine, 10).await;
+    wait_until(&mut client, "the gearbox and generator to turn", |c| {
+        let on = |at| node_at(c, at).as_deref().and_then(ta2_power::is_on);
+        on(branches.gearbox) == Some(true) && on(branches.generator) == Some(true)
+    })
+    .await;
+    // the generator gives power once its buffer has filled
+    let mut tries = 0;
+    while let Err(e) = client.techage().switch(branches.lamp, true).await {
+        tries += 1;
+        assert!(tries < 5, "the lamp stays off: {e:?}");
+    }
+
+    // the clutch is parted, so the winch has no power to lift the chest
+    assert!(client.techage().weight_chest(branches.chest).is_some());
+    client
+        .techage()
+        .switch(branches.clutch, true)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the winch to lift the chest", |c| {
+        node_at(c, branches.chest).as_deref() == Some("air")
+    })
+    .await;
+}
+
+/// Waits, with the boiler at `boiler` open, until it is hotter than 80
+/// degrees, so it makes steam.
+async fn heat_boiler(client: &mut TestClient, boiler: V3s16) {
+    // the water heats 10 degrees every 4 seconds
+    client.techage().watch(boiler).await.unwrap();
+    timeout(Duration::from_secs(60), async {
+        while client
+            .techage()
+            .boiler(boiler)
+            .is_none_or(|b| b.temperature < 90)
+        {
+            client.next_event().await.unwrap().unwrap();
+        }
+    })
+    .await
+    .expect("the boiler heats up");
 }
