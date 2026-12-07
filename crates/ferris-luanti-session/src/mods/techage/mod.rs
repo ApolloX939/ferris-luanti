@@ -20,10 +20,12 @@
 //! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`], and its thermal
 //! energy storage in [`ta4_storage`]. Hydrogen, made by an electrolyzer and
 //! turned back into power by a fuel cell, is in [`hydrogen`], and the TA5 teleport blocks, which are paired
-//! by name, are in [`teleport`].
+//! by name, are in [`teleport`]. Recipes for autocrafters and the
+//! recipe block are in [`recipes`].
 
 pub mod hydrogen;
 pub mod iron_age;
+pub mod recipes;
 pub mod steam_age;
 pub mod ta2_power;
 pub mod ta3_power;
@@ -380,12 +382,29 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
         from: u32,
         count: u16,
     ) -> Result<(), ClientError> {
+        self.move_in_to(pos, list, from, None, count).await
+    }
+
+    /// [`move_in`](Self::move_in) into slot `at` of the list, or its first
+    /// slot that will do if `at` is `None`.
+    async fn move_in_to(
+        &mut self,
+        pos: V3s16,
+        list: &str,
+        from: u32,
+        at: Option<usize>,
+        count: u16,
+    ) -> Result<(), ClientError> {
         let slots = self.node_list(pos, list).ok_or(ModError::NoItem)?;
         let stack = self.main_stack(from)?;
-        let to = slots
-            .iter()
-            .position(|s| s.as_ref().is_none_or(|(name, _)| *name == stack.name))
-            .ok_or(ModError::NotEmpty)?;
+        let to = match at {
+            Some(i) if i < slots.len() => i,
+            Some(_) => return Err(ModError::NoItem.into()),
+            None => slots
+                .iter()
+                .position(|s| s.as_ref().is_none_or(|(name, _)| *name == stack.name))
+                .ok_or(ModError::NotEmpty)?,
+        };
         let before = slots[to].clone();
         let action = InventoryAction::Move {
             count: count.min(stack.count),

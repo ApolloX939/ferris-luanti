@@ -27,6 +27,7 @@ use ferris_luanti_session::mods::techage::hydrogen::{self, hydrogen_line};
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
 };
+use ferris_luanti_session::mods::techage::recipes::{AUTOCRAFTER_TA4, RECIPE_BLOCK, autocrafter};
 use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
 use ferris_luanti_session::mods::techage::ta3_power::{self, power_grid, power_station};
@@ -1350,4 +1351,97 @@ async fn live_two_teleport_blocks_are_paired_by_name() {
         .await
         .unwrap();
     assert_eq!(other.peer, Some(near));
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_ta4_autocrafter_crafts_to_its_recipe() {
+    let mut client = join("tacrafter").await;
+    let (end, _) = wind_power(&mut client, 0, &[(AUTOCRAFTER_TA4, 1), ("default:wood", 8)]).await;
+    let crafter = V3s16 {
+        x: end.x + 1,
+        ..end
+    };
+    client
+        .build(
+            &[Step::new(crafter, AUTOCRAFTER_TA4).facing(Facing::PlusX)],
+            &[],
+        )
+        .await
+        .unwrap();
+    // one plank makes four sticks
+    let recipe = client
+        .techage()
+        .set_autocrafter_recipe(crafter, &[Some("default:wood")])
+        .await
+        .unwrap();
+    assert_eq!(recipe.grid[0], Some(("default:wood".to_string(), 1)));
+    wait_until(&mut client, "the sticks as the output", |c| {
+        c.session()
+            .world()
+            .metadata(crafter)
+            .and_then(|m| autocrafter(crafter, AUTOCRAFTER_TA4, m))
+            .is_some_and(|r| r.output == Some(("default:stick".to_string(), 4)))
+    })
+    .await;
+    let from = slot_of(&client, "default:wood");
+    client
+        .techage()
+        .put_in(crafter, "src", from, 8)
+        .await
+        .unwrap();
+    client.techage().start(crafter).await.unwrap();
+    client
+        .techage()
+        .wait_for_machine(crafter, Duration::from_secs(60), |m| {
+            m.list("dst")
+                .is_some_and(|l| l.iter().flatten().any(|(n, _)| n == "default:stick"))
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_recipe_block_keeps_ten_recipes() {
+    let mut client = join("tarecipes").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    give(&mut client, RECIPE_BLOCK, 1).await;
+    give(&mut client, "default:wood", 1).await;
+    let block = offset(corner, 4, 0, 4);
+    client
+        .build(&[Step::new(block, RECIPE_BLOCK)], &[])
+        .await
+        .unwrap();
+    let first = client.techage().recipe_block(block).unwrap();
+    assert_eq!((first.number, first.output), (Some(1), None));
+    let wood = Some("default:wood");
+    let set = client
+        .techage()
+        .set_recipe_block(block, &[wood, None, None, wood])
+        .await
+        .unwrap();
+    assert_eq!(set.grid[3], Some(("default:wood".to_string(), 1)));
+    // the next recipe is empty, and the first is there again after
+    let second = client
+        .techage()
+        .turn_recipe_block(block, true)
+        .await
+        .unwrap();
+    assert_eq!(second.number, Some(2));
+    assert!(second.grid.iter().all(Option::is_none));
+    let back = client
+        .techage()
+        .turn_recipe_block(block, false)
+        .await
+        .unwrap();
+    assert_eq!(back.number, Some(1));
+    assert_eq!(back.grid[0], Some(("default:wood".to_string(), 1)));
+    // there is no recipe before the first
+    let still = client
+        .techage()
+        .turn_recipe_block(block, false)
+        .await
+        .unwrap();
+    assert_eq!(still.number, Some(1));
 }
