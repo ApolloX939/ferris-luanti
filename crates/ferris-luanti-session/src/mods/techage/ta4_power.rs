@@ -16,8 +16,17 @@
 //! mast's 41 by 41 surroundings must be water at y = 1 and mostly air from
 //! y = 2 to 22, with no other turbine within 13 nodes.
 //!
+//! An isolation transformer or an electric meter joins two grids: placed in
+//! a line of cable, it passes power between the cable on its left and the
+//! one on its right once started with its form's button. A laser does
+//! without a cable between: an emitter, placed looking along the line, and
+//! a receiver some nodes on, placed looking back at it, with only air
+//! between, join their grids by themselves.
+//!
 //! [`solar_plant`] plans a row of solar units with an inverter and a lamp,
-//! and [`wind_turbine`] a turbine on a short mast with a lamp.
+//! [`wind_turbine`] a turbine on a short mast with a lamp, and
+//! [`grid_link`] and [`laser_link`] a second grid with a lamp beyond a
+//! grid's end.
 
 use ferris_luanti_proto::formspec::Formspec;
 use ferris_luanti_proto::nodemeta::NodeMetadata;
@@ -59,6 +68,20 @@ pub const NACELLE: &str = "techage:ta4_wind_turbine_nacelle";
 
 /// The signal lamp that may go on top of the rotor, for show.
 pub const SIGNAL_LAMP: &str = "techage:rotor_signal_lamp_off";
+
+/// An isolation transformer, a machine with a start/stop button, that joins
+/// the grids on its left and right.
+pub const TRANSFORMER: &str = "techage:ta4_transformer";
+
+/// An electric meter: the same, but it counts what it passes on.
+pub const ELECTRIC_METER: &str = "techage:ta4_electricmeter";
+
+/// The laser beam emitter, which sends along the way it is placed looking.
+pub const LASER_EMITTER: &str = "techage:ta4_laser_emitter";
+
+/// The laser beam receiver, which takes the beam on the side it is placed
+/// looking at.
+pub const LASER_RECEIVER: &str = "techage:ta4_laser_receiver";
 
 /// What a solar inverter's form shows. Techage only keeps it up to date
 /// while a player has the form open ([`Techage::watch`]).
@@ -176,7 +199,76 @@ pub fn wind_turbine(foot: V3s16) -> WindPlan {
     WindPlan { rotor, lamp, build }
 }
 
+/// A second grid joined on beyond the end of a first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkPlan {
+    /// Where the transformer, meter or laser emitter goes.
+    pub device: V3s16,
+    /// Where the lamp on the far grid goes.
+    pub lamp: V3s16,
+    /// In order: the device (and for a laser the receiver on, with air
+    /// between), the cable after it, and the lamp.
+    pub build: Vec<Step>,
+}
+
+/// The plan of a grid beyond `end`, the last node of a line of cable on the
+/// floor along +x: a transformer or meter (`device`) next to it, a cable and
+/// a lamp.
+pub fn grid_link(end: V3s16, device: &str) -> LinkPlan {
+    let at = |dx: i16| V3s16 {
+        x: end.x + dx,
+        ..end
+    };
+    LinkPlan {
+        device: at(1),
+        lamp: at(3),
+        build: vec![
+            Step::new(at(1), device).facing(Facing::PlusZ),
+            Step::new(at(2), CABLE),
+            Step::new(at(3), LAMP),
+        ],
+    }
+}
+
+/// The plan of a grid beyond `end` by laser: the emitter next to it,
+/// looking along +x, the receiver `gap` nodes of air on, looking back, a
+/// cable and a lamp.
+pub fn laser_link(end: V3s16, gap: u8) -> LinkPlan {
+    let at = |dx: i16| V3s16 {
+        x: end.x + dx,
+        ..end
+    };
+    let gap = i16::from(gap);
+    LinkPlan {
+        device: at(1),
+        lamp: at(gap + 4),
+        build: vec![
+            Step::new(at(1), LASER_EMITTER).facing(Facing::PlusX),
+            Step::new(at(gap + 2), LASER_RECEIVER).facing(Facing::MinusX),
+            Step::new(at(gap + 3), CABLE),
+            Step::new(at(gap + 4), LAMP),
+        ],
+    }
+}
+
+/// What a transformer's or meter's form shows of the power it moves.
+/// `None` until it has a form.
+pub fn link_power(_pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Power> {
+    if name != TRANSFORMER && name != ELECTRIC_METER {
+        return None;
+    }
+    let bars = bars(&Formspec::parse(field(metadata, "formspec")?).elements);
+    bar_power(&bars, "Power")
+}
+
 impl<A: AuthProvider> Techage<'_, A> {
+    /// The power the transformer or meter at `pos` moves, as its form shows
+    /// it. `None` if the client has none there, or it has no form yet.
+    #[must_use]
+    pub fn link_power(&self, pos: V3s16) -> Option<Power> {
+        read_in(self.client.session(), pos, link_power)
+    }
+
     /// The solar inverter at `pos`. `None` if the client has none there, or
     /// it has no form yet.
     #[must_use]
@@ -263,6 +355,40 @@ mod tests {
             }
         );
         assert_eq!(steps.last().unwrap().item, LAMP);
+    }
+
+    #[test]
+    fn a_second_grid_is_joined_by_a_device_or_a_laser() {
+        let link = grid_link(AT, TRANSFORMER);
+        assert_eq!(link.device, V3s16 { x: AT.x + 1, ..AT });
+        assert_eq!(link.lamp, V3s16 { x: AT.x + 3, ..AT });
+        assert_eq!(link.build.len(), 3);
+        let laser = laser_link(AT, 5);
+        let at = |dx: i16| V3s16 { x: AT.x + dx, ..AT };
+        // the receiver is 5 nodes of air on from the emitter, and looks back
+        assert_eq!(laser.build[0].at, at(1));
+        assert_eq!(laser.build[1].at, at(7));
+        assert_eq!(laser.build[0].facing, Some(Facing::PlusX));
+        assert_eq!(laser.build[1].facing, Some(Facing::MinusX));
+        assert_eq!(laser.lamp, at(9));
+    }
+
+    #[test]
+    fn a_transformers_power_is_read_from_its_form() {
+        let form = "size[10,6]label[0.2,-0.1;TA4 Isolation Transformer]            container[2.5,0.7]box[0,0;2.3,3.3;#395c74]label[0.2,0;Power]            label[0.7,0.4;100 ku]image[0,0.5;1,3;x.png]label[0.7,2.0;7 ku]container_end[]";
+        let mut metadata = NodeMetadata::default();
+        metadata
+            .fields
+            .insert("formspec".into(), form.as_bytes().to_vec());
+        let read = link_power(AT, TRANSFORMER, &metadata).unwrap();
+        assert_eq!(
+            read,
+            Power {
+                current: 7,
+                max: 100
+            }
+        );
+        assert!(link_power(AT, INVERTER, &metadata).is_none());
     }
 
     #[test]

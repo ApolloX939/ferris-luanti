@@ -29,7 +29,9 @@ use ferris_luanti_session::mods::techage::iron_age::{
 use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
 use ferris_luanti_session::mods::techage::ta3_power::{self, power_grid, power_station};
-use ferris_luanti_session::mods::techage::ta4_power::{self, solar_plant, wind_turbine};
+use ferris_luanti_session::mods::techage::ta4_power::{
+    self, LinkPlan, grid_link, laser_link, solar_plant, wind_turbine,
+};
 use ferris_luanti_session::mods::techage::ta4_storage::{self, thermal_storage};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
@@ -1034,4 +1036,112 @@ async fn live_the_player_builds_a_thermal_storage() {
     );
     let storage = client.techage().exchanger(plan.exchanger).unwrap();
     assert!(storage.capacity >= 22, "{storage:?}");
+}
+
+/// Builds a solar plant with `units` units on the floor at `corner` (with
+/// no lamp), starts its inverter, and builds the second grid `link` plans
+/// beyond it. Returns the plan.
+async fn solar_then_link(
+    client: &mut TestClient,
+    corner: V3s16,
+    first_x: i16,
+    units: u8,
+    link: impl Fn(V3s16) -> LinkPlan,
+    extra: &[(&str, u32)],
+) -> LinkPlan {
+    client.send_command("ft_ta_time", "12").await.unwrap();
+    let plan = solar_plant(offset(corner, first_x, 0, 5), units);
+    let end = plan.build[plan.build.len() - 2].at;
+    let link = link(end);
+    for (item, count) in [
+        (ta4_power::SOLAR_CARRIER, u32::from(units)),
+        (ta4_power::SOLAR_MODULE, u32::from(units) * 2),
+        (ta4_power::LOW_POWER_CABLE, 2),
+        (ta4_power::INVERTER, 1),
+        (ta2_power::CABLE, 2),
+        (ta2_power::LAMP, 1),
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
+        give(client, item, count).await;
+    }
+    client
+        .build(&plan.build[..plan.build.len() - 1], &[])
+        .await
+        .unwrap();
+    client.techage().watch(plan.inverter).await.unwrap();
+    wait_until(client, "the inverter to have solar power", |c| {
+        let Some(name) = node_at(c, plan.inverter) else {
+            return false;
+        };
+        c.session()
+            .world()
+            .metadata(plan.inverter)
+            .and_then(|m| ta4_power::inverter(plan.inverter, &name, m))
+            .is_some_and(|i| i.dc.current > 0)
+    })
+    .await;
+    client.techage().start(plan.inverter).await.unwrap();
+    client.build(&link.build, &[]).await.unwrap();
+    link
+}
+
+/// Switches the lamp at `lamp` on, trying again while the power has not
+/// come through yet.
+async fn light_lamp(client: &mut TestClient, lamp: V3s16) {
+    let mut tries = 0;
+    while let Err(e) = client.techage().switch(lamp, true).await {
+        tries += 1;
+        assert!(tries < 8, "the lamp stays off: {e:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_transformer_and_a_meter_join_two_grids() {
+    for (tag, device) in [
+        ("tatrans", ta4_power::TRANSFORMER),
+        ("tameter", ta4_power::ELECTRIC_METER),
+    ] {
+        let mut client = join(tag).await;
+        let corner = on_a_floor(&mut client, 9, 9).await;
+        let link = solar_then_link(
+            &mut client,
+            corner,
+            1,
+            3,
+            |end| grid_link(end, device),
+            &[(device, 1)],
+        )
+        .await;
+        let running = client.techage().start(link.device).await.unwrap();
+        assert_eq!(running.state, Some(MachineState::Running), "{device}");
+        light_lamp(&mut client, link.lamp).await;
+        client.techage().watch(link.device).await.unwrap();
+        assert!(
+            client.techage().link_power(link.device).is_some(),
+            "{device}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_laser_joins_two_grids() {
+    let mut client = join("talaser").await;
+    let corner = on_a_floor(&mut client, 9, 9).await;
+    let link = solar_then_link(
+        &mut client,
+        corner,
+        1,
+        1,
+        |end| laser_link(end, 2),
+        &[
+            (ta4_power::LASER_EMITTER, 1),
+            (ta4_power::LASER_RECEIVER, 1),
+        ],
+    )
+    .await;
+    light_lamp(&mut client, link.lamp).await;
 }
