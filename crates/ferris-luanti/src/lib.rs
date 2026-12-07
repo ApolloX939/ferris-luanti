@@ -49,8 +49,6 @@
 //! | The map and other players | [`world::World`]: nodes, [`world::ActiveObject`]s, the player list |
 //! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
-//! | Recipes and item search | [`Client::unified_inventory`] or [`Client::i3`], on servers with either mod (`i3` refuses a [`Config::formspec_version`] below 6); [`Client::sbz_ui`] on Skyblock: Zero |
-//! | Armor worn, and the totals | [`Client::armor`], on servers with `3d_armor` |
 //! | What attacks | [`Session::hostility`], [`Session::is_hostile_object`], [`Event::UnexplainedDamage`] |
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
@@ -100,7 +98,7 @@ pub use ferris_luanti_proto as proto;
 pub use ferris_luanti_session::client::{self, Client, ClientError};
 pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaPolicy, Session};
 pub use ferris_luanti_session::{
-    command, hostility, media_cache, mods, net, path, physics, player, reconnect, srp, world,
+    command, hostility, media_cache, net, path, physics, player, reconnect, srp, world,
 };
 /// Long-term memory (the `storage` feature).
 #[cfg(feature = "storage")]
@@ -120,7 +118,6 @@ pub mod prelude {
         CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
     };
     pub use ferris_luanti_session::hostility::{Hostility, Subject, Verdict};
-    pub use ferris_luanti_session::mods::{Ingredient, ModError, Recipe};
     pub use ferris_luanti_session::path::PathOptions;
     pub use ferris_luanti_session::physics::{Hazard, WalkInput};
     pub use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};

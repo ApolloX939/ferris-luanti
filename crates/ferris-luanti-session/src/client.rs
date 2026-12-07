@@ -40,11 +40,6 @@ use crate::command::{
 };
 use crate::hostility::Hostility;
 use crate::http_media::{self, Msg};
-use crate::mods::ModError;
-use crate::mods::armor::Armor;
-use crate::mods::i3::I3;
-use crate::mods::sbz_ui::SbzUi;
-use crate::mods::unified_inventory::UnifiedInventory;
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
 use crate::session::{
@@ -82,8 +77,6 @@ pub enum ClientError {
     Closed,
     /// The command list could not be read.
     Help(HelpError),
-    /// A mod's form could not be used.
-    Mod(ModError),
     /// Walking or wielding could not be done. See [`actions`].
     Action(actions::ActionError),
     /// The server did not answer in time.
@@ -107,7 +100,6 @@ impl fmt::Display for ClientError {
             ),
             Self::Closed => write!(f, "the connection ended before the join finished"),
             Self::Help(e) => write!(f, "cannot list commands: {e}"),
-            Self::Mod(e) => write!(f, "cannot use the mod: {e}"),
             Self::Action(e) => write!(f, "{e}"),
             Self::NoAnswer => f.write_str("the server did not answer in time"),
             Self::ClosedDuringJoin(reason) => {
@@ -127,7 +119,6 @@ impl std::error::Error for ClientError {
             Self::Interact(e) => Some(e),
             Self::Dig(e) => Some(e),
             Self::Help(e) => Some(e),
-            Self::Mod(e) => Some(e),
             Self::Action(e) => Some(e),
             Self::Denied { .. } | Self::Closed | Self::NoAnswer => None,
         }
@@ -149,12 +140,6 @@ impl From<ChatError> for ClientError {
 impl From<InteractError> for ClientError {
     fn from(e: InteractError) -> Self {
         Self::Interact(e)
-    }
-}
-
-impl From<ModError> for ClientError {
-    fn from(e: ModError) -> Self {
-        Self::Mod(e)
     }
 }
 
@@ -790,31 +775,6 @@ impl<A: AuthProvider> Client<A> {
         Ok(commands)
     }
 
-    /// What the `unified_inventory` mod offers. See
-    /// [`mods::unified_inventory`](crate::mods::unified_inventory).
-    pub fn unified_inventory(&mut self) -> UnifiedInventory<'_, A> {
-        UnifiedInventory::new(self)
-    }
-
-    /// What the `i3` mod offers. See [`mods::i3`](crate::mods::i3). The
-    /// server only shows its forms to a client that reads formspec version 6
-    /// or newer, which [`Config::formspec_version`] is unless set lower.
-    pub fn i3(&mut self) -> I3<'_, A> {
-        I3::new(self)
-    }
-
-    /// What the inventory of Skyblock: Zero offers. See
-    /// [`mods::sbz_ui`](crate::mods::sbz_ui).
-    pub fn sbz_ui(&mut self) -> SbzUi<'_, A> {
-        SbzUi::new(self)
-    }
-
-    /// What the `3d_armor` mod offers. See
-    /// [`mods::armor`](crate::mods::armor).
-    pub fn armor(&mut self) -> Armor<'_, A> {
-        Armor::new(self)
-    }
-
     /// Reads events, which are kept for [`next_event`](Self::next_event),
     /// until the session is as `done` wants, or [`ClientError::NoAnswer`] once
     /// `limit` has passed.
@@ -833,54 +793,6 @@ impl<A: AuthProvider> Client<A> {
             self.held.push_back(event);
         }
         Ok(())
-    }
-
-    /// The inventory form once `done` accepts it: as it is, or after
-    /// answering it with `fields` and waiting for the server's new one.
-    pub(crate) async fn inventory_form_after(
-        &mut self,
-        fields: &[(&str, &str)],
-        timing: ReplyTiming,
-        done: impl Fn(&str) -> bool,
-    ) -> Result<String, ClientError> {
-        self.hold_waiting_events();
-        if let Some(form) = self.session.inventory_formspec().filter(|f| done(f)) {
-            return Ok(form.to_string());
-        }
-        self.send_inventory_fields(fields).await?;
-        let limit = Instant::now() + timing.limit;
-        loop {
-            let read = timeout_at(limit, self.read_event()).await;
-            let Some(event) = read.map_err(|_| ClientError::NoAnswer)?? else {
-                return Err(ClientError::NoAnswer);
-            };
-            let changed = event == Event::InventoryFormspecChanged;
-            self.held.push_back(event);
-            if changed && let Some(form) = self.session.inventory_formspec().filter(|f| done(f)) {
-                return Ok(form.to_string());
-            }
-        }
-    }
-
-    /// Answers the inventory form.
-    pub(crate) async fn send_inventory_fields(
-        &mut self,
-        fields: &[(&str, &str)],
-    ) -> Result<(), ClientError> {
-        let fields = fields
-            .iter()
-            .map(|&(name, value)| (name.to_string(), value.to_string()))
-            .collect();
-        self.send_form_fields("", &Submission { fields }).await
-    }
-
-    /// Gives an event the client makes itself to the observer, and holds it
-    /// for [`next_event`](Self::next_event).
-    pub(crate) fn announce(&mut self, event: Event) {
-        if let Some(observer) = self.observer.as_mut() {
-            (observer.0)(&self.session, &event);
-        }
-        self.held.push_back(event);
     }
 
     /// Moves the events the session already has out of the way.
@@ -1208,7 +1120,6 @@ impl<A: AuthProvider> Client<A> {
 mod tests {
     use super::*;
     use crate::command::CommandFailure;
-    use crate::mods::ModError;
     use crate::session::{AuthError, Mechanism};
     use ferris_luanti_proto::message::{LoginBase, ToServer};
     use std::time::Duration;
@@ -2029,143 +1940,6 @@ mod tests {
             }
         }
         assert_eq!(*seen.lock().unwrap(), [(State::Ready, "noted".to_string())]);
-        server_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn searching_the_inventory_mod_reads_every_page() {
-        use ferris_luanti_proto::message::ToClient;
-        // page `n` of 2 of a search for "pick", with one item on it
-        fn page(n: u32, item: &str) -> Vec<u8> {
-            let formspec = format!(
-                "label[0,0;Filter: pick]image_button[0,1;1,1;x.png;searchbutton;]\
-                 image_button[0,2;1,1;;page_number;Page: {n} of 2;false;false;]\
-                 item_image_button[0,3;1,1;{item};item_button_{item};]"
-            );
-            ToClient::InventoryFormspec(formspec).encode().unwrap()
-        }
-        let (mut client, mut server) = pair().await;
-        let server_task = tokio::spawn(async move {
-            serve_join(&mut server).await;
-            let start =
-                ToClient::InventoryFormspec("image_button[0,1;1,1;x.png;searchbutton;]".into());
-            server
-                .send(0, &start.encode().unwrap(), true)
-                .await
-                .unwrap();
-            server_says(&mut server, "ready to search").await;
-            let (formname, fields) = server_gets_fields(&mut server).await;
-            assert_eq!(formname, "");
-            assert_eq!(fields[0], ("searchbox".into(), "pick".into()));
-            assert_eq!(fields[1].0, "searchbutton");
-            server.send(0, &page(1, "stone"), true).await.unwrap();
-            let (_, fields) = server_gets_fields(&mut server).await;
-            assert_eq!(fields[0].0, "forward1");
-            server.send(0, &page(2, "wood"), true).await.unwrap();
-        });
-        client.wait_ready().await.unwrap();
-        while !matches!(client.next_event().await.unwrap(), Some(Event::Chat { .. })) {}
-
-        let found = client
-            .unified_inventory()
-            .search_items("pick", quick())
-            .await
-            .unwrap();
-        assert_eq!(found, ["stone", "wood"]);
-        server_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_server_without_the_inventory_mod_is_told_apart() {
-        let (mut client, mut server) = pair().await;
-        let server_task = tokio::spawn(async move {
-            serve_join(&mut server).await;
-            server
-        });
-        client.wait_ready().await.unwrap();
-        let error = client
-            .unified_inventory()
-            .search_items("pick", quick())
-            .await
-            .unwrap_err();
-        assert!(matches!(error, ClientError::Mod(ModError::NotAvailable)));
-        server_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_craft_page_without_the_plus_buttons_is_told_apart() {
-        use ferris_luanti_proto::message::ToClient;
-        let (mut client, mut server) = pair().await;
-        let server_task = tokio::spawn(async move {
-            serve_join(&mut server).await;
-            // the inventory mod's craft page alone
-            let page = ToClient::InventoryFormspec(
-                "list[current_player;craft;0,0;3,3;]image_button[0,1;1,1;x.png;searchbutton;]"
-                    .into(),
-            );
-            server.send(0, &page.encode().unwrap(), true).await.unwrap();
-            server_says(&mut server, "go").await;
-            server
-        });
-        client.wait_ready().await.unwrap();
-        while !matches!(client.next_event().await.unwrap(), Some(Event::Chat { .. })) {}
-        let error = client
-            .unified_inventory()
-            .craft_all(quick())
-            .await
-            .unwrap_err();
-        assert!(matches!(error, ClientError::Mod(ModError::NotAvailable)));
-        server_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn recipes_that_are_read_are_announced_and_usages_are_not() {
-        use ferris_luanti_proto::message::ToClient;
-        fn page(role: &str) -> Vec<u8> {
-            let formspec = format!(
-                "image_button[0,1;1,1;x.png;searchbutton;]label[0,0;Crafting Guide]\
-                 image[7,1;1,1;ui_crafting_arrow.png]\
-                 textarea[0,0;9,1;;{role}: Stick (default:stick);]\
-                 item_image_button[8,1;1,1;default:stick 4;81_item_button_default_58_stick;]\
-                 textarea[7,2;3,1;;;Crafting]\
-                 item_image_button[5,1;1,1;default:wood;51_item_button_group_58_wood;G]"
-            );
-            ToClient::InventoryFormspec(formspec).encode().unwrap()
-        }
-        let (mut client, mut server) = pair().await;
-        let server_task = tokio::spawn(async move {
-            serve_join(&mut server).await;
-            server.send(0, &page("Result"), true).await.unwrap();
-            server_says(&mut server, "go").await;
-            // the usages: the page is turned round
-            server_gets_fields(&mut server).await;
-            server.send(0, &page("Ingredient"), true).await.unwrap();
-        });
-        let announced = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let into = announced.clone();
-        client.set_observer(move |_, event| {
-            if let Event::RecipesRead { item, recipes } = event {
-                into.lock().unwrap().push((item.clone(), recipes.len()));
-            }
-        });
-        client.wait_ready().await.unwrap();
-        while !matches!(client.next_event().await.unwrap(), Some(Event::Chat { .. })) {}
-
-        let mut inventory = client.unified_inventory();
-        let recipes = inventory.recipes("default:stick", quick()).await.unwrap();
-        inventory.usages("default:stick", quick()).await.unwrap();
-        assert_eq!(
-            *announced.lock().unwrap(),
-            [("default:stick".to_string(), 1)]
-        );
-        loop {
-            if let Some(Event::RecipesRead { recipes: read, .. }) =
-                client.next_event().await.unwrap()
-            {
-                assert_eq!(read, recipes);
-                break;
-            }
-        }
         server_task.await.unwrap();
     }
 

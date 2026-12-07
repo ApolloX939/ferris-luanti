@@ -25,8 +25,8 @@
 //! # }
 //! ```
 //!
-//! Map blocks (with their inventories), the blame for hits, and recipes as
-//! they are read from a crafting guide are recorded. A block that changes
+//! Map blocks (with their inventories) and the blame for hits are
+//! recorded. A block that changes
 //! is written at most once in
 //! [`save_changes_every`](Recorder::save_changes_every), whatever the number
 //! of changes, or when the client forgets it or [`Client::disconnect`]s, if
@@ -47,7 +47,6 @@ use std::time::{Duration, SystemTime};
 use ferris_luanti_proto::map::block_pos_of;
 use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::hostility::{Subject, Verdict};
-use ferris_luanti_session::mods::Recipe;
 use ferris_luanti_session::session::{AuthProvider, Event, Session};
 use ferris_luanti_session::world::World;
 use tokio::sync::{mpsc, oneshot};
@@ -187,7 +186,6 @@ enum Change {
     Block(V3s16, Box<StoredBlock>),
     Touch(Vec<V3s16>, u64),
     Blame(Subject, f32),
-    Recipes(String, Vec<Recipe>, u64),
     Flush(oneshot::Sender<Result<(), StorageError>>),
 }
 
@@ -197,15 +195,11 @@ struct Pending {
     blocks: HashMap<V3s16, StoredBlock>,
     touched: HashMap<V3s16, u64>,
     blame: Vec<(Subject, f32)>,
-    recipes: HashMap<String, (Vec<Recipe>, u64)>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-            && self.touched.is_empty()
-            && self.blame.is_empty()
-            && self.recipes.is_empty()
+        self.blocks.is_empty() && self.touched.is_empty() && self.blame.is_empty()
     }
 
     async fn write(&mut self, memory: &Memory) -> Result<(), StorageError> {
@@ -224,9 +218,6 @@ impl Pending {
         }
         for (subject, share) in pending.blame {
             memory.add_blame(&subject, share).await?;
-        }
-        for (item, (recipes, seen)) in pending.recipes {
-            memory.put_recipes(&item, &recipes, seen).await?;
         }
         Ok(())
     }
@@ -262,9 +253,6 @@ async fn write_changes(
                     .extend(positions.into_iter().map(|p| (p, seen)));
             }
             Some(Change::Blame(subject, share)) => pending.blame.push((subject, share)),
-            Some(Change::Recipes(item, recipes, seen)) => {
-                pending.recipes.insert(item, (recipes, seen));
-            }
             Some(Change::Flush(done)) => {
                 let written = pending.write(&memory).await;
                 let result = failed.take().map_or(written, Err);
@@ -390,9 +378,6 @@ fn changes_for<A: AuthProvider>(session: &Session<A>, event: &Event) -> Vec<Chan
                 .into_iter()
                 .map(|s| Change::Blame(s, share))
                 .collect()
-        }
-        Event::RecipesRead { item, recipes } => {
-            vec![Change::Recipes(item.clone(), recipes.clone(), now())]
         }
         _ => Vec::new(),
     }
@@ -546,12 +531,7 @@ mod tests {
         recorder.flush().await.unwrap();
         assert!(memory.block(AT).await.unwrap().is_some());
         recorder.send(Change::Touch(vec![AT], 99));
-        recorder.send(Change::Recipes("default:stick".into(), Vec::new(), 7));
         recorder.finish().await.unwrap();
         assert_eq!(memory.block(AT).await.unwrap().unwrap().last_seen, 99);
-        assert_eq!(
-            memory.recipes("default:stick").await.unwrap(),
-            Some((Vec::new(), 7))
-        );
     }
 }
