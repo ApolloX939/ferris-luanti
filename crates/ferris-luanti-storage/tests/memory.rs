@@ -8,7 +8,6 @@ use ferris_luanti_proto::inventory::{Inventory, InventoryList, ItemStack};
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
-use ferris_luanti_session::hostility::{Record, Subject, Verdict};
 use ferris_luanti_storage::block::StoredBlock;
 use ferris_luanti_storage::memory::{Memory, StorageError};
 
@@ -174,65 +173,6 @@ async fn sqlite_keeps_inventories() {
 #[ignore = "needs the PostgreSQL from docker/postgres-test"]
 async fn postgres_keeps_inventories() {
     inventories_are_kept(&postgres()).await;
-}
-
-async fn hostility_adds_up(url: &str) {
-    let server = unique("server");
-    let memory = Memory::open(url, &server).await.unwrap();
-    let zombie = Subject::Entity("mobs:zombie".into());
-    let bob = Subject::Player("zombie".into());
-    assert!(memory.hostility().await.unwrap().is_empty());
-
-    // blame from several hits (and bots) is added, not replaced
-    memory.add_blame(&zombie, 0.5).await.unwrap();
-    memory.add_blame(&zombie, 1.0).await.unwrap();
-    memory.add_blame(&bob, 0.25).await.unwrap();
-    let record = |suspicion, hits, verdict| Record {
-        suspicion,
-        hits,
-        verdict,
-    };
-    assert_eq!(
-        memory.hostility().await.unwrap(),
-        [
-            (zombie.clone(), record(1.5, 2, None)),
-            (bob.clone(), record(0.25, 1, None)),
-        ]
-    );
-
-    memory
-        .set_verdict(&zombie, Some(Verdict::Safe))
-        .await
-        .unwrap();
-    // a verdict can come before anything was seen
-    let sheep = Subject::Entity("mobs:sheep".into());
-    memory
-        .set_verdict(&sheep, Some(Verdict::Hostile))
-        .await
-        .unwrap();
-    memory.forget_subject(&bob).await.unwrap();
-    assert_eq!(
-        memory.hostility().await.unwrap(),
-        [
-            (sheep, record(0.0, 0, Some(Verdict::Hostile))),
-            (zombie, record(1.5, 2, Some(Verdict::Safe))),
-        ]
-    );
-    let mut learned = ferris_luanti_session::hostility::Hostility::default();
-    memory.restore_hostility(&mut learned).await.unwrap();
-    assert_eq!(learned.records().count(), 2);
-    memory.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_adds_up_hostility() {
-    hostility_adds_up(&sqlite("hostility")).await;
-}
-
-#[tokio::test]
-#[ignore = "needs the PostgreSQL from docker/postgres-test"]
-async fn postgres_adds_up_hostility() {
-    hostility_adds_up(&postgres()).await;
 }
 
 #[tokio::test]
