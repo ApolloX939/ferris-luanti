@@ -11,6 +11,7 @@ use std::fmt;
 use std::time::Duration;
 
 use ferris_luanti_proto::content::Pointable;
+use ferris_luanti_proto::message::{InteractAction, PointedThing};
 use ferris_luanti_proto::wire::{V3f, V3s16};
 use tokio::time::{Instant, timeout_at};
 
@@ -27,6 +28,11 @@ pub struct Step {
     pub at: V3s16,
     /// The item placed there, such as `default:dirt`.
     pub item: String,
+    /// Which way the player is to be from the node when placing it, for a
+    /// node that turns to face the player (Luanti's `facedir` and `4dir`
+    /// nodes, by the way from the player's feet to the node). `None` for
+    /// any way.
+    pub facing: Option<Facing>,
 }
 
 impl Step {
@@ -35,8 +41,60 @@ impl Step {
         Self {
             at,
             item: item.into(),
+            facing: None,
         }
     }
+
+    /// The same, placed with the player `facing` the node.
+    #[must_use]
+    pub fn facing(mut self, facing: Facing) -> Self {
+        self.facing = Some(facing);
+        self
+    }
+}
+
+/// The way a player faces a node it places: the direction from the
+/// player to the node. A node that turns to face the player shows it its
+/// front, so its right (as the player sees it) is a quarter turn clockwise
+/// from this, seen from above: facing +z, the right is +x.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facing {
+    /// Toward +x (east).
+    PlusX,
+    /// Toward -x (west).
+    MinusX,
+    /// Toward +z (north).
+    PlusZ,
+    /// Toward -z (south).
+    MinusZ,
+}
+
+impl Facing {
+    /// Whether a player with its feet at `from` faces the node `to` this
+    /// way, as Luanti decides it (`dir_to_facedir`: the larger of the x
+    /// and z distances, z when they are equal), by at least `margin`.
+    pub fn faces(self, from: V3f, to: V3s16, margin: f32) -> bool {
+        let dx = f32::from(to.x) - from.x;
+        let dz = f32::from(to.z) - from.z;
+        match self {
+            Self::PlusX => dx - dz.abs() > margin,
+            Self::MinusX => -dx - dz.abs() > margin,
+            Self::PlusZ => dz - dx.abs() >= margin && dz > 0.0,
+            Self::MinusZ => -dz - dx.abs() >= margin && dz < 0.0,
+        }
+    }
+}
+
+/// The pitch and yaw, in degrees as Luanti has them (pitch down is
+/// positive; yaw 0 faces +z and 90 faces -x), that look from `eye` at the
+/// center of the node `target`.
+pub fn look_at(eye: V3f, target: V3s16) -> (f32, f32) {
+    let dx = f32::from(target.x) - eye.x;
+    let dy = f32::from(target.y) - eye.y;
+    let dz = f32::from(target.z) - eye.z;
+    let pitch = -dy.atan2(dx.hypot(dz)).to_degrees();
+    let yaw = (-dx).atan2(dz).to_degrees().rem_euclid(360.0);
+    (pitch, yaw)
 }
 
 /// Why building stopped.
@@ -80,6 +138,14 @@ impl std::error::Error for BuildError {}
 /// distance the server measures.
 pub const FACE_ALLOWANCE: f32 = 0.5;
 
+/// How much the larger distance (x or z) from a place to stand to a node
+/// must be beyond the smaller for the player there to face it the right
+/// way, standing up to 0.3 off center.
+const SPOT_FACING_MARGIN: f32 = 0.7;
+
+/// The same for where the player stands, which is exact.
+const FACING_MARGIN: f32 = 0.05;
+
 /// How long the server has to put a node where it was placed.
 pub const PLACE_WAIT: Duration = Duration::from_secs(3);
 
@@ -111,8 +177,9 @@ pub fn body_overlaps(position: V3f, node: V3s16) -> bool {
 /// The places (feet nodes) from which a player could place a node at
 /// `target`: its eyes, `eye_height` above its feet, are within `reach` plus
 /// [`FACE_ALLOWANCE`] of the node's center, its body cannot be in the
-/// node's way even when it stands a little off center, and neither its feet
-/// nor its head is in `keep_clear`. Nearest to `near` first. Whether one can
+/// node's way even when it stands a little off center, it faces the node
+/// the way `facing` says (if it says), and neither its feet nor its head is
+/// in `keep_clear`. Nearest to `near` first. Whether one can
 /// be stood on is for the path search to say.
 pub fn standing_spots(
     target: V3s16,
@@ -120,6 +187,7 @@ pub fn standing_spots(
     eye_height: f32,
     near: V3f,
     keep_clear: &HashSet<V3s16>,
+    facing: Option<Facing>,
 ) -> Vec<V3s16> {
     let limit = reach + FACE_ALLOWANCE;
     // whole nodes, so a little more than the reach
@@ -148,7 +216,9 @@ pub fn standing_spots(
                     y: f32::from(spot.y) - 0.5 + eye_height,
                     z: f32::from(spot.z),
                 };
-                if distance(eye, target) <= limit {
+                // still facing it when standing a little off center
+                let faces = facing.is_none_or(|f| f.faces(eye, target, SPOT_FACING_MARGIN));
+                if faces && distance(eye, target) <= limit {
                     spots.push(spot);
                 }
             }
@@ -338,6 +408,18 @@ impl<A: AuthProvider> Client<A> {
         target: V3s16,
         keep_clear: &HashSet<V3s16>,
     ) -> Result<(), ClientError> {
+        self.come_within_reach_facing(target, None, keep_clear)
+            .await
+    }
+
+    /// [`come_within_reach`](Self::come_within_reach), to a place from
+    /// which the player faces the node as `facing` says (if it says).
+    pub async fn come_within_reach_facing(
+        &mut self,
+        target: V3s16,
+        facing: Option<Facing>,
+        keep_clear: &HashSet<V3s16>,
+    ) -> Result<(), ClientError> {
         let position = self
             .session
             .player()
@@ -349,12 +431,16 @@ impl<A: AuthProvider> Client<A> {
             y: position.y + eye_height,
             ..position
         };
-        if distance(eye, target) <= reach + FACE_ALLOWANCE && !body_overlaps(position, target) {
+        let faces = facing.is_none_or(|f| f.faces(position, target, FACING_MARGIN));
+        if faces
+            && distance(eye, target) <= reach + FACE_ALLOWANCE
+            && !body_overlaps(position, target)
+        {
             return Ok(());
         }
         let options = PathOptions::default().with_max_visited(4000);
         let mut tries = 0;
-        for spot in standing_spots(target, reach, eye_height, position, keep_clear) {
+        for spot in standing_spots(target, reach, eye_height, position, keep_clear, facing) {
             if tries == SPOTS_TRIED {
                 break;
             }
@@ -378,6 +464,70 @@ impl<A: AuthProvider> Client<A> {
         Err(BuildError::NoStandingSpot(target).into())
     }
 
+    /// Reads events for `time`, sending nothing of its own; they still
+    /// come from [`next_event`](Self::next_event).
+    pub async fn pause(&mut self, time: Duration) -> Result<(), ClientError> {
+        match self.wait_until(time, |_| false).await {
+            Ok(()) | Err(ClientError::Mod(ModError::NoAnswer)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Punches the node at `pos` with what the player wields, as a player
+    /// does: walks within reach, looks at it, and starts digging it and
+    /// stops at once, which is a punch.
+    pub async fn punch_node(&mut self, pos: V3s16) -> Result<(), ClientError> {
+        self.come_within_reach(pos, &HashSet::new()).await?;
+        self.look_at(pos);
+        let above = V3s16 {
+            y: pos.y + 1,
+            ..pos
+        };
+        self.start_digging(pos, above).await?;
+        self.interact(InteractAction::StopDigging, PointedThing::Nothing)
+            .await
+    }
+
+    /// Right-clicks the node at `pos` as a player does: walks within reach,
+    /// looks at it and uses it, with an empty hand if the hotbar has an
+    /// empty slot (so as not to place what it holds), which opens a form
+    /// or does whatever the node does.
+    pub async fn right_click(&mut self, pos: V3s16) -> Result<(), ClientError> {
+        let hotbar = self.session.hotbar_size();
+        let empty = self.session.inventory().list("main").and_then(|l| {
+            l.items
+                .iter()
+                .take(hotbar)
+                .position(ferris_luanti_proto::inventory::ItemStack::is_empty)
+        });
+        if let Some(slot) = empty.and_then(|s| u16::try_from(s).ok())
+            && self.session.player().wield_index() != slot
+        {
+            self.set_wield_index(slot).await?;
+        }
+        self.come_within_reach(pos, &HashSet::new()).await?;
+        self.look_at(pos);
+        let above = V3s16 {
+            y: pos.y + 1,
+            ..pos
+        };
+        self.place(pos, above).await
+    }
+
+    /// Turns the player to look at the center of the node `target`, as a
+    /// player looks at what it places or uses. See [`look_at`].
+    pub fn look_at(&mut self, target: V3s16) {
+        let Some(position) = self.session.player().position() else {
+            return;
+        };
+        let eye = V3f {
+            y: position.y + self.session.eye_height(),
+            ..position
+        };
+        let (pitch, yaw) = look_at(eye, target);
+        self.set_look(pitch, yaw);
+    }
+
     /// Whether a node can be placed against the node at `pos`: it is known,
     /// and walkable, and not one a placed node replaces.
     fn holds_a_node(&mut self, pos: V3s16) -> bool {
@@ -388,6 +538,15 @@ impl<A: AuthProvider> Client<A> {
             self.session.node_features(node.content),
             Ok(Some(f)) if f.walkable && !f.buildable_to
         )
+    }
+
+    /// Whether the node at `pos` does something of its own when
+    /// right-clicked.
+    fn rightclickable(&mut self, pos: V3s16) -> bool {
+        let Some(node) = self.session.world().node(pos) else {
+            return false;
+        };
+        matches!(self.session.node_features(node.content), Ok(Some(f)) if f.rightclickable)
     }
 
     /// Whether the node at `pos` is one a placed node replaces and that can
@@ -404,7 +563,8 @@ impl<A: AuthProvider> Client<A> {
 
     /// Places `step`'s item at its place as a player does: wields it, comes
     /// within reach (never standing in `keep_clear`), places it against a
-    /// neighbor ([`support`]), or into the node there if that is one a
+    /// neighbor ([`support`], sneaking if that one does something when
+    /// right-clicked), or into the node there if that is one a
     /// placed node replaces (one that can be pointed at, such as a
     /// flame), and waits for the server to have put a node
     /// there and taken the item.
@@ -416,7 +576,9 @@ impl<A: AuthProvider> Client<A> {
         let at = step.at;
         let before = node_name(&self.session, at);
         self.wield_item(&step.item).await?;
-        self.come_within_reach(at, keep_clear).await?;
+        self.come_within_reach_facing(at, step.facing, keep_clear)
+            .await?;
+        self.look_at(at);
         // pointed at, a node a placed one replaces is where it goes
         let (under, above) = if self.replaceable(at) {
             (at, V3s16 { y: at.y + 1, ..at })
@@ -425,7 +587,13 @@ impl<A: AuthProvider> Client<A> {
             (under, at)
         };
         let count = count_of(&self.session, &step.item);
-        self.place(under, above).await?;
+        // a node that does something when right-clicked is placed against
+        // sneaking
+        if self.rightclickable(under) {
+            self.place_sneaking(under, above).await?;
+        } else {
+            self.place(under, above).await?;
+        }
         let placed = |s: &Session<A>| node_name(s, at).is_some_and(|n| Some(&n) != before.as_ref());
         match self.wait_until(PLACE_WAIT, placed).await {
             Err(ClientError::Mod(ModError::NoAnswer)) => {
@@ -492,7 +660,7 @@ mod tests {
         let target = p(10, 5, -3);
         let keep_clear = HashSet::from([p(6, 5, -3), p(14, 4, -3)]);
         let near = f(0.0, 4.5, 0.0);
-        let spots = standing_spots(target, 4.0, 1.625, near, &keep_clear);
+        let spots = standing_spots(target, 4.0, 1.625, near, &keep_clear, None);
         assert!(!spots.is_empty());
         for spot in &spots {
             let eye = f(
@@ -544,5 +712,59 @@ mod tests {
         );
         assert_eq!(support(target, |q| q == p(0, 1, 0)), Some(p(0, 1, 0)));
         assert_eq!(support(target, |_| false), None);
+    }
+
+    #[test]
+    fn facing_is_decided_by_the_larger_distance() {
+        let node = p(0, 0, 0);
+        // the player south of the node faces north (+z)
+        assert!(Facing::PlusZ.faces(f(0.0, -0.5, -2.0), node, 0.05));
+        assert!(!Facing::PlusX.faces(f(0.0, -0.5, -2.0), node, 0.05));
+        assert!(Facing::MinusX.faces(f(3.0, -0.5, 1.0), node, 0.05));
+        // equal distances are z, as in Luanti
+        assert!(Facing::MinusZ.faces(f(1.0, -0.5, 1.0), node, 0.0));
+        assert!(!Facing::MinusX.faces(f(1.0, -0.5, 1.0), node, 0.0));
+        // a margin keeps clear of the diagonal
+        assert!(!Facing::PlusZ.faces(f(-1.5, -0.5, -2.0), node, 0.7));
+    }
+
+    #[test]
+    fn standing_spots_can_face_one_way() {
+        let target = p(0, 0, 0);
+        let spots = standing_spots(
+            target,
+            4.0,
+            1.625,
+            f(0.0, -0.5, -5.0),
+            &HashSet::new(),
+            Some(Facing::PlusZ),
+        );
+        assert!(!spots.is_empty());
+        for spot in &spots {
+            assert!(spot.z < 0, "{spot:?}");
+            // anywhere within 0.3 of its center
+            for (dx, dz) in [(-0.3, -0.3), (0.3, 0.3), (-0.3, 0.3), (0.3, -0.3)] {
+                let feet = f(
+                    f32::from(spot.x) + dx,
+                    f32::from(spot.y) - 0.5,
+                    f32::from(spot.z) + dz,
+                );
+                assert!(Facing::PlusZ.faces(feet, target, 0.0), "{spot:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn looking_at_a_node_points_at_its_center() {
+        let eye = f(0.0, 1.0, 0.0);
+        let (pitch, yaw) = look_at(eye, p(0, 1, 5));
+        assert!(pitch.abs() < 1e-4 && yaw.abs() < 1e-4, "{pitch} {yaw}");
+        let (_, yaw) = look_at(eye, p(-5, 1, 0));
+        assert!((yaw - 90.0).abs() < 1e-3, "{yaw}");
+        let (_, yaw) = look_at(eye, p(5, 1, 0));
+        assert!((yaw - 270.0).abs() < 1e-3, "{yaw}");
+        // below the eyes is looking down
+        let (pitch, _) = look_at(eye, p(0, 0, 1));
+        assert!((pitch - 45.0).abs() < 1e-3, "{pitch}");
     }
 }

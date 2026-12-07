@@ -13,9 +13,11 @@
 //! TA1's structures, a charcoal pile and a coal burner with its melting
 //! pot, are in [`iron_age`]: plans the player builds with
 //! [`Client::build`](crate::client::Client::build), and readers of what they
-//! become.
+//! become. TA2's steam engine, which drives machines through axles, is in
+//! [`steam_age`].
 
 pub mod iron_age;
+pub mod steam_age;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
@@ -101,6 +103,19 @@ pub struct Machine {
     /// Its lists by name, such as `src` and `dst`, slot by slot: an item and
     /// how many, `None` for an empty slot.
     pub lists: Vec<(String, Vec<Slot>)>,
+    /// What a generator's form shows of its power. `None` if it shows none.
+    /// Techage only keeps a form up to date while a player has it open
+    /// ([`Techage::watch`]).
+    pub power: Option<Power>,
+}
+
+/// The power a generator's form shows, in ku.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    /// What it provides now.
+    pub current: u32,
+    /// The most it can.
+    pub max: u32,
 }
 
 impl Machine {
@@ -132,7 +147,8 @@ pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machin
         let digits = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
         (digits || number == "-").then(|| (digits.then(|| number.to_string()), status))
     });
-    let state = field(metadata, "formspec").and_then(state_in);
+    let formspec = field(metadata, "formspec");
+    let state = formspec.and_then(state_in);
     if named.is_none() && state.is_none() {
         return None;
     }
@@ -155,6 +171,23 @@ pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machin
             .iter()
             .map(|l| (l.name.clone(), stacks(metadata, &l.name)))
             .collect(),
+        power: formspec.and_then(power_in),
+    })
+}
+
+/// The power bar of a generator's form: two labels `<n> ku`, the most it
+/// can provide, then what it provides.
+fn power_in(formspec: &str) -> Option<Power> {
+    let spec = Formspec::parse(formspec);
+    let mut elements = Vec::new();
+    flatten(&spec.elements, &mut elements);
+    let mut values = elements.into_iter().filter_map(|element| match element {
+        Element::Label { text, .. } => plain(text).strip_suffix(" ku")?.trim().parse().ok(),
+        _ => None,
+    });
+    Some(Power {
+        max: values.next()?,
+        current: values.next()?,
     })
 }
 
@@ -378,8 +411,21 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
         pos: V3s16,
         done: impl Fn(&Machine) -> bool,
     ) -> Result<Machine, ClientError> {
+        self.wait_for_machine(pos, ReplyTiming::default().limit, done)
+            .await
+    }
+
+    /// Waits until the machine at `pos` is as `done` says, as the client
+    /// sees it, at most `limit`. [`ModError::NoAnswer`] if it is not by
+    /// then.
+    pub async fn wait_for_machine(
+        &mut self,
+        pos: V3s16,
+        limit: std::time::Duration,
+        done: impl Fn(&Machine) -> bool,
+    ) -> Result<Machine, ClientError> {
         self.client
-            .wait_until(ReplyTiming::default().limit, |s| {
+            .wait_until(limit, |s| {
                 read_in(s, pos, machine).is_some_and(|m| done(&m))
             })
             .await?;
@@ -402,6 +448,25 @@ mod tests {
                 .insert((*name).to_string(), value.as_bytes().to_vec());
         }
         metadata
+    }
+
+    #[test]
+    fn a_generators_power_is_read_from_its_form() {
+        let form = "size[5,4]label[0.2,-0.1;Flywheel]container[0,0.8]box[0,0;2.3,3.3;#395c74]            label[0.2,0;Power]label[0.7,0.4;25 ku]image[0,0.5;1,3;bar.png]            label[0.7,2.1;12 ku]container_end[]            image_button[3.2,2.0;1,1;techage_inv_button_on.png;state_button;]";
+        let read = machine(
+            POS,
+            "techage:flywheel_on",
+            &metadata(&[("formspec", form), ("infotext", "TA2 Flywheel -: running")]),
+        )
+        .unwrap();
+        assert_eq!(
+            read.power,
+            Some(Power {
+                current: 12,
+                max: 25
+            })
+        );
+        assert_eq!(read.state, Some(MachineState::Running));
     }
 
     fn form(button: &str) -> String {
@@ -445,6 +510,7 @@ mod tests {
                     ),
                     ("dst".to_string(), vec![None]),
                 ],
+                power: None,
             }
         );
         assert_eq!(read.list("dst"), Some(&[None][..]));

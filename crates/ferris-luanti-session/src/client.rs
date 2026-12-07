@@ -1243,6 +1243,24 @@ impl<A: AuthProvider> Client<A> {
         used
     }
 
+    /// [`place`](Self::place) while sneaking, as a player places against a
+    /// node that would otherwise do something of its own when
+    /// right-clicked (open a form, say).
+    pub async fn place_sneaking(
+        &mut self,
+        under: ferris_luanti_proto::wire::V3s16,
+        above: ferris_luanti_proto::wire::V3s16,
+    ) -> Result<(), ClientError> {
+        let held = self.session.held_keys();
+        self.set_held_keys(crate::session::Keys {
+            sneak: true,
+            ..held
+        });
+        let placed = self.place(under, above).await;
+        self.set_held_keys(held);
+        placed
+    }
+
     /// Uses the wielded item on nothing, as a right click on the air does.
     /// See [`Session::activate`].
     pub async fn activate(&mut self) -> Result<(), ClientError> {

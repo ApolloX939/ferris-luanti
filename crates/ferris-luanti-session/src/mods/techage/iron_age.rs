@@ -32,7 +32,7 @@ use ferris_luanti_proto::formspec::{Element, Formspec};
 use std::collections::HashSet;
 
 use ferris_luanti_proto::formspec::{Form, Submission};
-use ferris_luanti_proto::message::{InteractAction, PointedThing};
+use ferris_luanti_proto::message::PointedThing;
 
 use super::super::{ModError, NODE_FORM, field, flatten, number, plain, read_in, stacks};
 use super::{Slot, Techage};
@@ -626,16 +626,7 @@ impl<A: AuthProvider> Techage<'_, A> {
             .wait_until(std::time::Duration::from_secs(10), at_rest)
             .await?;
         self.client.wield_item(gravel).await?;
-        self.client.come_within_reach(pos, &HashSet::new()).await?;
-        let above = V3s16 {
-            y: pos.y + 1,
-            ..pos
-        };
-        // a punch is the start of a dig
-        self.client.start_digging(pos, above).await?;
-        self.client
-            .interact(InteractAction::StopDigging, PointedThing::Nothing)
-            .await?;
+        self.client.punch_node(pos).await?;
         let started = |s: &Session<A>| read_in(s, pos, gravel_sieve).is_some_and(|g| g.stage != 3);
         self.client
             .wait_until(ReplyTiming::default().limit, started)

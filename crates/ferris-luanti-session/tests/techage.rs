@@ -26,6 +26,7 @@ use ferris_luanti_session::mods::ModError;
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
 };
+use ferris_luanti_session::mods::techage::steam_age::steam_engine;
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -589,4 +590,116 @@ async fn idle(client: &mut TestClient, time: Duration) {
         }
     })
     .await;
+}
+
+/// The slot of `item` in the player's main list.
+fn slot_of(client: &TestClient, item: &str) -> u32 {
+    let list = client.session().inventory().list("main").unwrap();
+    u32::try_from(list.items.iter().position(|s| s.name == item).unwrap()).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_steam_engine_that_drives_a_grinder() {
+    let mut client = join("tasteam").await;
+    let corner = on_a_floor(&mut client, 1, 1).await;
+    let plan = steam_engine(offset(corner, 1, 0, 4), 2, "techage:ta2_grinder_pas");
+    for (item, count) in [
+        ("techage:firebox", 1),
+        ("techage:boiler1", 1),
+        ("techage:boiler2", 1),
+        ("techage:cylinder", 1),
+        ("techage:flywheel", 1),
+        ("techage:steam_pipeS", 6),
+        ("techage:axle", 2),
+        ("techage:ta2_grinder_pas", 1),
+        ("bucket:bucket_water", 2),
+        ("default:coal_lump", 5),
+        ("default:cobble", 3),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client.techage().build_steam_engine(&plan).await.unwrap();
+    for step in &plan.build {
+        let placed = node_at(&client, step.at).unwrap();
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+
+    let boiler = client.techage().fill_boiler(plan.boiler, 2).await.unwrap();
+    assert_eq!(boiler.water, 2);
+    assert_eq!(count_of(&client, "bucket:bucket_empty"), 2);
+    let coal = slot_of(&client, "default:coal_lump");
+    let firebox = client
+        .techage()
+        .fuel_firebox(plan.firebox, coal, 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        firebox.fuel.map(|(n, _)| n).as_deref(),
+        Some("default:coal_lump")
+    );
+
+    // the water heats 10 degrees every 4 seconds, and steam comes above 80
+    client.techage().watch(plan.boiler).await.unwrap();
+    timeout(Duration::from_secs(60), async {
+        while client
+            .techage()
+            .boiler(plan.boiler)
+            .is_none_or(|b| b.temperature < 90)
+        {
+            client.next_event().await.unwrap().unwrap();
+        }
+    })
+    .await
+    .expect("the boiler heats up");
+    assert!(client.techage().firebox(plan.firebox).unwrap().burning);
+
+    let flywheel = client.techage().start(plan.flywheel).await.unwrap();
+    assert_eq!(flywheel.state, Some(MachineState::Running));
+    // the grinder finds the axles' power within a few cycles
+    client.techage().start(plan.machine).await.unwrap();
+    let grinder = client
+        .techage()
+        .wait_for_machine(plan.machine, Duration::from_secs(20), |m| {
+            matches!(m.state, Some(MachineState::Running | MachineState::Standby))
+        })
+        .await;
+    assert!(
+        grinder.is_ok(),
+        "{:?}",
+        client.techage().machine(plan.machine)
+    );
+    let cobble = slot_of(&client, "default:cobble");
+    client
+        .techage()
+        .put_in(plan.machine, "src", cobble, 3)
+        .await
+        .unwrap();
+    let gravel = |m: &Machine| {
+        m.list("dst").map_or(0, |l| {
+            l.iter()
+                .flatten()
+                .filter(|(n, _)| n == "default:gravel")
+                .map(|(_, c)| *c)
+                .sum::<u16>()
+        })
+    };
+    client
+        .techage()
+        .wait_for_machine(plan.machine, Duration::from_secs(60), |m| gravel(m) == 3)
+        .await
+        .unwrap();
+
+    // the flywheel's form shows what it gives
+    client.techage().watch(plan.flywheel).await.unwrap();
+    let flywheel = client
+        .techage()
+        .wait_for_machine(plan.flywheel, Duration::from_secs(10), |m| {
+            m.power.is_some_and(|p| p.max == 25)
+        })
+        .await
+        .unwrap();
+    assert_eq!(flywheel.state, Some(MachineState::Running));
 }
