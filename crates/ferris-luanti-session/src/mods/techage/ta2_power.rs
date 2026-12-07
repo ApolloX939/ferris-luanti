@@ -64,16 +64,23 @@ pub const LAMP: &str = "techage:simplelamp_off";
 /// A simple lamp, lit.
 pub const LAMP_ON: &str = "techage:simplelamp_on";
 
+/// A TA3 pump, which a right click starts and stops (it takes no power).
+pub const PUMP: &str = "techage:t3_pump";
+
+/// A TA3 pump while it pumps.
+pub const PUMP_ON: &str = "techage:t3_pump_on";
+
 /// The parts that are on or off, as `(off, on)`.
-const SWITCHED: [(&str, &str); 4] = [
+const SWITCHED: [(&str, &str); 5] = [
     (GEARBOX, GEARBOX_ON),
     (GENERATOR, GENERATOR_ON),
     (CLUTCH, CLUTCH_ON),
     (LAMP, LAMP_ON),
+    (PUMP, PUMP_ON),
 ];
 
 /// Whether a node named `name` is on: a gearbox or generator turning, a
-/// clutch engaged or a lamp lit. `None` if it is none of these.
+/// clutch engaged, a lamp lit or a pump pumping. `None` if it is none of these.
 pub fn is_on(name: &str) -> Option<bool> {
     SWITCHED.iter().find_map(|(off, on)| {
         if name == *off {
@@ -202,7 +209,7 @@ impl<A: AuthProvider> Techage<'_, A> {
             .ok_or_else(|| ModError::NoAnswer.into())
     }
 
-    /// Switches the clutch or lamp at `pos` on or off as a player does,
+    /// Switches the clutch, lamp or pump at `pos` on or off as a player does,
     /// with a right click, unless it is so already, and waits for it to
     /// change. A lamp only lights when there is power for it.
     pub async fn switch(&mut self, pos: V3s16, on: bool) -> Result<(), ClientError> {

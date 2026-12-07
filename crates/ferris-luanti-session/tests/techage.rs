@@ -19,10 +19,11 @@ use std::time::Duration;
 
 use ferris_luanti_proto::formspec::Element;
 use ferris_luanti_proto::wire::{V3f, V3s16};
-use ferris_luanti_session::client::build::Step;
+use ferris_luanti_session::client::build::{Facing, Step};
 use ferris_luanti_session::client::pickup::dropped_items_near;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
+use ferris_luanti_session::mods::techage::hydrogen::{self, hydrogen_line};
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
 };
@@ -1144,4 +1145,145 @@ async fn live_a_laser_joins_two_grids() {
     )
     .await;
     light_lamp(&mut client, link.lamp).await;
+}
+
+/// Makes a sea, stands the player on its platform, and builds a wind
+/// turbine there (with no lamp) that gives power to a line of cable along
+/// +x, with `cables` more cables in it than the turbine's own, and starts
+/// it. `extra` is given to the player too. Returns the end of the cable and
+/// where the turbine's rotor is.
+async fn wind_power(client: &mut TestClient, cables: u32, extra: &[(&str, u32)]) -> (V3s16, V3s16) {
+    client.send_command("ft_ta_ocean", "").await.unwrap();
+    let middle = reported(client, "ferris_test: ocean at ").await;
+    let floor = offset(middle, 0, 1, 0);
+    go_to(client, offset(floor, 0, 0, 2)).await;
+    wait_until(client, "the sea", |c| {
+        node_at(c, offset(middle, 8, 0, 4)).as_deref() == Some("default:water_source")
+            && node_at(c, floor).as_deref() == Some("air")
+    })
+    .await;
+    client.send_command("ft_ta_time", "6").await.unwrap();
+    let turbine = wind_turbine(offset(floor, -6, 0, 0));
+    for (item, count) in [
+        (ta2_power::CABLE, 3 + cables),
+        (ta4_power::ROTOR, 1),
+        (ta4_power::NACELLE, 1),
+        (ta4_power::SIGNAL_LAMP, 1),
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
+        give(client, item, count).await;
+    }
+    let steps = &turbine.build[..turbine.build.len() - 1];
+    client.build(steps, &[]).await.unwrap();
+    // the signal lamp flashes, so it is on or off
+    let rotor = client.techage().start(turbine.rotor).await.unwrap();
+    assert_eq!(rotor.state, Some(MachineState::Running), "{rotor:?}");
+    (steps[steps.len() - 1].at, turbine.rotor)
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_makes_hydrogen_and_gets_power_from_it() {
+    let mut client = join("tahydrogen").await;
+    let (end, _) = wind_power(&mut client, 0, &[]).await;
+    let line = hydrogen_line(end);
+    for (item, count) in [
+        (hydrogen::ELECTROLYZER, 1),
+        (ta4_storage::PIPE, 2),
+        (ta2_power::PUMP, 1),
+        (hydrogen::FUEL_CELL, 1),
+        (ta2_power::CABLE, 1),
+        (ta2_power::LAMP, 1),
+    ] {
+        give(&mut client, item, count).await;
+    }
+    client.techage().build_hydrogen_line(&line).await.unwrap();
+    for step in &line.build {
+        let placed = node_at(&client, step.at).unwrap();
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+
+    let electrolyzer = client.techage().start(line.electrolyzer).await.unwrap();
+    assert_eq!(
+        electrolyzer.state,
+        Some(MachineState::Running),
+        "{electrolyzer:?}"
+    );
+    // 80 units of power make one hydrogen
+    wait_until(&mut client, "the electrolyzer to make hydrogen", |c| {
+        let Some(name) = node_at(c, line.electrolyzer) else {
+            return false;
+        };
+        c.session()
+            .world()
+            .metadata(line.electrolyzer)
+            .and_then(|m| hydrogen::hydrogen_tank(line.electrolyzer, &name, m))
+            .is_some_and(|t| t.hydrogen > 0)
+    })
+    .await;
+
+    client.techage().switch(line.pump, true).await.unwrap();
+    client.techage().watch(line.fuel_cell).await.unwrap();
+    wait_until(&mut client, "hydrogen to reach the fuel cell", |c| {
+        let Some(name) = node_at(c, line.fuel_cell) else {
+            return false;
+        };
+        c.session()
+            .world()
+            .metadata(line.fuel_cell)
+            .and_then(|m| hydrogen::hydrogen_tank(line.fuel_cell, &name, m))
+            .is_some_and(|t| t.hydrogen > 0)
+    })
+    .await;
+    let cell = client.techage().start(line.fuel_cell).await.unwrap();
+    assert_eq!(cell.state, Some(MachineState::Running), "{cell:?}");
+    light_lamp(&mut client, line.lamp).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_ta4_grinder_runs_on_wind_power() {
+    let mut client = join("tagrinder4").await;
+    let (end, _) = wind_power(
+        &mut client,
+        0,
+        &[("techage:ta4_grinder_pas", 1), ("default:cobble", 2)],
+    )
+    .await;
+    let grinder = V3s16 {
+        x: end.x + 1,
+        ..end
+    };
+    client
+        .build(
+            &[Step::new(grinder, "techage:ta4_grinder_pas").facing(Facing::PlusX)],
+            &[],
+        )
+        .await
+        .unwrap();
+    client.techage().start(grinder).await.unwrap();
+    let running = client
+        .techage()
+        .wait_for_machine(grinder, Duration::from_secs(30), |m| {
+            matches!(m.state, Some(MachineState::Running | MachineState::Standby))
+        })
+        .await;
+    assert!(running.is_ok(), "{:?}", client.techage().machine(grinder));
+    let cobble = slot_of(&client, "default:cobble");
+    client
+        .techage()
+        .put_in(grinder, "src", cobble, 2)
+        .await
+        .unwrap();
+    client
+        .techage()
+        .wait_for_machine(grinder, Duration::from_secs(60), |m| {
+            m.list("dst")
+                .is_some_and(|l| l.iter().flatten().any(|(n, _)| n == "default:gravel"))
+        })
+        .await
+        .unwrap();
 }

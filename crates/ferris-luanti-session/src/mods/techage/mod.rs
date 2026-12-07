@@ -18,8 +18,10 @@
 //! that stores power by lifting a weight chest are in [`ta2_power`]. TA3's
 //! electricity, a coal power station with cables, accu boxes and a power
 //! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`], and its thermal
-//! energy storage in [`ta4_storage`].
+//! energy storage in [`ta4_storage`]. Hydrogen, made by an electrolyzer and
+//! turned back into power by a fuel cell, is in [`hydrogen`].
 
+pub mod hydrogen;
 pub mod iron_age;
 pub mod steam_age;
 pub mod ta2_power;
