@@ -1108,10 +1108,13 @@ impl<A: AuthProvider> Client<A> {
 
 #[cfg(test)]
 mod tests {
+    use super::actions::ActionError;
     use super::*;
     use crate::command::CommandFailure;
+    use crate::path::PathOptions;
     use crate::session::{AuthError, Mechanism};
     use ferris_luanti_proto::message::{LoginBase, ToServer};
+    use ferris_luanti_proto::wire::{V3f, V3s16};
     use std::time::Duration;
     use tokio::net::UdpSocket;
     use tokio::time::timeout;
@@ -1984,7 +1987,7 @@ mod tests {
         );
         for message in [
             ToClient::MovePlayer {
-                position: ferris_luanti_proto::wire::V3f::default(),
+                position: V3f::default(),
                 pitch: 0.0,
                 yaw: 0.0,
             },
@@ -2002,7 +2005,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_right_click_is_made_from_where_the_player_is() {
-        use ferris_luanti_proto::wire::{V3f, V3s16};
         let (mut client, mut server) = pair().await;
         let server_task = tokio::spawn(async move {
             serve_join(&mut server).await;
@@ -2022,6 +2024,299 @@ mod tests {
         client.right_click(far).await.unwrap();
         assert_eq!(client.session().player().position(), Some(V3f::default()));
         server_task.await.unwrap();
+    }
+
+    /// The `main` list, `size` slots long, with these item strings in these
+    /// slots.
+    async fn server_holds(server: &mut UdpTransport, size: usize, items: &[(usize, &str)]) {
+        let slots: String = (0..size)
+            .map(|i| match items.iter().find(|(slot, _)| *slot == i) {
+                Some((_, item)) => format!("Item {item}\n"),
+                None => "Empty\n".to_string(),
+            })
+            .collect();
+        let message = ferris_luanti_proto::message::ToClient::Inventory {
+            data: format!("List main {size}\nWidth 0\n{slots}EndInventoryList\nEndInventory\n")
+                .into_bytes(),
+            skip_wield_anim: false,
+        };
+        server
+            .send(0, &message.encode().unwrap(), true)
+            .await
+            .unwrap();
+    }
+
+    /// The client's next message of the command `command`, past the others.
+    async fn server_gets(server: &mut UdpTransport, command: u8) -> Vec<u8> {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let payload = server_recv(server).await;
+                if payload[..2] == [0x00, command] {
+                    return payload;
+                }
+            }
+        })
+        .await
+        .expect("the client never sent it")
+    }
+
+    /// Reads events until the session is as `done` wants.
+    async fn read_until(client: &mut Client<StubAuth>, done: impl Fn(&Session<StubAuth>) -> bool) {
+        while !done(client.session()) {
+            client.next_event().await.unwrap().expect("closed");
+        }
+    }
+
+    const TOSERVER_INVENTORY_ACTION: u8 = 0x31;
+    const TOSERVER_PLAYERITEM: u8 = 0x37;
+    const TOSERVER_INTERACT: u8 = 0x39;
+
+    #[tokio::test]
+    async fn an_item_in_the_hotbar_is_wielded() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_holds(&mut server, 32, &[(3, "default:dirt 5")]).await;
+            let selected = server_gets(&mut server, TOSERVER_PLAYERITEM).await;
+            (server, selected)
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| s.hotbar_size() > 0).await;
+
+        assert_eq!(client.wield_item("default:dirt").await.unwrap(), 3);
+        assert_eq!(client.session().player().wield_index(), 3);
+        let (_server, selected) = server_task.await.unwrap();
+        assert_eq!(selected[2..], [0, 3]);
+    }
+
+    #[tokio::test]
+    async fn an_item_outside_the_hotbar_is_moved_into_it_first() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_holds(&mut server, 32, &[(10, "default:dirt 5")]).await;
+            let action = server_gets(&mut server, TOSERVER_INVENTORY_ACTION).await;
+            server_holds(&mut server, 32, &[(7, "default:dirt 5")]).await;
+            let selected = server_gets(&mut server, TOSERVER_PLAYERITEM).await;
+            (server, action, selected)
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| s.hotbar_size() > 0).await;
+
+        // the last hotbar slot
+        assert_eq!(client.wield_item("default:dirt").await.unwrap(), 7);
+        let (_server, action, selected) = server_task.await.unwrap();
+        let action = String::from_utf8_lossy(&action[2..]).into_owned();
+        assert_eq!(
+            action.trim_end(),
+            "Move 0 current_player main 10 current_player main 7"
+        );
+        assert_eq!(selected[2..], [0, 7]);
+    }
+
+    #[tokio::test]
+    async fn an_item_the_player_has_none_of_cannot_be_wielded() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_holds(&mut server, 8, &[(0, "default:dirt 5")]).await;
+            server
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| s.hotbar_size() > 0).await;
+
+        let error = client.wield_item("default:stone").await.unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Action(ActionError::NoItem(item)) if item == "default:stone"),
+            "{error:?}"
+        );
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wielding_gives_up_when_the_server_does_not_move_the_item() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_holds(&mut server, 32, &[(10, "default:dirt 5")]).await;
+            // the move is read, and nothing comes of it
+            server_gets(&mut server, TOSERVER_INVENTORY_ACTION).await;
+            server
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| s.hotbar_size() > 0).await;
+
+        let error = client.wield_item("default:dirt").await.unwrap_err();
+        assert!(matches!(error, ClientError::NoAnswer), "{error:?}");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_punch_looks_at_the_node_and_starts_and_stops_digging() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_places(&mut server).await;
+            let start = server_gets(&mut server, TOSERVER_INTERACT).await;
+            let stop = server_gets(&mut server, TOSERVER_INTERACT).await;
+            (server, start, stop)
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| {
+            s.hotbar_size() > 0 && s.player().position().is_some()
+        })
+        .await;
+
+        client
+            .punch_node(V3s16 { x: -3, y: 1, z: 0 })
+            .await
+            .unwrap();
+        // -x is a yaw of 90 degrees
+        assert!((client.session().player().yaw() - 90.0).abs() < 1e-3);
+        let (_server, start, stop) = server_task.await.unwrap();
+        // the action; then, past the slot and length, the pointed node: a
+        // version, the type of a node, the node and the one above it
+        assert_eq!(start[2], 0, "start digging");
+        assert_eq!(start[9..11], [0, 1]);
+        assert_eq!(start[11..17], [0xff, 0xfd, 0, 1, 0, 0]);
+        assert_eq!(start[17..23], [0xff, 0xfd, 0, 2, 0, 0]);
+        assert_eq!(stop[2], 1, "stop digging");
+    }
+
+    /// A block of solid undefined nodes below y = 8 and air above, and the
+    /// player standing on it in the node (3, 8, 3).
+    async fn server_floors(server: &mut UdpTransport) {
+        use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+        use ferris_luanti_proto::map::{MapBlock, Node};
+        use ferris_luanti_proto::message::ToClient;
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        for x in 0..16 {
+            for y in 0..8 {
+                for z in 0..16 {
+                    block.set_node(V3s16 { x, y, z }, Node::new(CONTENT_UNKNOWN));
+                }
+            }
+        }
+        for message in [
+            ToClient::BlockData {
+                pos: V3s16::default(),
+                data: block.encode_network(),
+            },
+            ToClient::MovePlayer {
+                // in tenths of a node
+                position: V3f {
+                    x: 30.0,
+                    y: 75.0,
+                    z: 30.0,
+                },
+                pitch: 0.0,
+                yaw: 0.0,
+            },
+        ] {
+            server
+                .send(0, &message.encode().unwrap(), true)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A client standing on [`server_floors`]'s floor, and a server that
+    /// then says `after_first_report` when the client first reports where it
+    /// is while walking.
+    async fn on_a_floor(after_first_report: &'static str) -> Client<StubAuth> {
+        let (mut client, mut server) = pair().await;
+        tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_floors(&mut server).await;
+            let mut said = false;
+            while let Ok(Some(incoming)) = server.next().await {
+                // TOSERVER_PLAYERPOS
+                if !said && incoming.data.starts_with(&[0x00, 0x23]) {
+                    server_says(&mut server, after_first_report).await;
+                    said = true;
+                }
+            }
+        });
+        client.wait_ready().await.unwrap();
+        let start = V3s16 { x: 3, y: 8, z: 3 };
+        read_until(&mut client, |s| {
+            s.world().node(start).is_some() && s.player().position().is_some()
+        })
+        .await;
+        client
+    }
+
+    fn stands_in(client: &Client<StubAuth>, node: V3s16) -> bool {
+        let at = client.session().player().position().unwrap();
+        crate::path::feet_node(at) == Some(node)
+    }
+
+    #[tokio::test]
+    async fn the_player_goes_to_a_node_and_no_event_is_lost_on_the_way() {
+        let mut client = on_a_floor("on the way").await;
+        let to = V3s16 { x: 8, y: 8, z: 3 };
+        client
+            .go_to(to, &PathOptions::default(), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(stands_in(&client, to));
+        let said = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(Event::Chat { message, .. }) = client.next_event().await.unwrap() {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("the message was lost");
+        assert_eq!(said, "on the way");
+    }
+
+    #[tokio::test]
+    async fn there_is_no_going_where_there_is_no_way() {
+        let mut client = on_a_floor("hello").await;
+        // beyond the one block there is
+        let to = V3s16 { x: 40, y: 8, z: 3 };
+        let error = client
+            .go_to(to, &PathOptions::default(), Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Action(ActionError::Path(_))),
+            "{error:?}"
+        );
+        assert!(stands_in(&client, V3s16 { x: 3, y: 8, z: 3 }));
+    }
+
+    #[tokio::test]
+    async fn a_walk_that_takes_too_long_is_stuck() {
+        let mut client = on_a_floor("hello").await;
+        let path = client
+            .find_path(V3s16 { x: 12, y: 8, z: 3 }, &PathOptions::default())
+            .unwrap();
+        let error = client
+            .walk_path(path, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Action(ActionError::Stuck)),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_walk_into_a_wall_is_stuck() {
+        let mut client = on_a_floor("hello").await;
+        // a path no search would give: down into the floor
+        let path = vec![V3s16 { x: 3, y: 8, z: 3 }, V3s16 { x: 3, y: 2, z: 3 }];
+        let error = client
+            .walk_path(path, Duration::from_secs(20))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Action(ActionError::Stuck)),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
