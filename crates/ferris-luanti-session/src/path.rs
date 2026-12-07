@@ -345,12 +345,16 @@ fn moves<W: Solids>(grid: &mut Grid<'_, W>, here: V3s16, o: &PathOptions) -> Vec
             continue;
         }
         // up one node: jump, with room for the head above where it starts
-        if let (Some(p), Some(head)) = (
+        // and above where it lands, which the head rises into on the way
+        let height = i16::from(o.body_height);
+        if let (Some(p), Some(head), Some(landing_head)) = (
             add(here, dx, 1, dz),
-            add(here, 0, i16::from(o.body_height), 0),
-        ) && grid.cell(head).passable
-            && !(o.avoid_hazards && grid.cell(head).hurts(true))
-            && grid.standable(p, o)
+            add(here, 0, height, 0),
+            add(here, dx, height + 1, dz),
+        ) && [head, landing_head].into_iter().all(|h| {
+            let c = grid.cell(h);
+            c.passable && !(o.avoid_hazards && c.hurts(true))
+        }) && grid.standable(p, o)
         {
             out.push((p, flat + 50));
             continue;
@@ -669,6 +673,17 @@ mod tests {
         w.limit = Some((10, 0));
         // a corridor one wide: up onto the ledge needs the node above the start free
         let r = find_path(&mut w, p(0, 1, 0), p(1, 2, 0), &PathOptions::default());
+        assert_eq!(r, Err(PathError::NoPath));
+    }
+
+    #[test]
+    fn a_jump_needs_room_for_the_head_where_it_lands() {
+        let mut w = World::default();
+        // a ledge one high with something hanging one node over it
+        w.solid.insert(p(1, 1, 0));
+        w.solid.insert(p(1, 4, 0));
+        w.limit = Some((10, 0));
+        let r = find_path(&mut w, p(0, 1, 0), p(2, 1, 0), &PathOptions::default());
         assert_eq!(r, Err(PathError::NoPath));
     }
 

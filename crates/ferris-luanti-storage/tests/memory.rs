@@ -8,8 +8,6 @@ use ferris_luanti_proto::inventory::{Inventory, InventoryList, ItemStack};
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
-use ferris_luanti_session::hostility::{Record, Subject, Verdict};
-use ferris_luanti_session::mods::{Ingredient, Recipe};
 use ferris_luanti_storage::block::StoredBlock;
 use ferris_luanti_storage::memory::{Memory, StorageError};
 
@@ -177,65 +175,6 @@ async fn postgres_keeps_inventories() {
     inventories_are_kept(&postgres()).await;
 }
 
-async fn hostility_adds_up(url: &str) {
-    let server = unique("server");
-    let memory = Memory::open(url, &server).await.unwrap();
-    let zombie = Subject::Entity("mobs:zombie".into());
-    let bob = Subject::Player("zombie".into());
-    assert!(memory.hostility().await.unwrap().is_empty());
-
-    // blame from several hits (and bots) is added, not replaced
-    memory.add_blame(&zombie, 0.5).await.unwrap();
-    memory.add_blame(&zombie, 1.0).await.unwrap();
-    memory.add_blame(&bob, 0.25).await.unwrap();
-    let record = |suspicion, hits, verdict| Record {
-        suspicion,
-        hits,
-        verdict,
-    };
-    assert_eq!(
-        memory.hostility().await.unwrap(),
-        [
-            (zombie.clone(), record(1.5, 2, None)),
-            (bob.clone(), record(0.25, 1, None)),
-        ]
-    );
-
-    memory
-        .set_verdict(&zombie, Some(Verdict::Safe))
-        .await
-        .unwrap();
-    // a verdict can come before anything was seen
-    let sheep = Subject::Entity("mobs:sheep".into());
-    memory
-        .set_verdict(&sheep, Some(Verdict::Hostile))
-        .await
-        .unwrap();
-    memory.forget_subject(&bob).await.unwrap();
-    assert_eq!(
-        memory.hostility().await.unwrap(),
-        [
-            (sheep, record(0.0, 0, Some(Verdict::Hostile))),
-            (zombie, record(1.5, 2, Some(Verdict::Safe))),
-        ]
-    );
-    let mut learned = ferris_luanti_session::hostility::Hostility::default();
-    memory.restore_hostility(&mut learned).await.unwrap();
-    assert_eq!(learned.records().count(), 2);
-    memory.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_adds_up_hostility() {
-    hostility_adds_up(&sqlite("hostility")).await;
-}
-
-#[tokio::test]
-#[ignore = "needs the PostgreSQL from docker/postgres-test"]
-async fn postgres_adds_up_hostility() {
-    hostility_adds_up(&postgres()).await;
-}
-
 #[tokio::test]
 async fn a_remembered_area_comes_back_as_a_map_with_the_ids_of_now() {
     let memory = Memory::open(&sqlite("map"), "server").await.unwrap();
@@ -260,55 +199,6 @@ async fn a_remembered_area_comes_back_as_a_map_with_the_ids_of_now() {
         .unwrap();
     assert_eq!(recent.keys().collect::<Vec<_>>(), [&at(1, 0, 0)]);
     memory.close().await;
-}
-
-async fn recipes_are_kept(url: &str) {
-    let memory = Memory::open(url, &unique("server")).await.unwrap();
-    assert_eq!(memory.recipes("default:stick").await.unwrap(), None);
-    let recipe = |count| Recipe {
-        method: "Crafting".into(),
-        output: ("default:stick".into(), count),
-        width: 2,
-        ingredients: vec![
-            Some((Ingredient::Group("wood".into()), 1)),
-            None,
-            // some games take many of a thing in one cell
-            Some((Ingredient::Item("default:wood".into()), 8)),
-            None,
-        ],
-    };
-    memory
-        .put_recipes("default:stick", &[recipe(4), recipe(2)], 100)
-        .await
-        .unwrap();
-    assert_eq!(
-        memory.recipes("default:stick").await.unwrap(),
-        Some((vec![recipe(4), recipe(2)], 100))
-    );
-    // a later look replaces it, an earlier one does not
-    memory.put_recipes("default:stick", &[], 200).await.unwrap();
-    memory
-        .put_recipes("default:stick", &[recipe(1)], 150)
-        .await
-        .unwrap();
-    // knowing there is no recipe is knowing something
-    assert_eq!(
-        memory.recipes("default:stick").await.unwrap(),
-        Some((Vec::new(), 200))
-    );
-    assert_eq!(memory.known_recipes().await.unwrap(), ["default:stick"]);
-    memory.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_keeps_recipes() {
-    recipes_are_kept(&sqlite("recipes")).await;
-}
-
-#[tokio::test]
-#[ignore = "needs the PostgreSQL from docker/postgres-test"]
-async fn postgres_keeps_recipes() {
-    recipes_are_kept(&postgres()).await;
 }
 
 #[tokio::test]

@@ -163,7 +163,7 @@ async fn live_lava_in_a_cave_is_reported_kept_out_of_and_really_hurts() {
     client.set_look(20.0, 0.0);
     settle(&mut client, Duration::from_secs(2)).await;
 
-    // lava burns 8 a second and drowns (docs/games/minetest_game.md)
+    // lava burns 8 a second and drowns
     let hazard = client.session().hazard_at(lava).unwrap();
     assert_eq!(hazard.damage_per_second, 8, "{hazard:?}");
     assert!(hazard.drowning > 0, "{hazard:?}");

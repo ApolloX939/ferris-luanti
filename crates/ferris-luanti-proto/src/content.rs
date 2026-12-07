@@ -199,8 +199,9 @@ pub enum Pointable {
 
 impl Pointable {
     fn from_u8(v: u8) -> Self {
+        // POINTABLE_NOT is 0 and POINTABLE 1, as the old bool was sent
         match v {
-            1 => Self::No,
+            0 => Self::No,
             2 => Self::Blocking,
             _ => Self::Yes,
         }
@@ -1660,12 +1661,22 @@ mod tests {
         wrap(w)
     }
 
+    #[test]
+    fn pointability_is_read_as_luanti_numbers_it() {
+        // PointabilityType: POINTABLE_NOT, POINTABLE, POINTABLE_BLOCKING,
+        // the first two as the old `pointable` bool was sent
+        assert_eq!(Pointable::from_u8(0), Pointable::No);
+        assert_eq!(Pointable::from_u8(1), Pointable::Yes);
+        assert_eq!(Pointable::from_u8(2), Pointable::Blocking);
+        assert_eq!(Pointable::from_u8(99), Pointable::Yes);
+    }
+
     fn pointabilities() -> Vec<u8> {
         let mut w = Writer::new();
         w.u8(0);
         w.u32(1);
         s(&mut w, "default:water");
-        w.u8(1); // not pointable
+        w.u8(0); // not pointable (POINTABLE_NOT is 0)
         w.u32(1);
         s(&mut w, "liquid");
         w.u8(2); // blocking

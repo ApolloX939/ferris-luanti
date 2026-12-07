@@ -11,9 +11,6 @@ use std::time::Duration;
 use ferris_luanti_proto::inventory::Inventory;
 use ferris_luanti_proto::map::MapBlock;
 use ferris_luanti_proto::wire::{V3s16, WireError};
-use ferris_luanti_session::hostility::{Hostility, Record, Subject, Verdict};
-use ferris_luanti_session::mods::{Ingredient, Recipe};
-use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteLockingMode, SqlitePool, SqlitePoolOptions};
 use sqlx::{Executor, Row};
@@ -100,15 +97,6 @@ const INVENTORIES_TABLE: &str = "CREATE TABLE IF NOT EXISTS inventories (
     server TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
     last_seen BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (server, x, y, z))";
 
-const HOSTILITY_TABLE: &str = "CREATE TABLE IF NOT EXISTS hostility (
-    server TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-    suspicion DOUBLE PRECISION NOT NULL, hits BIGINT NOT NULL, verdict TEXT,
-    PRIMARY KEY (server, kind, name))";
-
-const RECIPES_TABLE: &str = "CREATE TABLE IF NOT EXISTS recipes (
-    server TEXT NOT NULL, item TEXT NOT NULL, last_seen BIGINT NOT NULL,
-    data TEXT NOT NULL, PRIMARY KEY (server, item))";
-
 /// The inventories in one block: its nodes are from its corner to 15 further.
 const IN_BLOCK: &str = "server = $1 AND x BETWEEN $2 AND $2 + 15
     AND y BETWEEN $3 AND $3 + 15 AND z BETWEEN $4 AND $4 + 15";
@@ -145,86 +133,6 @@ fn read_inventory(text: &str) -> Result<Inventory, StorageError> {
     serde_json::from_str(text).map_err(|_| StorageError::Corrupt(WireError::Decompress))
 }
 
-/// How a subject is stored: its kind and name.
-fn key(subject: &Subject) -> (&'static str, &str) {
-    match subject {
-        Subject::Entity(name) => ("entity", name),
-        Subject::Player(name) => ("player", name),
-    }
-}
-
-/// Recipes as JSON: each an object of its parts, an ingredient being `null`,
-/// `{"item": name}` or `{"group": name}`, with `"count": n` when a cell takes
-/// more than one.
-fn write_recipes(recipes: &[Recipe]) -> String {
-    let ingredient = |cell: &Option<(Ingredient, u16)>| {
-        let Some((ingredient, count)) = cell else {
-            return Value::Null;
-        };
-        let mut value = match ingredient {
-            Ingredient::Item(name) => json!({ "item": name }),
-            Ingredient::Group(name) => json!({ "group": name }),
-        };
-        if *count != 1 {
-            value["count"] = json!(count);
-        }
-        value
-    };
-    let recipes: Vec<Value> = recipes
-        .iter()
-        .map(|r| {
-            json!({
-                "method": r.method,
-                "output": r.output.0,
-                "count": r.output.1,
-                "width": r.width,
-                "ingredients": r.ingredients.iter().map(ingredient).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    Value::from(recipes).to_string()
-}
-
-fn read_recipes(text: &str) -> Result<Vec<Recipe>, StorageError> {
-    let corrupt = || StorageError::Corrupt(WireError::Decompress);
-    let value: Value = serde_json::from_str(text).map_err(|_| corrupt())?;
-    let string = |v: &Value| v.as_str().map(str::to_string);
-    // an empty cell, or a cell with its count; `None` if it cannot be read
-    let ingredient = |v: &Value| -> Option<Option<(Ingredient, u16)>> {
-        let item = string(&v["item"]).map(Ingredient::Item);
-        let Some(ingredient) = item.or_else(|| string(&v["group"]).map(Ingredient::Group)) else {
-            return Some(None);
-        };
-        // one, unless it says
-        let count = match &v["count"] {
-            Value::Null => 1,
-            count => u16::try_from(count.as_u64()?).ok()?,
-        };
-        Some(Some((ingredient, count)))
-    };
-    value
-        .as_array()
-        .ok_or_else(corrupt)?
-        .iter()
-        .map(|r| {
-            Some(Recipe {
-                method: string(&r["method"])?,
-                output: (
-                    string(&r["output"])?,
-                    u16::try_from(r["count"].as_u64()?).ok()?,
-                ),
-                width: usize::try_from(r["width"].as_u64()?).ok()?,
-                ingredients: r["ingredients"]
-                    .as_array()?
-                    .iter()
-                    .map(ingredient)
-                    .collect::<Option<_>>()?,
-            })
-        })
-        .map(|r| r.ok_or_else(corrupt))
-        .collect()
-}
-
 /// What is remembered of one server.
 pub struct Memory {
     backend: Backend,
@@ -257,8 +165,6 @@ async fn open_sqlite(path: &str) -> Result<SqlitePool, StorageError> {
         let mut transaction = pool.begin().await?;
         transaction.execute(BLOCKS_TABLE_SQLITE).await?;
         transaction.execute(INVENTORIES_TABLE).await?;
-        transaction.execute(HOSTILITY_TABLE).await?;
-        transaction.execute(RECIPES_TABLE).await?;
         // a write even when the table was there, to take the lock now
         transaction.execute("PRAGMA user_version = 1").await?;
         transaction.commit().await
@@ -279,8 +185,6 @@ async fn open_postgres(url: &str) -> Result<PgPool, StorageError> {
     transaction.execute(SCHEMA_LOCK).await?;
     transaction.execute(BLOCKS_TABLE_POSTGRES).await?;
     transaction.execute(INVENTORIES_TABLE).await?;
-    transaction.execute(HOSTILITY_TABLE).await?;
-    transaction.execute(RECIPES_TABLE).await?;
     transaction.commit().await?;
     Ok(pool)
 }
@@ -532,116 +436,6 @@ impl Memory {
         Ok(found)
     }
 
-    /// Adds a hit's share of blame to a subject. Blame from several bots adds
-    /// up.
-    pub async fn add_blame(&self, subject: &Subject, share: f32) -> Result<(), StorageError> {
-        let (kind, name) = key(subject);
-        on_pool!(&self.backend, pool => {
-            sqlx::query(
-                "INSERT INTO hostility (server, kind, name, suspicion, hits, verdict)
-                 VALUES ($1, $2, $3, $4, 1, NULL)
-                 ON CONFLICT (server, kind, name) DO UPDATE
-                 SET suspicion = hostility.suspicion + excluded.suspicion,
-                     hits = hostility.hits + 1",
-            )
-            .bind(self.server.as_str())
-            .bind(kind)
-            .bind(name)
-            .bind(f64::from(share))
-            .execute(pool)
-            .await?;
-        });
-        Ok(())
-    }
-
-    /// Remembers what the program says a subject is, or that it says nothing.
-    pub async fn set_verdict(
-        &self,
-        subject: &Subject,
-        verdict: Option<Verdict>,
-    ) -> Result<(), StorageError> {
-        let (kind, name) = key(subject);
-        let verdict = verdict.map(|v| match v {
-            Verdict::Hostile => "hostile",
-            Verdict::Safe => "safe",
-        });
-        on_pool!(&self.backend, pool => {
-            sqlx::query(
-                "INSERT INTO hostility (server, kind, name, suspicion, hits, verdict)
-                 VALUES ($1, $2, $3, 0, 0, $4)
-                 ON CONFLICT (server, kind, name) DO UPDATE SET verdict = excluded.verdict",
-            )
-            .bind(self.server.as_str())
-            .bind(kind)
-            .bind(name)
-            .bind(verdict)
-            .execute(pool)
-            .await?;
-        });
-        Ok(())
-    }
-
-    /// Drops everything remembered about a subject.
-    pub async fn forget_subject(&self, subject: &Subject) -> Result<(), StorageError> {
-        let (kind, name) = key(subject);
-        on_pool!(&self.backend, pool => {
-            sqlx::query("DELETE FROM hostility WHERE server = $1 AND kind = $2 AND name = $3")
-                .bind(self.server.as_str())
-                .bind(kind)
-                .bind(name)
-                .execute(pool)
-                .await?;
-        });
-        Ok(())
-    }
-
-    /// Everything remembered about what attacks, in the order of the
-    /// subjects, to [`restore`](ferris_luanti_session::hostility::Hostility::restore).
-    pub async fn hostility(&self) -> Result<Vec<(Subject, Record)>, StorageError> {
-        let mut found = Vec::new();
-        on_pool!(&self.backend, pool => {
-            let rows = sqlx::query(
-                "SELECT kind, name, suspicion, hits, verdict FROM hostility WHERE server = $1",
-            )
-            .bind(self.server.as_str())
-            .fetch_all(pool)
-            .await?;
-            for row in rows {
-                let kind: String = row.try_get("kind")?;
-                let name: String = row.try_get("name")?;
-                let suspicion: f64 = row.try_get("suspicion")?;
-                let hits: i64 = row.try_get("hits")?;
-                let verdict: Option<String> = row.try_get("verdict")?;
-                let subject = if kind == "player" {
-                    Subject::Player(name)
-                } else {
-                    Subject::Entity(name)
-                };
-                let record = Record {
-                    suspicion: suspicion as f32,
-                    hits: u32::try_from(hits).unwrap_or(u32::MAX),
-                    verdict: verdict.and_then(|v| match v.as_str() {
-                        "hostile" => Some(Verdict::Hostile),
-                        "safe" => Some(Verdict::Safe),
-                        _ => None,
-                    }),
-                };
-                found.push((subject, record));
-            }
-        });
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(found)
-    }
-
-    /// Puts everything remembered about what attacks into `hostility`, such
-    /// as a client's, replacing what it knows of the same subjects.
-    pub async fn restore_hostility(&self, hostility: &mut Hostility) -> Result<(), StorageError> {
-        for (subject, record) in self.hostility().await? {
-            hostility.restore(subject, record);
-        }
-        Ok(())
-    }
-
     /// The remembered blocks from `min` to `max` (in blocks) seen at
     /// `seen_since` or later, as map blocks with the ids `id_of` gives their
     /// node names now: what a session's `find_path_with` goes by. For
@@ -659,99 +453,5 @@ impl Memory {
             .into_iter()
             .map(|(pos, block)| (pos, block.to_map_block(&id_of)))
             .collect())
-    }
-
-    /// Remembers all the ways to make `item`, as seen at `seen` (Unix
-    /// seconds); none is worth knowing too. A later look is kept over an
-    /// earlier one.
-    pub async fn put_recipes(
-        &self,
-        item: &str,
-        recipes: &[Recipe],
-        seen: u64,
-    ) -> Result<(), StorageError> {
-        on_pool!(&self.backend, pool => {
-            sqlx::query(
-                "INSERT INTO recipes (server, item, last_seen, data) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (server, item) DO UPDATE
-                 SET last_seen = excluded.last_seen, data = excluded.data
-                 WHERE recipes.last_seen <= excluded.last_seen",
-            )
-            .bind(self.server.as_str())
-            .bind(item)
-            .bind(seen as i64)
-            .bind(write_recipes(recipes))
-            .execute(pool)
-            .await?;
-        });
-        Ok(())
-    }
-
-    /// The remembered ways to make `item` and when they were read: `None` if
-    /// they never were, an empty list if there are none.
-    pub async fn recipes(&self, item: &str) -> Result<Option<(Vec<Recipe>, u64)>, StorageError> {
-        let found = on_pool!(&self.backend, pool => {
-            let row = sqlx::query(
-                "SELECT last_seen, data FROM recipes WHERE server = $1 AND item = $2",
-            )
-            .bind(self.server.as_str())
-            .bind(item)
-            .fetch_optional(pool)
-            .await?;
-            match row {
-                Some(row) => {
-                    let seen: i64 = row.try_get("last_seen")?;
-                    let data: String = row.try_get("data")?;
-                    Some((read_recipes(&data)?, seen.max(0) as u64))
-                }
-                None => None,
-            }
-        });
-        Ok(found)
-    }
-
-    /// The items whose recipes are remembered, in order of name.
-    pub async fn known_recipes(&self) -> Result<Vec<String>, StorageError> {
-        let mut found = Vec::new();
-        on_pool!(&self.backend, pool => {
-            let rows = sqlx::query("SELECT item FROM recipes WHERE server = $1")
-                .bind(self.server.as_str())
-                .fetch_all(pool)
-                .await?;
-            for row in rows {
-                found.push(row.try_get::<String, _>("item")?);
-            }
-        });
-        // sorted here: the databases order text differently
-        found.sort();
-        Ok(found)
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recipes_stored_before_cells_had_counts_take_one_of_each() {
-        let old = r#"[{"method":"Crafting","output":"default:stick","count":4,"width":1,
-            "ingredients":[{"item":"default:wood"},null,{"group":"wood"}]}]"#;
-        let read = read_recipes(old).unwrap();
-        assert_eq!(
-            read[0].ingredients,
-            vec![
-                Some((Ingredient::Item("default:wood".into()), 1)),
-                None,
-                Some((Ingredient::Group("wood".into()), 1)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_count_that_is_not_a_stack_size_is_corrupt() {
-        let bad = r#"[{"method":"Crafting","output":"a:b","count":1,"width":1,
-            "ingredients":[{"item":"a:c","count":70000}]}]"#;
-        assert!(read_recipes(bad).is_err());
     }
 }

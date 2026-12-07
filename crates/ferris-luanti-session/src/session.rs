@@ -38,7 +38,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::hostility::{Hostility, Subject};
 use crate::physics::{self, Body, Params, WalkInput};
 use crate::reconnect::ReconnectCause;
 use ferris_luanti_proto::content::ToolCapabilities;
@@ -783,25 +782,6 @@ pub enum Event {
     /// The server sent a new form for the inventory screen
     /// ([`Session::inventory_formspec`]).
     InventoryFormspecChanged,
-    /// A crafting guide's recipes for an item were read, all of them, by a
-    /// method such as
-    /// [`UnifiedInventory::recipes`](crate::mods::unified_inventory::UnifiedInventory::recipes).
-    /// The client announces it, not the server.
-    RecipesRead {
-        /// The item they make.
-        item: String,
-        /// The ways to make it; empty if there are none.
-        recipes: Vec<crate::mods::Recipe>,
-    },
-    /// Health dropped for a reason the client cannot see, with these objects
-    /// near: they have been noted in [`Session::hostility`]. It follows the
-    /// [`Event::HealthChanged`] of the drop.
-    UnexplainedDamage {
-        /// Health points lost.
-        amount: u16,
-        /// The ids of the objects within [`Hostility::range`], in order.
-        suspects: Vec<u16>,
-    },
     /// A node's metadata arrived or changed and was stored in
     /// [`Session::world`] ([`World::metadata`](crate::world::World::metadata)).
     /// The server says so for single nodes (`TOCLIENT_NODEMETA_CHANGED`), or
@@ -958,10 +938,6 @@ pub struct Session<A> {
     walk_state: physics::BodyState,
     /// The keys the player holds, which every report carries.
     held: Keys,
-    /// What attacks, as far as it has been seen.
-    pub(crate) hostility: Hostility,
-    /// A fall was reported and the server has not answered with the health.
-    fall_reported: bool,
     /// The block the player was in when blocks were last dropped.
     last_prune_block: Option<V3s16>,
     /// A dig [`Session::dig`] started that is waiting out its time.
@@ -1050,8 +1026,6 @@ impl<A: AuthProvider> Session<A> {
             collision_cache: HashMap::new(),
             walk_state: physics::BodyState::default(),
             held: Keys::default(),
-            hostility: Hostility::default(),
-            fall_reported: false,
             last_prune_block: None,
             pending_dig: None,
             player: Player::new(0),
@@ -1948,86 +1922,6 @@ impl<A: AuthProvider> Session<A> {
         Ok(())
     }
 
-    /// What has been learned about which entities attack.
-    pub fn hostility(&self) -> &Hostility {
-        &self.hostility
-    }
-
-    /// To tell it what is known, or restore what was saved.
-    pub fn hostility_mut(&mut self) -> &mut Hostility {
-        &mut self.hostility
-    }
-
-    /// What knowledge about the object `id` goes by: `None` for an object
-    /// that is not there, or cannot attack (dropped items and falling nodes).
-    pub fn subject_of(&self, id: u16) -> Option<Subject> {
-        let object = self.world.object(id)?;
-        if object.is_player {
-            Some(Subject::Player(object.name.clone()))
-        } else if object.name.is_empty() || object.name.starts_with("__builtin:") {
-            None
-        } else {
-            Some(Subject::Entity(object.name.clone()))
-        }
-    }
-
-    /// Whether the object `id` is taken to be hostile.
-    pub fn is_hostile_object(&self, id: u16) -> bool {
-        self.subject_of(id)
-            .is_some_and(|s| self.hostility.is_hostile(&s))
-    }
-
-    /// Health was lost: unless a node did it, suspects what is near.
-    fn blame_for_damage(&mut self, amount: u16) {
-        let Some(at) = self.player.position() else {
-            return;
-        };
-        if self.hurt_by_a_node(at) {
-            return;
-        }
-        let range = self.hostility.range();
-        let mut suspects: Vec<(u16, Subject)> = self
-            .world
-            .objects()
-            .filter(|o| !(o.is_player && o.name == self.config.player_name))
-            .filter(|o| {
-                self.world.position_of(o.id).is_some_and(|p| {
-                    let (x, y, z) = (p.x - at.x, p.y - at.y, p.z - at.z);
-                    (x * x + y * y + z * z).sqrt() <= range
-                })
-            })
-            .filter_map(|o| Some((o.id, self.subject_of(o.id)?)))
-            .collect();
-        if suspects.is_empty() {
-            return;
-        }
-        suspects.sort_by_key(|(id, _)| *id);
-        let (suspects, subjects): (Vec<u16>, Vec<Subject>) = suspects.into_iter().unzip();
-        self.hostility.observe_hit(&subjects);
-        self.events
-            .push_back(Event::UnexplainedDamage { amount, suspects });
-    }
-
-    /// Whether the nodes a player at `at` is in could have done the damage:
-    /// one that damages anywhere in the body, or one that drowns at the eyes
-    /// with no breath left (`PlayerSAO::step`).
-    fn hurt_by_a_node(&self, at: V3f) -> bool {
-        let node = |height: f32| {
-            let round = |v: f32| (v + 0.5).floor() as i16;
-            self.hazard_at(V3s16 {
-                x: round(at.x),
-                y: round(at.y + height),
-                z: round(at.z),
-            })
-        };
-        let damaged = [0.1, 1.1, 1.67]
-            .into_iter()
-            .any(|h| node(h).is_some_and(|n| n.damage_per_second > 0));
-        let drowned = self.player.breath() == Some(0)
-            && node(self.eye_height()).is_some_and(|n| n.drowning > 0);
-        damaged || drowned
-    }
-
     /// Tells the server of the health a landing took, as Luanti's client
     /// does: the server has no other way to know of a fall. It answers with
     /// the new health.
@@ -2053,7 +1947,6 @@ impl<A: AuthProvider> Session<A> {
         };
         let amount = physics::fall_damage(impact.speed, node_percent, player_percent);
         if amount > 0 {
-            self.fall_reported = true;
             let _ = self.send(&ToServer::Damage { amount });
         }
     }
@@ -2639,14 +2532,9 @@ impl<A: AuthProvider> Session<A> {
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::Hp { hp, damage_effect }) => {
-                let lost = self.player.hp().map_or(0, |old| old.saturating_sub(hp));
                 self.player.set_hp(hp);
                 self.events
                     .push_back(Event::HealthChanged { hp, damage_effect });
-                // the health after a reported fall is the server's answer to it
-                if !std::mem::take(&mut self.fall_reported) && lost > 0 {
-                    self.blame_for_damage(lost);
-                }
                 Ok(())
             }
             (
@@ -3265,7 +3153,6 @@ impl physics::Solids for MapSolids<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hostility::Verdict;
     use ferris_luanti_proto::message::LoginBase;
 
     fn ms(n: u64) -> Duration {
@@ -6270,84 +6157,6 @@ Item a:b",
             }]);
         feed(&mut s, &armor.encode().unwrap());
         assert_eq!(fall_from_high(&mut s), Vec::<u16>::new());
-    }
-
-    /// A joined player at node (3, 2, 0) with 20 health and these objects
-    /// (name, whether a player, id, x in tenths of a node) around it.
-    fn among(objects: &[(&str, bool, u16, f32)]) -> Session<FakeAuth> {
-        let mut s = ready();
-        feed(&mut s, &move_player(30.0, 20.0, 0.0));
-        set_hp(&mut s, 20);
-        let added = objects
-            .iter()
-            .map(|&(name, player, id, x)| object_init(name, player, id, x))
-            .collect();
-        let add = ToClient::ActiveObjectRemoveAdd {
-            removed: vec![],
-            added,
-        };
-        feed(&mut s, &add.encode().unwrap());
-        events(&mut s);
-        s
-    }
-
-    fn suspects(s: &mut Session<FakeAuth>) -> Option<Vec<u16>> {
-        events(s).into_iter().find_map(|e| match e {
-            Event::UnexplainedDamage { suspects, .. } => Some(suspects),
-            _ => None,
-        })
-    }
-
-    #[test]
-    fn unexplained_damage_is_blamed_on_what_is_near() {
-        let name = ready().config.player_name.clone();
-        let mut s = among(&[
-            ("mobs:zombie", false, 2, 40.0),
-            ("mobs:far", false, 3, 300.0),
-            ("__builtin:item", false, 4, 30.0),
-            (&name, true, 5, 30.0),
-            ("bob", true, 6, 20.0),
-        ]);
-        set_hp(&mut s, 17);
-        assert_eq!(suspects(&mut s), Some(vec![2, 6]));
-        let zombie = Subject::Entity("mobs:zombie".into());
-        assert_eq!(s.subject_of(2), Some(zombie.clone()));
-        assert_eq!(s.subject_of(6), Some(Subject::Player("bob".into())));
-        assert_eq!(s.hostility().record(&zombie).unwrap().suspicion, 0.5);
-        assert!(!s.is_hostile_object(2));
-        s.hostility_mut().mark(zombie, Verdict::Hostile);
-        assert!(s.is_hostile_object(2));
-    }
-
-    #[test]
-    fn healing_and_damage_with_nobody_near_blame_nothing() {
-        let mut s = among(&[("mobs:zombie", false, 2, 40.0)]);
-        set_hp(&mut s, 20);
-        assert_eq!(suspects(&mut s), None);
-        let mut s = among(&[("mobs:far", false, 3, 300.0)]);
-        set_hp(&mut s, 10);
-        assert_eq!(suspects(&mut s), None);
-        assert_eq!(s.hostility().records().count(), 0);
-    }
-
-    #[test]
-    fn a_falls_damage_blames_nothing() {
-        let mut s = ready();
-        assert!(!fall_from_high(&mut s).is_empty());
-        let at = s.player().position().unwrap();
-        let add = ToClient::ActiveObjectRemoveAdd {
-            removed: vec![],
-            added: vec![object_init("mobs:zombie", false, 2, at.x * 10.0)],
-        };
-        feed(&mut s, &add.encode().unwrap());
-        s.hostility_mut().set_range(100.0);
-        events(&mut s);
-        // the server's answer to the reported fall
-        set_hp(&mut s, 8);
-        assert_eq!(suspects(&mut s), None);
-        // and the next hit is not the fall's any more
-        set_hp(&mut s, 5);
-        assert_eq!(suspects(&mut s), Some(vec![2]));
     }
 
     #[test]
