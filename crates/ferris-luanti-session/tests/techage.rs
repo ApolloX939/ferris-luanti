@@ -29,6 +29,7 @@ use ferris_luanti_session::mods::techage::iron_age::{
 use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
 use ferris_luanti_session::mods::techage::ta3_power::{self, power_grid, power_station};
+use ferris_luanti_session::mods::techage::ta4_power::{self, solar_plant, wind_turbine};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -893,4 +894,96 @@ async fn heat_boiler(client: &mut TestClient, boiler: V3s16) {
     })
     .await
     .expect("the boiler heats up");
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_solar_plant_that_lights_a_lamp() {
+    let mut client = join("tasolar").await;
+    let corner = on_a_floor(&mut client, 9, 9).await;
+    client.send_command("ft_ta_time", "12").await.unwrap();
+    let plan = solar_plant(offset(corner, 1, 0, 5), 3);
+    for (item, count) in [
+        (ta4_power::SOLAR_CARRIER, 3),
+        (ta4_power::SOLAR_MODULE, 6),
+        (ta4_power::LOW_POWER_CABLE, 2),
+        (ta4_power::INVERTER, 1),
+        (ta2_power::CABLE, 1),
+        (ta2_power::LAMP, 1),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client.techage().build_solar_plant(&plan).await.unwrap();
+    for step in &plan.build {
+        let placed = node_at(&client, step.at).unwrap();
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+
+    // opening the inverter's form measures the solar power
+    client.techage().watch(plan.inverter).await.unwrap();
+    wait_until(&mut client, "the inverter to have solar power", |c| {
+        let Some(name) = node_at(c, plan.inverter) else {
+            return false;
+        };
+        c.session()
+            .world()
+            .metadata(plan.inverter)
+            .and_then(|m| ta4_power::inverter(plan.inverter, &name, m))
+            .is_some_and(|i| i.dc.current > 0)
+    })
+    .await;
+    let inverter = client.techage().start(plan.inverter).await.unwrap();
+    assert_eq!(inverter.state, Some(MachineState::Running));
+    let mut tries = 0;
+    while let Err(e) = client.techage().switch(plan.lamp, true).await {
+        tries += 1;
+        assert!(
+            tries < 5,
+            "the lamp stays off: {e:?} {:?}",
+            client.techage().inverter(plan.inverter)
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_wind_turbine_at_sea() {
+    let mut client = join("tawind").await;
+    client.send_command("ft_ta_ocean", "").await.unwrap();
+    let middle = reported(&mut client, "ferris_test: ocean at ").await;
+    // the platform's top is at y = 1, so the player stands at y = 2
+    let floor = offset(middle, 0, 1, 0);
+    go_to(&mut client, offset(floor, -1, 0, 1)).await;
+    wait_until(&mut client, "the sea", |c| {
+        node_at(c, offset(middle, 4, 0, 4)).as_deref() == Some("default:water_source")
+            && node_at(c, floor).as_deref() == Some("air")
+    })
+    .await;
+    client.send_command("ft_ta_time", "6").await.unwrap();
+    let plan = wind_turbine(offset(floor, -1, 0, 0));
+    for (item, count) in [
+        (ta2_power::CABLE, 3),
+        (ta4_power::ROTOR, 1),
+        (ta4_power::NACELLE, 1),
+        (ta4_power::SIGNAL_LAMP, 1),
+        (ta2_power::LAMP, 1),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client.techage().build_wind_turbine(&plan).await.unwrap();
+    for step in &plan.build {
+        let placed = node_at(&client, step.at).unwrap();
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+    let rotor = client.techage().start(plan.rotor).await.unwrap();
+    assert_eq!(rotor.state, Some(MachineState::Running), "{rotor:?}");
+    let mut tries = 0;
+    while let Err(e) = client.techage().switch(plan.lamp, true).await {
+        tries += 1;
+        assert!(tries < 5, "the lamp stays off: {e:?}");
+    }
 }

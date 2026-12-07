@@ -17,12 +17,13 @@
 //! [`steam_age`]; the gearbox, the TA2 generator, the clutch and the winch
 //! that stores power by lifting a weight chest are in [`ta2_power`]. TA3's
 //! electricity, a coal power station with cables, accu boxes and a power
-//! terminal, is in [`ta3_power`].
+//! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`].
 
 pub mod iron_age;
 pub mod steam_age;
 pub mod ta2_power;
 pub mod ta3_power;
+pub mod ta4_power;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
@@ -193,6 +194,50 @@ fn power_in(formspec: &str) -> Option<Power> {
     Some(Power {
         max: values.next()?,
         current: values.next()?,
+    })
+}
+
+/// The bars of a power form: each container's title (its first label) and
+/// the texts of its other labels.
+pub(crate) fn bars(elements: &[Element]) -> Vec<(String, Vec<String>)> {
+    elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Container { elements, .. } => {
+                let mut labels = elements.iter().filter_map(|e| match e {
+                    Element::Label { text, .. } => Some(plain(text)),
+                    _ => None,
+                });
+                Some((labels.next()?, labels.collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The numbers of labels such as `-5 ku`.
+pub(crate) fn ku_values(labels: &[String]) -> Vec<i32> {
+    labels
+        .iter()
+        .filter_map(|l| number_before(l, "ku"))
+        .collect()
+}
+
+/// The number in `label` before ` unit`, rounded.
+pub(crate) fn number_before(label: &str, unit: &str) -> Option<i32> {
+    let value: f64 = label.strip_suffix(unit)?.trim().parse().ok()?;
+    // the forms round already; this only drops a ".0"
+    #[allow(clippy::cast_possible_truncation)]
+    Some(value.round() as i32)
+}
+
+/// The power bar titled `title` among `bars`: its two `<n> ku` labels, the
+/// most there can be, then what there is.
+pub(crate) fn bar_power(bars: &[(String, Vec<String>)], title: &str) -> Option<Power> {
+    let values = ku_values(bars.iter().find(|(t, _)| t == title)?.1.as_slice());
+    Some(Power {
+        max: u32::try_from(*values.first()?).ok()?,
+        current: u32::try_from(*values.get(1)?).ok()?,
     })
 }
 

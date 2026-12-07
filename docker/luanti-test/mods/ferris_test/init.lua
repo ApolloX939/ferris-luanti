@@ -921,4 +921,56 @@ if core.get_modpath("techage") then
 			return true, "ferris_test: hurried"
 		end,
 	})
+
+	-- Sets the time of day to <hour> (0 to 24), as solar modules (6 to 18)
+	-- and wind turbines (5 to 9 and 17 to 21) need it.
+	core.register_chatcommand("ft_ta_time", {
+		params = "<hour>",
+		description = "Set the time of day",
+		func = function(_, param)
+			local hour = tonumber(param)
+			if not hour or hour < 0 or hour >= 24 then
+				return false, "ferris_test: no such hour"
+			end
+			core.set_timeofday(hour / 24)
+			return true, "ferris_test: time set"
+		end,
+	})
+
+	-- A sea for a TA4 wind turbine, further along each time (turbines need
+	-- 14 nodes between them): techage wants the mast's 41 by 41 surroundings
+	-- to be water at y = 1 and mostly air from y = 2 to 22. In its middle is
+	-- a stone platform 5 by 5 at y = 1 to stand on; says where its middle
+	-- is.
+	local OCEANS_ORIGIN = vector.new(400, 1, 0)
+	local oceans_made = 0
+
+	core.register_chatcommand("ft_ta_ocean", {
+		description = "Make a sea for a wind turbine, and say where",
+		func = function(name)
+			local at = OCEANS_ORIGIN:offset(64 * oceans_made, 0, 0)
+			oceans_made = oceans_made + 1
+			local r = 21
+			core.emerge_area(at:offset(-r, -1, -r), at:offset(r, 22, r), function(_, _, calls_remaining)
+				if calls_remaining > 0 then
+					return
+				end
+				local water, air, stone = {}, {}, {}
+				for dx = -r, r do
+					for dz = -r, r do
+						local platform = math.abs(dx) <= 2 and math.abs(dz) <= 2
+						table.insert(platform and stone or water, at:offset(dx, 0, dz))
+						for dy = 1, 21 do
+							table.insert(air, at:offset(dx, dy, dz))
+						end
+					end
+				end
+				core.bulk_set_node(air, { name = "air" })
+				core.bulk_set_node(water, { name = "default:water_source" })
+				core.bulk_set_node(stone, { name = "default:stone" })
+				core.chat_send_player(name, ("ferris_test: ocean at %d %d %d"):format(at.x, at.y, at.z))
+			end)
+			return true
+		end,
+	})
 end

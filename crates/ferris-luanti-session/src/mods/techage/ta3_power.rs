@@ -24,7 +24,7 @@ use ferris_luanti_proto::wire::V3s16;
 use super::super::{ModError, field, plain, read_in, stacks};
 use super::steam_age::STEAM_PIPE;
 use super::ta2_power::{CABLE, LAMP};
-use super::{Power, Slot, Techage};
+use super::{Power, Slot, Techage, bar_power, bars, ku_values, number_before};
 use crate::client::ClientError;
 use crate::client::build::{Facing, Step};
 use crate::session::AuthProvider;
@@ -151,13 +151,7 @@ pub fn power_terminal(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option
     }
     let spec = Formspec::parse(field(metadata, "formspec")?);
     let bars = bars(&spec.elements);
-    let power = |title: &str| {
-        let values = ku_values(bars.iter().find(|(t, _)| t == title)?.1.as_slice());
-        Some(Power {
-            max: u32::try_from(*values.first()?).ok()?,
-            current: u32::try_from(*values.get(1)?).ok()?,
-        })
-    };
+    let power = |title: &str| bar_power(&bars, title);
     let (charging, capacity, percent) = storage_in(&bars)?;
     // the rows below: a label, then its number in a label of its own
     let labels: Vec<String> = spec
@@ -184,40 +178,6 @@ pub fn power_terminal(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option
         consumer_count: row("Number of consumers")?,
         storage_count: row("Number of storage systems")?,
     })
-}
-
-/// The bars of a power form: each container's title (its first label) and
-/// the texts of its other labels.
-fn bars(elements: &[Element]) -> Vec<(String, Vec<String>)> {
-    elements
-        .iter()
-        .filter_map(|e| match e {
-            Element::Container { elements, .. } => {
-                let mut labels = elements.iter().filter_map(|e| match e {
-                    Element::Label { text, .. } => Some(plain(text)),
-                    _ => None,
-                });
-                Some((labels.next()?, labels.collect()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// The numbers of labels such as `-5 ku`.
-fn ku_values(labels: &[String]) -> Vec<i32> {
-    labels
-        .iter()
-        .filter_map(|l| number_before(l, "ku"))
-        .collect()
-}
-
-/// The number in `label` before ` unit`, rounded.
-fn number_before(label: &str, unit: &str) -> Option<i32> {
-    let value: f64 = label.strip_suffix(unit)?.trim().parse().ok()?;
-    // the forms round already; this only drops a ".0"
-    #[allow(clippy::cast_possible_truncation)]
-    Some(value.round() as i32)
 }
 
 /// The charging (ku), capacity (kud) and percent of the Charging and
