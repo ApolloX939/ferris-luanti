@@ -94,10 +94,12 @@ pub struct Boiler {
     pub temperature: u32,
 }
 
-/// The boiler whose top is at `pos`, a node named `name` with `metadata`.
-/// `None` until it has a form.
+/// The boiler whose top is at `pos`, a node named `name` with `metadata`:
+/// the steam engine's, or the power station's
+/// ([`ta3_power::BOILER_TOP`](super::ta3_power::BOILER_TOP)), which works
+/// the same. `None` until it has a form.
 pub fn boiler(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Boiler> {
-    if name != BOILER_TOP {
+    if name != BOILER_TOP && name != super::ta3_power::BOILER_TOP {
         return None;
     }
     let spec = Formspec::parse(field(metadata, "formspec")?);

@@ -28,6 +28,7 @@ use ferris_luanti_session::mods::techage::iron_age::{
 };
 use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
+use ferris_luanti_session::mods::techage::ta3_power::{self, power_grid, power_station};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -771,6 +772,109 @@ async fn live_the_player_builds_a_generator_and_a_winch_on_a_gearbox() {
         node_at(c, branches.chest).as_deref() == Some("air")
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_power_station_with_a_grid() {
+    let mut client = join("tastation").await;
+    let corner = on_a_floor(&mut client, 9, 9).await;
+    let station = power_station(offset(corner, 2, 0, 5));
+    let grid = power_grid(station.generator);
+    for (item, count) in [
+        (ta3_power::FIREBOX, 1),
+        (ta3_power::BOILER_BASE, 1),
+        (ta3_power::BOILER_TOP, 1),
+        (ta3_power::TURBINE, 1),
+        (ta3_power::GENERATOR, 1),
+        (ta3_power::COOLER, 1),
+        ("techage:steam_pipeS", 16),
+        (ta2_power::CABLE, 4),
+        (ta3_power::JUNCTION_BOX, 1),
+        (ta3_power::ACCU_BOX, 1),
+        (ta3_power::POWER_TERMINAL, 1),
+        (ta2_power::LAMP, 1),
+        ("bucket:bucket_water", 2),
+        ("default:coal_lump", 10),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client
+        .techage()
+        .build_power_station(&station)
+        .await
+        .unwrap();
+    client.techage().build_power_grid(&grid).await.unwrap();
+    for step in station.build.iter().chain(&grid.build) {
+        let placed = node_at(&client, step.at).unwrap();
+        // pipes and cables bend, junction boxes count what they join
+        let expected = step
+            .item
+            .trim_end_matches(|c: char| c == 'S' || c.is_ascii_digit());
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+    assert_eq!(
+        node_at(&client, station.firehole).as_deref(),
+        Some(ta3_power::FIREHOLE)
+    );
+
+    let boiler = client
+        .techage()
+        .fill_boiler(station.boiler, 2)
+        .await
+        .unwrap();
+    assert_eq!(boiler.water, 2);
+    let coal = slot_of(&client, "default:coal_lump");
+    client
+        .techage()
+        .fuel_coal_firebox(station.firebox, coal, 10)
+        .await
+        .unwrap();
+    wait_until(&mut client, "the fire", |c| {
+        node_at(c, station.firehole).as_deref() == Some(ta3_power::FIREHOLE_ON)
+    })
+    .await;
+    heat_boiler(&mut client, station.boiler).await;
+
+    // the generator starts once the boiler's steam reaches it
+    let generator = client.techage().start(station.generator).await.unwrap();
+    assert_eq!(generator.state, Some(MachineState::Running));
+    let accu = client.techage().start(grid.accu).await.unwrap();
+    assert_eq!(accu.state, Some(MachineState::Running));
+    let mut tries = 0;
+    while let Err(e) = client.techage().switch(grid.lamp, true).await {
+        tries += 1;
+        assert!(tries < 5, "the lamp stays off: {e:?}");
+    }
+
+    client.techage().watch(grid.terminal).await.unwrap();
+    wait_until(&mut client, "the terminal to show the network", |c| {
+        let reader = ta3_power::power_terminal;
+        let Some(name) = node_at(c, grid.terminal) else {
+            return false;
+        };
+        c.session()
+            .world()
+            .metadata(grid.terminal)
+            .and_then(|m| reader(grid.terminal, &name, m))
+            .is_some_and(|n| n.generators.max == 80 && n.consumers.current > 0)
+    })
+    .await;
+    let network = client.techage().power_terminal(grid.terminal).unwrap();
+    // the terminal counts itself as a consumer, beside the lamp
+    assert_eq!(
+        (
+            network.generator_count,
+            network.consumer_count,
+            network.storage_count
+        ),
+        (1, 2, 1)
+    );
+
+    client.techage().watch(grid.accu).await.unwrap();
+    let storage = client.techage().accu_box(grid.accu).unwrap();
+    assert_eq!(storage.capacity, 3);
 }
 
 /// Waits, with the boiler at `boiler` open, until it is hotter than 80
