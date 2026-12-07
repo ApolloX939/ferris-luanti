@@ -275,6 +275,11 @@ const WALK_LIMIT: Duration = Duration::from_secs(30);
 /// that cannot be stood on costs little and does not count.
 const SPOTS_TRIED: usize = 8;
 
+/// How many places to look for a way to, for one placement, before giving
+/// up: there may be many that cannot be reached (on top of what is being
+/// built, say) before one that can.
+const SPOTS_SEARCHED: usize = 48;
+
 /// The name of the node at `pos`, if its block and the definitions are
 /// known.
 fn node_name<A: AuthProvider>(session: &Session<A>, pos: V3s16) -> Option<String> {
@@ -440,8 +445,9 @@ impl<A: AuthProvider> Client<A> {
         }
         let options = PathOptions::default().with_max_visited(4000);
         let mut tries = 0;
+        let mut searched = 0;
         for spot in standing_spots(target, reach, eye_height, position, keep_clear, facing) {
-            if tries == SPOTS_TRIED {
+            if tries == SPOTS_TRIED || searched == SPOTS_SEARCHED {
                 break;
             }
             let path = match self.find_path(spot, &options) {
@@ -451,7 +457,7 @@ impl<A: AuthProvider> Client<A> {
                 }
                 Err(PathError::GoalNotStandable) => continue,
                 Err(_) => {
-                    tries += 1;
+                    searched += 1;
                     continue;
                 }
             };

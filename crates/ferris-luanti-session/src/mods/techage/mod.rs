@@ -17,13 +17,15 @@
 //! [`steam_age`]; the gearbox, the TA2 generator, the clutch and the winch
 //! that stores power by lifting a weight chest are in [`ta2_power`]. TA3's
 //! electricity, a coal power station with cables, accu boxes and a power
-//! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`].
+//! terminal, is in [`ta3_power`]; TA4's power sources are in [`ta4_power`], and its thermal
+//! energy storage in [`ta4_storage`].
 
 pub mod iron_age;
 pub mod steam_age;
 pub mod ta2_power;
 pub mod ta3_power;
 pub mod ta4_power;
+pub mod ta4_storage;
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
@@ -229,6 +231,21 @@ pub(crate) fn number_before(label: &str, unit: &str) -> Option<i32> {
     // the forms round already; this only drops a ".0"
     #[allow(clippy::cast_possible_truncation)]
     Some(value.round() as i32)
+}
+
+/// The charging (ku), capacity (kud) and percent of the Charging and
+/// Storage bars.
+pub(crate) fn storage_in(bars: &[(String, Vec<String>)]) -> Option<(i32, u32, u32)> {
+    let bar = |title: &str| bars.iter().find(|(t, _)| t == title).map(|(_, l)| l);
+    let charging = *ku_values(bar("Charging")?).first()?;
+    let storage = bar("Storage")?;
+    let capacity = storage.iter().find_map(|l| number_before(l, "kud"))?;
+    let percent = storage.iter().find_map(|l| number_before(l, "%"))?;
+    Some((
+        charging,
+        u32::try_from(capacity).ok()?,
+        u32::try_from(percent).ok()?,
+    ))
 }
 
 /// The power bar titled `title` among `bars`: its two `<n> ku` labels, the

@@ -24,7 +24,7 @@ use ferris_luanti_proto::wire::V3s16;
 use super::super::{ModError, field, plain, read_in, stacks};
 use super::steam_age::STEAM_PIPE;
 use super::ta2_power::{CABLE, LAMP};
-use super::{Power, Slot, Techage, bar_power, bars, ku_values, number_before};
+use super::{Power, Slot, Techage, bar_power, bars, storage_in};
 use crate::client::ClientError;
 use crate::client::build::{Facing, Step};
 use crate::session::AuthProvider;
@@ -178,21 +178,6 @@ pub fn power_terminal(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option
         consumer_count: row("Number of consumers")?,
         storage_count: row("Number of storage systems")?,
     })
-}
-
-/// The charging (ku), capacity (kud) and percent of the Charging and
-/// Storage bars.
-fn storage_in(bars: &[(String, Vec<String>)]) -> Option<(i32, u32, u32)> {
-    let bar = |title: &str| bars.iter().find(|(t, _)| t == title).map(|(_, l)| l);
-    let charging = *ku_values(bar("Charging")?).first()?;
-    let storage = bar("Storage")?;
-    let capacity = storage.iter().find_map(|l| number_before(l, "kud"))?;
-    let percent = storage.iter().find_map(|l| number_before(l, "%"))?;
-    Some((
-        charging,
-        u32::try_from(capacity).ok()?,
-        u32::try_from(percent).ok()?,
-    ))
 }
 
 /// A power station to build.

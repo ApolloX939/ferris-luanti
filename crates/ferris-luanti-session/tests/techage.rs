@@ -30,6 +30,7 @@ use ferris_luanti_session::mods::techage::steam_age::{EnginePlan, steam_engine};
 use ferris_luanti_session::mods::techage::ta2_power::{self, gearbox_branches};
 use ferris_luanti_session::mods::techage::ta3_power::{self, power_grid, power_station};
 use ferris_luanti_session::mods::techage::ta4_power::{self, solar_plant, wind_turbine};
+use ferris_luanti_session::mods::techage::ta4_storage::{self, thermal_storage};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -986,4 +987,51 @@ async fn live_the_player_builds_a_wind_turbine_at_sea() {
         tries += 1;
         assert!(tries < 5, "the lamp stays off: {e:?}");
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_thermal_storage() {
+    let mut client = join("tathermal").await;
+    let corner = on_a_floor(&mut client, 9, 9).await;
+    let plan = thermal_storage(offset(corner, 2, 0, 4));
+    for (item, count) in [
+        (ta4_storage::CONCRETE, 96),
+        (ta4_storage::GRAVEL, 27),
+        (ta4_storage::INLET, 2),
+        (ta4_storage::PIPE, 20),
+        (ta4_storage::EXCHANGER_BOTTOM, 1),
+        (ta4_storage::EXCHANGER_MIDDLE, 1),
+        (ta4_storage::EXCHANGER_TOP, 1),
+        (ta4_storage::TURBINE, 1),
+        (ta4_storage::GENERATOR, 1),
+        (ta2_power::CABLE, 6),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    client.techage().build_thermal_storage(&plan).await.unwrap();
+    let steps = plan
+        .shell
+        .iter()
+        .chain(&plan.fill)
+        .chain(&plan.close)
+        .chain(&plan.rest);
+    for step in steps {
+        let placed = node_at(&client, step.at).unwrap();
+        // pipes and cables bend
+        let expected = step.item.trim_end_matches('S');
+        assert!(placed.starts_with(expected), "{step:?} {placed}");
+    }
+
+    // the exchanger checks the shell, the gravel and the pipes when it starts
+    client.techage().watch(plan.exchanger).await.unwrap();
+    let exchanger = client.techage().start(plan.exchanger).await.unwrap();
+    assert_eq!(
+        exchanger.state,
+        Some(MachineState::Running),
+        "{exchanger:?}"
+    );
+    let storage = client.techage().exchanger(plan.exchanger).unwrap();
+    assert!(storage.capacity >= 22, "{storage:?}");
 }
