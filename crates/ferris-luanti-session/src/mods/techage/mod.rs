@@ -9,12 +9,14 @@
 //! what it is doing, sometimes why. A [`Machine`] is that, read from the map
 //! the client has: techage keeps much of a machine's data on the server
 //! only, but the state, form and lists are in its node metadata.
+//!
+//! TA1's structures, a charcoal pile and a coal burner with its melting
+//! pot, are in [`iron_age`]: plans the player builds with
+//! [`Client::build`](crate::client::Client::build), and readers of what they
+//! become.
 
 pub mod iron_age;
 
-use std::collections::HashSet;
-
-use ferris_luanti_proto::message::PointedThing;
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
 
@@ -24,7 +26,7 @@ use ferris_luanti_proto::inventory::{InventoryAction, InventoryLocation, ItemSta
 use super::{ModError, NODE_FORM, field, flatten, plain, read_in, stacks};
 use crate::client::{Client, ClientError};
 use crate::command::ReplyTiming;
-use crate::session::AuthProvider;
+use crate::session::{AuthProvider, Session};
 pub use iron_age::{PilePlan, PileState, charcoal_pile, pile_state};
 
 /// The mods of the techage modpack, whose nodes' names start with theirs.
@@ -156,9 +158,10 @@ pub fn machine(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<Machin
     })
 }
 
-/// Slot `index` of `list` of `machine`.
-fn slot(machine: &Machine, list: &str, index: usize) -> Slot {
-    machine.list(list)?.get(index)?.clone()
+/// Slot `index` of `list` of the node at `pos`, as `session` sees it.
+fn node_slot<A: AuthProvider>(session: &Session<A>, pos: V3s16, list: &str, index: usize) -> Slot {
+    let metadata = session.world().metadata(pos)?;
+    stacks(metadata, list).get(index)?.clone()
 }
 
 /// The state a machine's form shows on its start/stop button.
@@ -242,8 +245,38 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
         from: u32,
         count: u16,
     ) -> Result<Machine, ClientError> {
-        let current = self.known(pos)?;
-        let slots = current.list(list).ok_or(ModError::NoItem)?;
+        self.known(pos)?;
+        self.move_in(pos, list, from, count).await?;
+        self.known(pos)
+    }
+
+    /// Takes everything out of `list` of the machine at `pos` (such as
+    /// `dst`) into the player's main list, as far as there is room, and waits
+    /// until the client sees each slot it took from change.
+    /// [`ModError::NotAvailable`] if the client has no machine there;
+    /// [`ModError::NoItem`] if it has no such list.
+    pub async fn take_out(&mut self, pos: V3s16, list: &str) -> Result<Machine, ClientError> {
+        self.known(pos)?;
+        self.move_out(pos, list).await?;
+        self.known(pos)
+    }
+
+    /// The slots of `list` of the node at `pos`, as the client sees them.
+    fn node_list(&self, pos: V3s16, list: &str) -> Option<Vec<Slot>> {
+        let metadata = self.client.session().world().metadata(pos)?;
+        metadata.inventory.list(list)?;
+        Some(stacks(metadata, list))
+    }
+
+    /// [`put_in`](Self::put_in) for any node with an inventory.
+    async fn move_in(
+        &mut self,
+        pos: V3s16,
+        list: &str,
+        from: u32,
+        count: u16,
+    ) -> Result<(), ClientError> {
+        let slots = self.node_list(pos, list).ok_or(ModError::NoItem)?;
         let stack = self.main_stack(from)?;
         let to = slots
             .iter()
@@ -260,18 +293,18 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
             to_index: u32::try_from(to).unwrap_or(0),
         };
         self.client.inventory_action(action).await?;
-        // the machine's lists come after the player's
-        self.wait_for(pos, |m| slot(m, list, to) != before).await
+        // the node's lists come after the player's
+        let list = list.to_string();
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                node_slot(s, pos, &list, to) != before
+            })
+            .await
     }
 
-    /// Takes everything out of `list` of the machine at `pos` (such as
-    /// `dst`) into the player's main list, as far as there is room, and waits
-    /// until the client sees each slot it took from change.
-    /// [`ModError::NotAvailable`] if the client has no machine there;
-    /// [`ModError::NoItem`] if it has no such list.
-    pub async fn take_out(&mut self, pos: V3s16, list: &str) -> Result<Machine, ClientError> {
-        let current = self.known(pos)?;
-        let slots = current.list(list).ok_or(ModError::NoItem)?.to_vec();
+    /// [`take_out`](Self::take_out) for any node with an inventory.
+    async fn move_out(&mut self, pos: V3s16, list: &str) -> Result<(), ClientError> {
+        let slots = self.node_list(pos, list).ok_or(ModError::NoItem)?;
         for (index, stack) in slots.iter().enumerate() {
             let Some((_, count)) = stack else { continue };
             let action = InventoryAction::MoveSomewhere {
@@ -284,14 +317,16 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
             };
             self.client.inventory_action(action).await?;
         }
-        // each slot taken from changes, though the machine may fill it again
-        self.wait_for(pos, |m| {
-            slots
-                .iter()
-                .enumerate()
-                .all(|(i, before)| before.is_none() || slot(m, list, i) != *before)
-        })
-        .await
+        // each slot taken from changes, though the node may fill it again
+        let list = list.to_string();
+        self.client
+            .wait_until(ReplyTiming::default().limit, |s| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .all(|(i, before)| before.is_none() || node_slot(s, pos, &list, i) != *before)
+            })
+            .await
     }
 
     /// The machine at `pos`. [`ModError::NotAvailable`] if the client has
@@ -334,59 +369,6 @@ impl<'a, A: AuthProvider> Techage<'a, A> {
             .ok_or(ModError::NotAvailable)?;
         let answer = form.press(button).ok_or(ModError::NotAvailable)?;
         self.client.send_node_fields(pos, NODE_FORM, &answer).await
-    }
-
-    /// The charcoal pile whose lighter is (or was) at `pos`. `None` if the
-    /// client sees no lighter or charcoal there.
-    #[must_use]
-    pub fn charcoal_pile(&self, pos: V3s16) -> Option<PileState> {
-        let session = self.client.session();
-        let name = session.node_name(session.world().node(pos)?.content)?;
-        pile_state(name, session.world().metadata(pos))
-    }
-
-    /// Builds `plan` as a player does ([`Client::build`]), lights its
-    /// lighter through the hole with flint and steel, and closes the hole,
-    /// well within the 10 seconds a lit pile has to be whole. The player
-    /// needs all of the plan's items and `fire:flint_and_steel`. Returns
-    /// the pile's state, which is [`PileState::Starting`] until techage
-    /// next looks (within 20 seconds), then [`PileState::Smoking`].
-    pub async fn build_charcoal_pile(&mut self, plan: &PilePlan) -> Result<PileState, ClientError> {
-        let hole: Vec<V3s16> = plan.close.iter().map(|s| s.at).collect();
-        self.client.build(&plan.build, &hole).await?;
-        self.light(plan.lighter, plan.hole()).await?;
-        self.client.build(&plan.close, &[]).await?;
-        self.charcoal_pile(plan.lighter)
-            .ok_or_else(|| ModError::NoAnswer.into())
-    }
-
-    /// Lights the lighter at `pos` with flint and steel, pointing at it from
-    /// the empty node `from`, as a player does, and waits for it to burn
-    /// (a second later). The player walks within reach if it is not.
-    pub async fn light(&mut self, pos: V3s16, from: V3s16) -> Result<(), ClientError> {
-        self.client.wield_item(iron_age::FLINT_AND_STEEL).await?;
-        // and out of the way of the hole, and of what is beyond it
-        let beyond = V3s16 {
-            x: 2 * from.x - pos.x,
-            y: 2 * from.y - pos.y,
-            z: 2 * from.z - pos.z,
-        };
-        let keep_clear = HashSet::from([from, beyond]);
-        self.client.come_within_reach(pos, &keep_clear).await?;
-        self.client
-            .use_item(PointedThing::Node {
-                under: pos,
-                above: from,
-            })
-            .await?;
-        self.client
-            .wait_until(ReplyTiming::default().limit, |s| {
-                s.world()
-                    .node(pos)
-                    .and_then(|n| s.node_name(n.content))
-                    .is_some_and(|n| n != iron_age::LIGHTER)
-            })
-            .await
     }
 
     /// Waits until the machine at `pos` is as `done` says, as the client

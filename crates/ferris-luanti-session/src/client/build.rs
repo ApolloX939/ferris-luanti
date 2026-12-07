@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
+use ferris_luanti_proto::content::Pointable;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 use tokio::time::{Instant, timeout_at};
 
@@ -231,8 +232,9 @@ impl From<BuildError> for ClientError {
 impl<A: AuthProvider> Client<A> {
     /// Walks the player along `path` (from
     /// [`find_path`](Self::find_path)) with [`PathFollower`], stepping the
-    /// walk every [`WALK_STEP`] seconds and reading events in between, which
-    /// still come from [`next_event`](Self::next_event).
+    /// walk every 0.09 seconds (as often as the server wants positions) and
+    /// reading events in between, which still come from
+    /// [`next_event`](Self::next_event).
     /// [`BuildError::Stuck`] if it makes no progress or `limit` passes.
     pub async fn walk_path(
         &mut self,
@@ -388,9 +390,23 @@ impl<A: AuthProvider> Client<A> {
         )
     }
 
+    /// Whether the node at `pos` is one a placed node replaces and that can
+    /// be pointed at, such as a flame or tall grass (not air).
+    fn replaceable(&mut self, pos: V3s16) -> bool {
+        let Some(node) = self.session.world().node(pos) else {
+            return false;
+        };
+        matches!(
+            self.session.node_features(node.content),
+            Ok(Some(f)) if f.buildable_to && f.pointable == Pointable::Yes
+        )
+    }
+
     /// Places `step`'s item at its place as a player does: wields it, comes
     /// within reach (never standing in `keep_clear`), places it against a
-    /// neighbor ([`support`]) and waits for the server to have put a node
+    /// neighbor ([`support`]), or into the node there if that is one a
+    /// placed node replaces (one that can be pointed at, such as a
+    /// flame), and waits for the server to have put a node
     /// there and taken the item.
     pub async fn place_step(
         &mut self,
@@ -401,9 +417,15 @@ impl<A: AuthProvider> Client<A> {
         let before = node_name(&self.session, at);
         self.wield_item(&step.item).await?;
         self.come_within_reach(at, keep_clear).await?;
-        let under = support(at, |p| self.holds_a_node(p)).ok_or(BuildError::NoSupport(at))?;
+        // pointed at, a node a placed one replaces is where it goes
+        let (under, above) = if self.replaceable(at) {
+            (at, V3s16 { y: at.y + 1, ..at })
+        } else {
+            let under = support(at, |p| self.holds_a_node(p)).ok_or(BuildError::NoSupport(at))?;
+            (under, at)
+        };
         let count = count_of(&self.session, &step.item);
-        self.place(under, at).await?;
+        self.place(under, above).await?;
         let placed = |s: &Session<A>| node_name(s, at).is_some_and(|n| Some(&n) != before.as_ref());
         match self.wait_until(PLACE_WAIT, placed).await {
             Err(ClientError::Mod(ModError::NoAnswer)) => {

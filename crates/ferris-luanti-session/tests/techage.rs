@@ -16,9 +16,12 @@
 
 use std::time::Duration;
 
+use ferris_luanti_proto::formspec::Element;
 use ferris_luanti_proto::wire::V3s16;
+use ferris_luanti_session::client::build::Step;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
+use ferris_luanti_session::mods::techage::iron_age::{BurnerState, MeltingRecipe, coal_burner};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -291,15 +294,8 @@ async fn live_items_go_into_and_come_out_of_a_machine() {
 #[ignore = "needs the techage server from docker/mods-test"]
 async fn live_the_player_builds_and_lights_a_charcoal_pile() {
     let mut client = join("tapile").await;
-    client.send_command("ft_ta_floor", "").await.unwrap();
-    let corner = reported(&mut client, "ferris_test: techage floor at ").await;
-    go_to(&mut client, offset(corner, 0, 0, 0)).await;
+    let corner = on_a_floor(&mut client, 0, 0).await;
     let lighter = offset(corner, 5, 1, 5);
-    wait_until(&mut client, "the floor", |c| {
-        node_at(c, offset(corner, 10, -1, 10)).as_deref() == Some("default:stone")
-            && node_at(c, offset(lighter, 0, 3, 0)).as_deref() == Some("air")
-    })
-    .await;
     for (item, count) in [
         ("default:wood", 26),
         ("default:dirt", 98),
@@ -365,4 +361,147 @@ async fn live_the_player_builds_and_lights_a_charcoal_pile() {
         client.techage().charcoal_pile(lighter),
         Some(PileState::Charcoal)
     );
+}
+
+/// Makes an empty floor, stands the player at (dx, 0, dz) on it, and
+/// returns its corner.
+async fn on_a_floor(client: &mut TestClient, dx: i16, dz: i16) -> V3s16 {
+    client.send_command("ft_ta_floor", "").await.unwrap();
+    let corner = reported(client, "ferris_test: techage floor at ").await;
+    go_to(client, offset(corner, dx, 0, dz)).await;
+    wait_until(client, "the floor", |c| {
+        node_at(c, offset(corner, 10, -1, 10)).as_deref() == Some("default:stone")
+            && node_at(c, offset(corner, 5, 5, 5)).as_deref() == Some("air")
+    })
+    .await;
+    corner
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_melting_pots_recipes_are_read_from_its_guide() {
+    let mut client = join("taguide").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    give(&mut client, "techage:meltingpot", 1).await;
+    let pot = offset(corner, 4, 0, 2);
+    client
+        .build(&[Step::new(pot, "techage:meltingpot")], &[])
+        .await
+        .unwrap();
+    let read = client.techage().melting_pot(pot).unwrap();
+    assert_eq!((read.active, read.heat), (false, 0));
+    assert_eq!((read.src.len(), read.dst.len()), (4, 4));
+
+    let recipes = client.techage().melting_recipes(pot).await.unwrap();
+    assert!(recipes.len() >= 2, "{recipes:?}");
+    assert!(
+        recipes.contains(&MeltingRecipe {
+            inputs: vec!["default:iron_lump".into()],
+            output: "techage:iron_ingot".into(),
+            count: 1,
+            heat: 5,
+            time: 3,
+        }),
+        "{recipes:?}"
+    );
+    assert!(
+        recipes.contains(&MeltingRecipe {
+            inputs: vec!["default:cobble".into()],
+            output: "default:obsidian".into(),
+            count: 1,
+            heat: 10,
+            time: 8,
+        }),
+        "{recipes:?}"
+    );
+    // back on the inventory tab
+    let form = client.session().node_formspec(pot).unwrap();
+    assert!(
+        form.formspec()
+            .elements
+            .iter()
+            .any(|e| matches!(e, Element::TabHeader { current: 1, .. })),
+        "{form:?}"
+    );
+    assert_eq!(client.techage().melting_pot(pot).unwrap().src.len(), 4);
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_the_player_builds_a_coal_burner_and_melts_iron() {
+    let mut client = join("taburner").await;
+    let corner = on_a_floor(&mut client, 1, 5).await;
+    let plan = coal_burner(offset(corner, 5, 1, 2), 5);
+    for (item, count) in [
+        ("default:cobble", 71),
+        ("techage:charcoal", 5),
+        ("techage:lighter", 1),
+        ("fire:flint_and_steel", 1),
+        ("techage:meltingpot", 1),
+        ("default:iron_lump", 3),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    let state = client.techage().build_coal_burner(&plan).await.unwrap();
+    assert_eq!(state, BurnerState::Burning);
+    for step in &plan.build {
+        let expected = if step.at == plan.lighter {
+            "techage:coal_lighter_burn"
+        } else if step.item == "techage:charcoal" {
+            "techage:charcoal_burn"
+        } else {
+            step.item.as_str()
+        };
+        // the charcoal starts burning with the lighter
+        wait_until(&mut client, expected, |c| {
+            node_at(c, step.at).as_deref() == Some(expected)
+        })
+        .await;
+    }
+    assert_eq!(node_at(&client, plan.hole()).as_deref(), Some("air"));
+
+    let pot = client.techage().set_melting_pot(&plan).await.unwrap();
+    assert_eq!(pot.pos, plan.pot);
+    // the flame under it is the burner's heat, which the pot shows within
+    // a burner cycle (5 seconds)
+    let pot = client
+        .techage()
+        .wait_for_pot(plan.pot, Duration::from_secs(10), |p| p.heat == 5)
+        .await
+        .unwrap();
+    assert!(!pot.active);
+
+    let from = u32::try_from(
+        client
+            .session()
+            .inventory()
+            .list("main")
+            .unwrap()
+            .items
+            .iter()
+            .position(|s| s.name == "default:iron_lump")
+            .unwrap(),
+    )
+    .unwrap();
+    let pot = client
+        .techage()
+        .put_in_pot(plan.pot, from, 3)
+        .await
+        .unwrap();
+    assert_eq!(pot.src[0], Some(("default:iron_lump".to_string(), 3)));
+    // 3 seconds a lump
+    let pot = client
+        .techage()
+        .wait_for_pot(plan.pot, Duration::from_secs(20), |p| {
+            p.dst[0] == Some(("techage:iron_ingot".to_string(), 3))
+        })
+        .await
+        .unwrap();
+    assert!(pot.src.iter().all(Option::is_none), "{pot:?}");
+    client.techage().take_from_pot(plan.pot).await.unwrap();
+    wait_until(&mut client, "the ingots", |c| {
+        count_of(c, "techage:iron_ingot") == 3
+    })
+    .await;
 }

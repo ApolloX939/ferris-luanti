@@ -59,7 +59,7 @@ pub struct Size {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ListLocation {
-    /// `context`: whatever the formspec belongs to, usually the node that
+    /// `context` (or `current_name`): whatever the formspec belongs to, usually the node that
     /// was clicked.
     Context,
     /// A named inventory.
@@ -653,7 +653,8 @@ fn size(s: &str) -> Option<Size> {
 
 fn list_location(s: &str) -> Option<ListLocation> {
     let s = s.trim();
-    if s == "context" {
+    // Luanti takes `current_name` for `context`
+    if s == "context" || s == "current_name" {
         return Some(ListLocation::Context);
     }
     let (kind, rest) = s.split_once(':').unwrap_or((s, ""));
@@ -2008,6 +2009,23 @@ mod tests {
         );
         assert_eq!(f.elements[3], Element::ListRing(None));
         assert!(matches!(&f.elements[4], Element::Other { .. }));
+    }
+
+    #[test]
+    fn current_name_is_the_context() {
+        // Luanti reads `current_name` as `context` (parseList, parseListRing)
+        let f = Formspec::parse("list[current_name;src;0,0;2,2;]listring[current_name;dst]");
+        assert!(matches!(
+            &f.elements[0],
+            Element::List {
+                location: ListLocation::Context,
+                ..
+            }
+        ));
+        assert_eq!(
+            f.elements[1],
+            Element::ListRing(Some((ListLocation::Context, "dst".into())))
+        );
     }
 
     #[test]
