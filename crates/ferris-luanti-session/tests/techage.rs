@@ -23,6 +23,7 @@ use ferris_luanti_session::client::build::{Facing, Step};
 use ferris_luanti_session::client::pickup::dropped_items_near;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
+use ferris_luanti_session::mods::techage::furnace::{self, furnace_on_grid};
 use ferris_luanti_session::mods::techage::hydrogen::{self, hydrogen_line};
 use ferris_luanti_session::mods::techage::iron_age::{
     BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
@@ -1485,4 +1486,60 @@ async fn live_a_water_inlet_fills_a_tank() {
     .await;
     let tank = client.techage().tank(plan.tank).unwrap();
     assert_eq!(tank.liquid.unwrap().0, "techage:water");
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_furnace_heater_lets_an_industrial_furnace_cook() {
+    let mut client = join("tafurnace").await;
+    let (end, _) = wind_power(
+        &mut client,
+        0,
+        &[
+            (furnace::HEATER, 1),
+            (furnace::FURNACE_TOP, 1),
+            ("default:cobble", 2),
+        ],
+    )
+    .await;
+    let plan = furnace_on_grid(end);
+    client.techage().build_furnace(&plan).await.unwrap();
+    assert!(!client.techage().heater(plan.heater).unwrap().heating);
+    let cobble = slot_of(&client, "default:cobble");
+    client
+        .techage()
+        .put_in(plan.top, "src", cobble, 2)
+        .await
+        .unwrap();
+    let menu = client
+        .techage()
+        .choose_furnace_output(plan.top, "default:obsidian")
+        .await
+        .unwrap();
+    assert_eq!(menu.output.as_deref(), Some("default:obsidian"));
+    // the heater heats once the furnace is started. Right after the grid changes the start may find no power; the button
+    // then stops the furnace, and the next press tries again
+    for _ in 0..8 {
+        let started = client.techage().start(plan.top).await.unwrap();
+        if started.state != Some(MachineState::Fault) {
+            break;
+        }
+        client.techage().stop(plan.top).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    wait_until(&mut client, "the heater to heat", |c| {
+        node_at(c, plan.heater).as_deref() == Some(furnace::HEATER_ON)
+    })
+    .await;
+    assert!(client.techage().heater(plan.heater).unwrap().heating);
+    // cobble becomes obsidian in an industrial furnace, which no ordinary
+    // furnace does
+    client
+        .techage()
+        .wait_for_machine(plan.top, Duration::from_secs(90), |m| {
+            m.list("dst")
+                .is_some_and(|l| l.iter().flatten().any(|(n, _)| n == "default:obsidian"))
+        })
+        .await
+        .unwrap();
 }
