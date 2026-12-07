@@ -1,5 +1,5 @@
-//! TA1, the iron age: charcoal from a pile of wood under dirt, and a coal
-//! burner that heats a melting pot.
+//! TA1, the iron age: charcoal from a pile of wood under dirt, a coal burner
+//! that heats a melting pot, and a hammer and a gravel sieve for ore.
 //!
 //! A charcoal pile is a 3×3×3 cube of wood with a lighter at the center of
 //! its bottom, all in a 5×5×5 shell of dirt (98 dirt, 26 wood). Lit with
@@ -19,6 +19,10 @@
 //! charcoal: that is its heat. A melting pot set in the flame two nodes above
 //! the tower melts what its recipes need no more heat for. [`coal_burner`]
 //! plans one with a staircase beside it, to reach the top.
+//!
+//! A hammer smashes stone to gravel where it is ([`HAMMERS`]); a gravel
+//! sieve punched with gravel sieves it, now and then into ore, and drops
+//! what it gets under itself, for the player to pick up.
 
 use ferris_luanti_proto::nodemeta::NodeMetadata;
 use ferris_luanti_proto::wire::V3s16;
@@ -28,7 +32,7 @@ use ferris_luanti_proto::formspec::{Element, Formspec};
 use std::collections::HashSet;
 
 use ferris_luanti_proto::formspec::{Form, Submission};
-use ferris_luanti_proto::message::PointedThing;
+use ferris_luanti_proto::message::{InteractAction, PointedThing};
 
 use super::super::{ModError, NODE_FORM, field, flatten, number, plain, read_in, stacks};
 use super::{Slot, Techage};
@@ -74,6 +78,49 @@ pub const MELTING_POT_ACTIVE: &str = "techage:meltingpot_active";
 /// The tab header of a melting pot's form: 1 is its inventory, 2 its
 /// guide to the recipes.
 pub const POT_TABS: &str = "tab";
+
+/// Techage's hammers, which smash stone to gravel where it is, weakest
+/// first.
+pub const HAMMERS: [&str; 6] = [
+    "techage:hammer_stone",
+    "techage:hammer_bronze",
+    "techage:hammer_steel",
+    "techage:hammer_mese",
+    "techage:hammer_diamond",
+    "techage:hammer_meridium",
+];
+
+/// The gravel sieve at rest, the one to punch. While it sieves it turns
+/// through `techage:sieve0` to `techage:sieve2`.
+pub const SIEVE: &str = "techage:sieve3";
+
+/// A gravel sieve, as the client sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GravelSieve {
+    /// Where it is.
+    pub pos: V3s16,
+    /// How far through a round it is, 0 to 3; 3 is at rest.
+    pub stage: u8,
+    /// The gravel waiting to be sieved.
+    pub src: Slot,
+}
+
+impl GravelSieve {
+    /// Whether it is at rest with nothing to sieve.
+    pub fn is_idle(&self) -> bool {
+        self.stage == 3 && self.src.is_none()
+    }
+}
+
+/// The gravel sieve at `pos`, a node named `name` with `metadata`.
+pub fn gravel_sieve(pos: V3s16, name: &str, metadata: &NodeMetadata) -> Option<GravelSieve> {
+    let stage = name.strip_prefix("techage:sieve")?.parse().ok()?;
+    (stage <= 3).then(|| GravelSieve {
+        pos,
+        stage,
+        src: stacks(metadata, "src").into_iter().next().flatten(),
+    })
+}
 
 /// Where a charcoal pile is in its burning, read at its lighter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,6 +551,99 @@ impl<A: AuthProvider> Techage<'_, A> {
         self.known_pot(pot)
     }
 
+    /// Smashes the stone (or cobble) at `pos` to gravel with a techage
+    /// hammer from the player's inventory, as a player does: wields the
+    /// first hammer of [`HAMMERS`] it has, walks within reach and digs it.
+    /// The node turns to gravel where it is (and falls if nothing is under
+    /// it); the player does not keep the stone. Returns what the node is
+    /// then. [`BuildError::NoItem`](crate::client::build::BuildError::NoItem)
+    /// without a hammer.
+    pub async fn smash(&mut self, pos: V3s16) -> Result<String, ClientError> {
+        let hammer = {
+            let session = self.client.session();
+            HAMMERS
+                .into_iter()
+                .find(|h| {
+                    session
+                        .inventory()
+                        .list("main")
+                        .is_some_and(|l| l.items.iter().any(|s| s.name == *h))
+                })
+                .unwrap_or(HAMMERS[0])
+        };
+        self.client.wield_item(hammer).await?;
+        self.client.come_within_reach(pos, &HashSet::new()).await?;
+        let name_at = |s: &Session<A>| {
+            s.world()
+                .node(pos)
+                .and_then(|n| s.node_name(n.content))
+                .map(str::to_string)
+        };
+        let before = name_at(self.client.session());
+        let params = self.client.dig(pos).await?;
+        let limit =
+            std::time::Duration::from_secs_f32(params.time.max(0.0)) + ReplyTiming::default().limit;
+        self.client
+            .wait_until(limit, |s| name_at(s) != before)
+            .await?;
+        // the dig takes the node away, and the hammer puts gravel there a
+        // moment later
+        let gravel = |s: &Session<A>| name_at(s).is_some_and(|n| n.ends_with("gravel"));
+        match self
+            .client
+            .wait_until(std::time::Duration::from_secs(1), gravel)
+            .await
+        {
+            Ok(()) | Err(ClientError::Mod(ModError::NoAnswer)) => {}
+            Err(e) => return Err(e),
+        }
+        let session = self.client.session();
+        Ok(session
+            .world()
+            .node(pos)
+            .and_then(|n| session.node_name(n.content))
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// The gravel sieve at `pos`. `None` if the client has none there.
+    #[must_use]
+    pub fn gravel_sieve(&self, pos: V3s16) -> Option<GravelSieve> {
+        read_in(self.client.session(), pos, gravel_sieve)
+    }
+
+    /// Sieves one of `gravel` (`default:gravel` or `techage:basalt_gravel`)
+    /// with the gravel sieve at `pos`, as a player does: waits for it to be
+    /// at rest, wields the gravel, walks within reach and punches the sieve,
+    /// which takes one and starts. About 4.5 seconds later it drops what it
+    /// sieved out under itself, which [`Client::pick_up`] takes. Returns the
+    /// sieve as it starts.
+    ///
+    /// [`Client::pick_up`]: crate::client::Client::pick_up
+    pub async fn sieve(&mut self, pos: V3s16, gravel: &str) -> Result<GravelSieve, ClientError> {
+        let at_rest = |s: &Session<A>| read_in(s, pos, gravel_sieve).is_some_and(|g| g.stage == 3);
+        self.client
+            .wait_until(std::time::Duration::from_secs(10), at_rest)
+            .await?;
+        self.client.wield_item(gravel).await?;
+        self.client.come_within_reach(pos, &HashSet::new()).await?;
+        let above = V3s16 {
+            y: pos.y + 1,
+            ..pos
+        };
+        // a punch is the start of a dig
+        self.client.start_digging(pos, above).await?;
+        self.client
+            .interact(InteractAction::StopDigging, PointedThing::Nothing)
+            .await?;
+        let started = |s: &Session<A>| read_in(s, pos, gravel_sieve).is_some_and(|g| g.stage != 3);
+        self.client
+            .wait_until(ReplyTiming::default().limit, started)
+            .await?;
+        self.gravel_sieve(pos)
+            .ok_or_else(|| ModError::NoAnswer.into())
+    }
+
     /// The melting pot at `pos`. `None` if the client has none there.
     #[must_use]
     pub fn melting_pot(&self, pos: V3s16) -> Option<MeltingPot> {
@@ -846,5 +986,16 @@ mod tests {
             }
         );
         assert!(guide_page("size[8,8]list[current_name;src;0,0;2,2;]").is_none());
+    }
+
+    #[test]
+    fn a_gravel_sieve_is_read_with_its_stage() {
+        let sieve = gravel_sieve(LIGHT, SIEVE, &NodeMetadata::default()).unwrap();
+        assert_eq!((sieve.stage, sieve.src.as_ref()), (3, None));
+        assert!(sieve.is_idle());
+        let sieve = gravel_sieve(LIGHT, "techage:sieve1", &NodeMetadata::default()).unwrap();
+        assert!(!sieve.is_idle());
+        assert!(gravel_sieve(LIGHT, "techage:sieve4", &NodeMetadata::default()).is_none());
+        assert!(gravel_sieve(LIGHT, "techage:auto_sieve3", &NodeMetadata::default()).is_none());
     }
 }

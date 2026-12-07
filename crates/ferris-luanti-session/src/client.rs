@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 use std::fmt;
 
 pub mod build;
+pub mod pickup;
 
 use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_proto::message::DenyReason;

@@ -14,14 +14,18 @@
 // Test code: panicking on unexpected results is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use ferris_luanti_proto::formspec::Element;
-use ferris_luanti_proto::wire::V3s16;
+use ferris_luanti_proto::wire::{V3f, V3s16};
 use ferris_luanti_session::client::build::Step;
+use ferris_luanti_session::client::pickup::dropped_items_near;
 use ferris_luanti_session::client::{Client, ClientError};
 use ferris_luanti_session::mods::ModError;
-use ferris_luanti_session::mods::techage::iron_age::{BurnerState, MeltingRecipe, coal_burner};
+use ferris_luanti_session::mods::techage::iron_age::{
+    BurnerState, GravelSieve, MeltingRecipe, coal_burner, gravel_sieve,
+};
 use ferris_luanti_session::mods::techage::{
     Machine, MachineState, PileState, charcoal_pile, machine, pile_state,
 };
@@ -502,6 +506,87 @@ async fn live_the_player_builds_a_coal_burner_and_melts_iron() {
     client.techage().take_from_pot(plan.pot).await.unwrap();
     wait_until(&mut client, "the ingots", |c| {
         count_of(c, "techage:iron_ingot") == 3
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the techage server from docker/mods-test"]
+async fn live_a_hammer_smashes_stone_and_a_sieve_sieves_gravel() {
+    let mut client = join("tasieve").await;
+    let corner = on_a_floor(&mut client, 2, 2).await;
+    for (item, count) in [
+        ("default:cobble", 1),
+        ("techage:hammer_steel", 1),
+        ("techage:sieve3", 1),
+        ("default:gravel", 2),
+    ] {
+        give(&mut client, item, count).await;
+    }
+
+    // the hammer turns the cobble to gravel where it is, and the player
+    // keeps no cobble
+    let stone = offset(corner, 4, 0, 2);
+    client
+        .build(&[Step::new(stone, "default:cobble")], &[])
+        .await
+        .unwrap();
+    let smashed = client.techage().smash(stone).await.unwrap();
+    assert_eq!(smashed, "default:gravel");
+    idle(&mut client, Duration::from_secs(1)).await;
+    assert_eq!(count_of(&client, "default:cobble"), 0);
+
+    let at = offset(corner, 6, 0, 4);
+    client
+        .build(&[Step::new(at, "techage:sieve3")], &[])
+        .await
+        .unwrap();
+    assert!(client.techage().gravel_sieve(at).unwrap().is_idle());
+    for _ in 0..2 {
+        let sieve = client.techage().sieve(at, "default:gravel").await.unwrap();
+        assert!(!sieve.is_idle());
+    }
+    assert_eq!(count_of(&client, "default:gravel"), 0);
+
+    // each gravel gives one thing: gravel, sieved gravel or an ore
+    let near = V3f {
+        x: f32::from(at.x),
+        y: f32::from(at.y),
+        z: f32::from(at.z),
+    };
+    let sieved = |c: &TestClient| {
+        dropped_items_near(c.session().world(), near, 1.5)
+            .iter()
+            .map(|i| u32::from(i.count))
+            .sum::<u32>()
+    };
+    wait_until(&mut client, "what is sieved", |c| {
+        sieved(c) == 2 && sieve_at(c, at).is_some_and(|s| s.is_idle())
+    })
+    .await;
+    let items = dropped_items_near(client.session().world(), near, 1.5);
+    let before: u32 = items.iter().map(|i| count_of(&client, &i.name)).sum();
+    for item in &items {
+        client.pick_up(item, &HashSet::new()).await.unwrap();
+    }
+    wait_until(&mut client, "the sieved items", |c| {
+        items.iter().map(|i| count_of(c, &i.name)).sum::<u32>() == before + 2
+    })
+    .await;
+}
+
+/// The gravel sieve at `pos`.
+fn sieve_at(client: &TestClient, pos: V3s16) -> Option<GravelSieve> {
+    let name = node_at(client, pos)?;
+    gravel_sieve(pos, &name, client.session().world().metadata(pos)?)
+}
+
+/// Reads events for `time`.
+async fn idle(client: &mut TestClient, time: Duration) {
+    let _ = timeout(time, async {
+        loop {
+            client.next_event().await.unwrap().unwrap();
+        }
     })
     .await;
 }
