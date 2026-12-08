@@ -6,7 +6,11 @@
 
 use std::time::Duration;
 
-use ferris_luanti_session::session::{AuthIntent, Config, MediaPolicy};
+use ferris_luanti_proto::map::{MapBlock, Node};
+use ferris_luanti_proto::message::{AuthMethods, ChatKind, DenyReason, ToClient};
+use ferris_luanti_proto::wire::{V3f, V3s16};
+use ferris_luanti_session::reconnect::ReconnectCause;
+use ferris_luanti_session::session::{AuthIntent, Config, Event, MediaPolicy, MediaSource};
 use serde_json::{Value, json};
 
 fn config(value: Value) -> Result<Config, String> {
@@ -61,4 +65,86 @@ fn settings_come_back_as_they_were() {
     assert!(json.get("media_cache").is_none(), "{json}");
     let read = config(json.clone()).unwrap();
     assert_eq!(serde_json::to_value(read).unwrap(), json);
+}
+
+#[test]
+fn an_event_is_named_by_what_happened() {
+    let json = |event: &Event| serde_json::to_value(event).unwrap();
+    assert_eq!(json(&Event::Ready), json!("Ready"));
+    assert_eq!(
+        json(&Event::HealthChanged {
+            hp: 19,
+            damage_effect: true
+        }),
+        json!({"HealthChanged": {"hp": 19, "damage_effect": true}})
+    );
+    let reconnecting = Event::Reconnecting {
+        cause: ReconnectCause::ServerRequest,
+        attempt: 1,
+        attempts: 3,
+        delay: Duration::from_millis(1500),
+    };
+    assert_eq!(
+        json(&reconnecting),
+        json!({"Reconnecting": {
+            "cause": "ServerRequest", "attempt": 1, "attempts": 3, "delay": 1.5
+        }})
+    );
+}
+
+#[test]
+fn events_come_back_as_they_were() {
+    let at = V3s16 { x: -1, y: 2, z: 3 };
+    for event in [
+        Event::Authenticated {
+            map_seed: u64::MAX,
+            send_interval: 0.1,
+            sudo_auth_methods: AuthMethods(2),
+        },
+        Event::Denied {
+            reason: DenyReason::AlreadyConnected,
+            custom_reason: String::new(),
+            reconnect: false,
+        },
+        Event::MediaReceived {
+            name: "a.png".into(),
+            sha1: [7; 20],
+            size: 3,
+            data: Some(vec![0, 1, 255]),
+            source: MediaSource::Http,
+        },
+        Event::NodeChanged {
+            pos: at,
+            node: Node::new(9),
+        },
+        Event::BlocksForgotten {
+            blocks: vec![(at, MapBlock::filled(Node::new(7)))],
+        },
+        Event::Moved {
+            position: V3f {
+                x: 0.5,
+                y: 8.5,
+                z: -2.0,
+            },
+            pitch: 1.0,
+            yaw: 90.0,
+        },
+        Event::Chat {
+            kind: ChatKind::Raw,
+            sender: String::new(),
+            message: "<a> hi".into(),
+            timestamp: 5,
+        },
+        Event::Message(ToClient::TimeOfDay {
+            time: 6000,
+            speed: 72.0,
+        }),
+    ] {
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Event>(&json).unwrap(),
+            event,
+            "{json}"
+        );
+    }
 }

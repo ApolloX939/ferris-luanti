@@ -673,6 +673,7 @@ pub struct Outgoing {
 /// Something the application should know about.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Event {
     /// Login succeeded.
     Authenticated {
@@ -706,6 +707,7 @@ pub enum Event {
         /// The most tries there will be.
         attempts: u32,
         /// How long the client waits first.
+        #[cfg_attr(feature = "serde", serde(with = "crate::seconds"))]
         delay: Duration,
     },
     /// The item definitions arrived and were indexed (and parsed too, with
@@ -942,6 +944,7 @@ pub enum Event {
 /// Where a media file came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MediaSource {
     /// The [`Config::media_cache`].
     Cache,

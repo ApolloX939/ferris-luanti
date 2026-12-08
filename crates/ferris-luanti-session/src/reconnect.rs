@@ -163,6 +163,7 @@ impl Reconnect {
 /// Why the client is reconnecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReconnectCause {
     /// [`Reconnect::server_request`].
     ServerRequest,
