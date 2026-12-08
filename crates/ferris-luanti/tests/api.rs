@@ -21,3 +21,12 @@ fn what_errors_and_methods_carry_can_be_named() {
         ferris_luanti::net::UdpTransport::connection;
     let _: Option<Incoming> = None;
 }
+
+#[test]
+fn the_prelude_has_the_errors_that_say_why_an_action_failed() {
+    let lost = ClientError::from(ActionError::Path(PathError::NoPath));
+    assert!(matches!(
+        lost,
+        ClientError::Action(ActionError::Path(PathError::NoPath))
+    ));
+}

@@ -47,9 +47,12 @@
 //! | Chat and commands | [`Client::send_chat`], [`Client::send_command`], [`Event::Chat`] |
 //! | A command's replies, and the list of commands | [`Client::run_command`], [`Client::list_commands`] |
 //! | The map and other players | [`world::World`]: nodes, [`world::ActiveObject`]s, the player list |
-//! | Digging and placing | [`Client::dig`], [`Client::place`], [`Client::punch`] |
+//! | Digging and placing | [`Client::dig`], [`Client::stop_digging`], [`Client::place`] |
+//! | Wielding, punching and right-clicking a node | [`Client::wield_item`], [`Client::punch_node`], [`Client::right_click`] |
+//! | Punching and right-clicking an object | [`Client::punch`], [`Client::interact_object`] |
 //! | Nodes that hurt | [`Session::hazard_at`]; the pathfinder keeps out of them |
-//! | Walking | [`Client::walk`] with [`physics::WalkInput`]; [`Client::find_path`] and [`path::PathFollower`] to go somewhere |
+//! | Walking | [`Client::walk`] with [`physics::WalkInput`] |
+//! | Going somewhere | [`Client::go_to`], or [`Client::find_path`] and [`Client::walk_path`] |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
 //! | Menus (formspecs) | [`Event::ShowFormspec`], [`Session::open_form`], [`proto::formspec::Form`] |
 //!
@@ -112,11 +115,12 @@ pub mod prelude {
     pub use ferris_luanti_proto::message::{ChatKind, InteractAction, PointedThing};
     pub use ferris_luanti_proto::text::unescape_enriched;
     pub use ferris_luanti_proto::wire::{V3f, V3s16};
+    pub use ferris_luanti_session::client::actions::ActionError;
     pub use ferris_luanti_session::client::{Client, ClientError};
     pub use ferris_luanti_session::command::{
         CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
     };
-    pub use ferris_luanti_session::path::PathOptions;
+    pub use ferris_luanti_session::path::{PathError, PathOptions};
     pub use ferris_luanti_session::physics::{Hazard, WalkInput};
     pub use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};
     pub use ferris_luanti_session::session::{
