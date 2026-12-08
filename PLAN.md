@@ -159,6 +159,7 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 - Example bot (from alternate source)
 - API guide and crate documentation (partly from alternate source)
 - Fuzz the decoders
+- Before publishing, look again at the oldest Python the wheels support: 3.11, which stops getting security fixes in October 2027 (then make it 3.12)
 - Publish to crates.io and PyPI
 
 ## Separate From the Roadmap

@@ -6,10 +6,35 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
+# not for crates.io: it is published to PyPI
 publish = false
 
-[lints]
-workspace = true
+[lib]
+# the native part of the `ferris_luanti` Python package
+name = "_native"
+crate-type = ["cdylib"]
+# it only runs inside Python: its tests are in `tests/`, in Python
+test = false
+doctest = false
+
+[dependencies]
+ferris-luanti-bindings = { path = "../ferris-luanti-bindings", version = "0.1.0" }
+serde_json.workspace = true
+# one wheel for every Python from 3.11 on (the stable ABI)
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+
+[build-dependencies]
+pyo3-build-config = "0.30"
+
+# Not the workspace lints: those forbid unsafe code, which cannot be lifted,
+# and PyO3's macros expand to it for the C interface. None is written by hand.
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

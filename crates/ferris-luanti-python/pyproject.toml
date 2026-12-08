@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ferris-luanti"
+description = "A client for the Luanti protocol, to write bots in Python"
+readme = "README.md"
+# one wheel covers this and everything newer
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Games/Entertainment",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/ApolloX939/ferris-luanti"
+
+[tool.maturin]
+python-source = "python"
+module-name = "ferris_luanti._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
