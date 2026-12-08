@@ -19,6 +19,7 @@ pub const DEFAULT_FOV: f32 = 72.0 * std::f32::consts::PI / 180.0;
 
 /// The local player's state.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Player {
     position: Option<V3f>,
     speed: V3f,

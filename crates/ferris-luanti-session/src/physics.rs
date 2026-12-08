@@ -101,6 +101,7 @@ fn node_at(x: f32, y: f32, z: f32) -> Option<V3s16> {
 /// How a node hurts a player who is in it (the server applies both,
 /// `PlayerSAO::step`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hazard {
     /// Health lost each second with any part of the body in the node.
     pub damage_per_second: u32,

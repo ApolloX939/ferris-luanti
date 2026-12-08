@@ -86,6 +86,7 @@ pub const INIT_RESEND_INTERVAL: Duration = Duration::from_millis(1500);
 /// An authentication mechanism the client can use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Mechanism {
     /// Normal SRP login.
     Srp,
@@ -588,6 +589,7 @@ const REJOIN_PAUSE: Duration = Duration::from_millis(1500);
 /// Where the session is in the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum State {
     /// `Init` sent; waiting for `Hello`.
     AwaitingHello,

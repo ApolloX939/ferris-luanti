@@ -44,6 +44,7 @@ impl Default for ReplyTiming {
 /// One of Luanti's own refusals of a command (`builtin/game/chat.lua`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CommandFailure {
     /// There is no such command.
     Unknown,
@@ -75,6 +76,7 @@ impl CommandFailure {
 
 /// What the server said after a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CommandReply {
     /// The server's lines, in order, as plain text. Lines the server sent for
     /// other reasons in the meantime are among them: nothing tells them apart.
@@ -119,6 +121,7 @@ impl std::error::Error for HelpError {}
 /// A command as `/help` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CommandInfo {
     /// The mod that registered it (`*builtin*` for Luanti's own).
     pub mod_name: String,

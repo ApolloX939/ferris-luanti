@@ -9,11 +9,16 @@ use std::time::Duration;
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::message::{AuthMethods, ChatKind, DenyReason, ToClient};
 use ferris_luanti_proto::wire::{V3f, V3s16};
-use ferris_luanti_session::command::ReplyTiming;
+use ferris_luanti_session::command::{CommandFailure, CommandInfo, CommandReply, ReplyTiming};
 use ferris_luanti_session::path::PathOptions;
-use ferris_luanti_session::physics::WalkInput;
+use ferris_luanti_session::physics::{Hazard, WalkInput};
+use ferris_luanti_session::player::Player;
 use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};
-use ferris_luanti_session::session::{AuthIntent, Config, Event, Keys, MediaPolicy, MediaSource};
+use ferris_luanti_session::session::{
+    AuthIntent, Config, Event, Keys, Mechanism, MediaPolicy, MediaSource, Session, State,
+};
+use ferris_luanti_session::srp::SrpLogin;
+use ferris_luanti_session::world::DroppedItem;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -197,4 +202,38 @@ fn the_other_settings_need_only_what_differs() {
         ..Keys::default()
     };
     settings_with_defaults(json!({"sneak": true}), &keys);
+}
+
+fn comes_back<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T) {
+    let json = serde_json::to_string(value).unwrap();
+    assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value, "{json}");
+}
+
+#[test]
+fn what_a_program_reads_comes_back_as_it_was() {
+    comes_back(&CommandReply {
+        lines: vec!["-!- Invalid command: nope".into()],
+        failure: Some(CommandFailure::Unknown),
+    });
+    // a command's description is built by the library: read one, write it
+    let help = json!({
+        "mod_name": "*builtin*", "name": "help", "params": "", "allowed": true,
+        "description": "Get help"
+    });
+    let info: CommandInfo = serde_json::from_value(help.clone()).unwrap();
+    assert_eq!(serde_json::to_value(info).unwrap(), help);
+    comes_back(&DroppedItem {
+        id: 4,
+        name: "default:dirt".into(),
+        count: 2,
+        position: V3f::default(),
+    });
+    comes_back(&Hazard {
+        damage_per_second: 4,
+        drowning: 0,
+    });
+    let session = Session::new(Config::new("bot"), SrpLogin::new("pw"), Duration::ZERO).unwrap();
+    comes_back::<Player>(session.player());
+    comes_back(&session.state());
+    comes_back(&State::Authenticating(Mechanism::Srp));
 }

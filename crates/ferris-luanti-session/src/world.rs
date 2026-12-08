@@ -54,6 +54,7 @@ pub fn offset(p: V3s16, offset: V3s16) -> Option<V3s16> {
 /// program that wants to extrapolate.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ActiveObject {
     /// The id the server knows it by. Ids are reused after an object is
     /// removed.
@@ -80,6 +81,7 @@ pub struct ActiveObject {
     pub attachment: Option<Attachment>,
     /// The animation tracks that are playing. A server before 5.17 uses
     /// track number 0 only.
+    #[cfg_attr(feature = "serde", serde(with = "tracks"))]
     pub animations: BTreeMap<TrackId, Animation>,
     /// Bones the server has moved, by name.
     pub bones: BTreeMap<String, BoneOverride>,
@@ -102,6 +104,30 @@ fn nodes(v: V3f) -> V3f {
         x: v.x / BS,
         y: v.y / BS,
         z: v.z / BS,
+    }
+}
+
+/// An object's animations in JSON, as a list of pairs: the keys of a JSON
+/// object can only be text, and a track is a number or a name.
+#[cfg(feature = "serde")]
+mod tracks {
+    use std::collections::BTreeMap;
+
+    use ferris_luanti_proto::object::{Animation, TrackId};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        tracks: &BTreeMap<TrackId, Animation>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        to.collect_seq(tracks)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<BTreeMap<TrackId, Animation>, D::Error> {
+        let pairs = Vec::<(TrackId, Animation)>::deserialize(from)?;
+        Ok(pairs.into_iter().collect())
     }
 }
 
@@ -558,6 +584,7 @@ impl World {
 /// send an entity's name; it is known by what it shows, its `wield_item`
 /// property, which is its item string (such as `default:gravel 2`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DroppedItem {
     /// The object's id.
     pub id: u16,
@@ -621,6 +648,8 @@ pub fn dropped_items_near(world: &World, near: V3f, radius: f32) -> Vec<DroppedI
 mod tests {
     use super::*;
     use ferris_luanti_proto::object::ObjectProperties;
+    #[cfg(feature = "serde")]
+    use ferris_luanti_proto::wire::V2f;
 
     fn v(x: i16, y: i16, z: i16) -> V3s16 {
         V3s16 { x, y, z }
@@ -824,5 +853,31 @@ mod tests {
         assert_eq!(one.count, 1);
         assert!(dropped_item(&item_object(9, "mesh", "default:gravel", 0.0)).is_none());
         assert!(dropped_item(&item_object(9, "wielditem", "", 0.0)).is_none());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn an_animated_object_comes_back_from_json_as_it_was() {
+        let mut object = object_at(7, 1.0, 2.0, 3.0, 90.0);
+        let animation = Animation {
+            frame_range: V2f { x: 0.0, y: 40.0 },
+            fps: 30.0,
+            blend: 0.0,
+            looping: true,
+            priority: 1,
+            current_frame: None,
+        };
+        // JSON has only text for the key of an object, and a track is a
+        // number or a name
+        object.animations.insert(TrackId::Number(0), animation);
+        object
+            .animations
+            .insert(TrackId::Name("walk".into()), animation);
+        let json = serde_json::to_value(&object).unwrap();
+        assert_eq!(json["animations"][0][0], serde_json::json!({"Number": 0}));
+        assert_eq!(
+            serde_json::from_value::<ActiveObject>(json).unwrap(),
+            object
+        );
     }
 }
