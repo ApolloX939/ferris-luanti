@@ -2170,6 +2170,10 @@ impl<A: AuthProvider> Session<A> {
         action: InteractAction,
         pointed: PointedThing,
     ) -> Result<(), InteractError> {
+        // a dig that is given up is not to be completed when its time is up
+        if action == InteractAction::StopDigging {
+            self.pending_dig = None;
+        }
         if self.state != State::Ready {
             return Err(InteractError::NotJoined);
         }
@@ -2210,9 +2214,9 @@ impl<A: AuthProvider> Session<A> {
         )
     }
 
-    /// Gives up the dig started with [`start_digging`](Self::start_digging).
+    /// Gives up the dig started with [`start_digging`](Self::start_digging)
+    /// or [`dig`](Self::dig), as letting go of the dig button does.
     pub fn stop_digging(&mut self) -> Result<(), InteractError> {
-        self.pending_dig = None;
         self.interact(InteractAction::StopDigging, PointedThing::Nothing)
     }
 
@@ -5821,6 +5825,27 @@ Item a:b",
         // and only once
         s.handle_timeout(at + secs(5));
         assert!(drain(&mut s).iter().all(|o| command_of(o) != 0x39));
+    }
+
+    #[test]
+    fn a_dig_that_is_stopped_is_never_completed() {
+        type Stop = fn(&mut Session<FakeAuth>) -> Result<(), InteractError>;
+        let ways: [Stop; 2] = [
+            |s| s.stop_digging(),
+            |s| s.interact(InteractAction::StopDigging, PointedThing::Nothing),
+        ];
+        for stop in ways {
+            let mut s = digger();
+            s.dig(v(2, 0, 0), secs(10)).unwrap();
+            drain(&mut s);
+            stop(&mut s).unwrap();
+            let sent = drain(&mut s);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].payload[2], 1, "STOP_DIGGING");
+            s.handle_timeout(secs(20));
+            assert!(drain(&mut s).iter().all(|o| command_of(o) != 0x39));
+            assert_eq!(events(&mut s), vec![]);
+        }
     }
 
     #[test]

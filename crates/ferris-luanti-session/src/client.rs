@@ -938,6 +938,13 @@ impl<A: AuthProvider> Client<A> {
         Ok(())
     }
 
+    /// Gives up digging. See [`Session::stop_digging`].
+    pub async fn stop_digging(&mut self) -> Result<(), ClientError> {
+        self.session.stop_digging()?;
+        self.send_pending().await?;
+        Ok(())
+    }
+
     /// Places the wielded item. See [`Session::place`].
     pub async fn place(
         &mut self,
@@ -2180,6 +2187,28 @@ mod tests {
         assert_eq!(start[9..11], [0, 1]);
         assert_eq!(start[11..17], [0xff, 0xfd, 0, 1, 0, 0]);
         assert_eq!(start[17..23], [0xff, 0xfd, 0, 2, 0, 0]);
+        assert_eq!(stop[2], 1, "stop digging");
+    }
+
+    #[tokio::test]
+    async fn a_dig_that_is_stopped_is_given_up_at_the_server() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_places(&mut server).await;
+            let start = server_gets(&mut server, TOSERVER_INTERACT).await;
+            let stop = server_gets(&mut server, TOSERVER_INTERACT).await;
+            (server, start, stop)
+        });
+        client.wait_ready().await.unwrap();
+        read_until(&mut client, |s| s.player().position().is_some()).await;
+
+        let node = V3s16 { x: -3, y: 1, z: 0 };
+        let above = V3s16 { y: 2, ..node };
+        client.start_digging(node, above).await.unwrap();
+        client.stop_digging().await.unwrap();
+        let (_server, start, stop) = server_task.await.unwrap();
+        assert_eq!(start[2], 0, "start digging");
         assert_eq!(stop[2], 1, "stop digging");
     }
 
