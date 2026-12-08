@@ -39,6 +39,7 @@ There will also be bindings for other programming languages:
   - `ferris-luanti-session`: session state, networking, world, pathfinder
   - `ferris-luanti-storage`: long-term memory
   - `ferris-luanti`: the crate programs depend on
+  - `ferris-luanti-bindings`: what the bindings share
   - `ferris-luanti-python` and `ferris-luanti-ipc`: bindings
   - `ferris-luanti-client`: the viewer
 - **Language:** English only. Support for other languages is separate from this roadmap
@@ -142,7 +143,8 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - A timed dig can be given up, the types that errors and methods carry can be named, and `Config`, `ChatLimits`, `ReplyTiming`, `CommandInfo` and `ActiveObject` can gain fields without breaking programs
 - **done, 2026-12-07** JSON form for the session types, such as `Event` and `Config`
   - With the `serde` feature: settings, events, what a program reads (command replies, objects, the player) and the errors. The world and the session as a whole are left to the shared layer's snapshots
-- Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
+- **done, 2026-12-07** Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
+  - `ferris-luanti-bindings`: a client on its own thread, one request type for what a program does and reads (forms, long-term memory and cached media included) and a queue of events that drops the oldest past 100,000. Forgotten blocks are only named unless the login asks for their contents
 - Python wheels (partly from alternate source)
 - Go: helper process and Go package
 
