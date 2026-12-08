@@ -43,7 +43,7 @@ struct Job {
 pub struct Worker {
     /// `None` only while being dropped.
     jobs: Option<UnboundedSender<Job>>,
-    /// The last id [`start`](Self::start) gave.
+    /// The last id given out.
     started: AtomicU64,
     queue: Arc<Queue>,
     thread: Option<JoinHandle<()>>,
@@ -121,13 +121,36 @@ impl Worker {
     /// place of `result`. With [`Request::Cancel`] a walk can be given up on
     /// the way.
     pub fn start(&self, request: Request) -> u64 {
-        let id = self.started.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = self.next_id();
         self.queue.expect();
         self.send(Job {
             request,
             asker: Asker::Started(id),
         });
         id
+    }
+
+    /// Asks without waiting, and tells `answer` what the request comes to,
+    /// instead of the events. The id given back is for [`Request::Cancel`].
+    ///
+    /// `answer` is called on the client's thread, so it must be quick and
+    /// must not ask this worker for anything; if the client has left, it is
+    /// called before this returns.
+    pub fn request_with(
+        &self,
+        request: Request,
+        answer: impl FnOnce(Result<Value, Failure>) + Send + 'static,
+    ) -> u64 {
+        let id = self.next_id();
+        self.send(Job {
+            request,
+            asker: Asker::Told(id, Box::new(answer)),
+        });
+        id
+    }
+
+    fn next_id(&self) -> u64 {
+        self.started.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn send(&self, job: Job) {

@@ -22,6 +22,8 @@ pub(crate) enum Asker {
     Call(Sender<Answer>),
     /// Into the events, under the id the program was given.
     Started(u64),
+    /// To a function of the caller's, which was given the id.
+    Told(u64, Box<dyn FnOnce(Answer) + Send>),
 }
 
 impl Asker {
@@ -33,13 +35,14 @@ impl Asker {
                 Ok(result) => json!({REQUEST_DONE: {"id": id, "result": result}}),
                 Err(e) => json!({REQUEST_DONE: {"id": id, "error": e.to_json()}}),
             }),
+            Self::Told(_, tell) => tell(answer),
         }
     }
 
     /// Whether a cancel of `id`, or of everything, means this one.
     fn is(&self, id: Option<u64>) -> bool {
         match id {
-            Some(id) => matches!(self, Self::Started(started) if *started == id),
+            Some(id) => matches!(self, Self::Started(of) | Self::Told(of, _) if *of == id),
             None => true,
         }
     }
@@ -517,5 +520,36 @@ mod tests {
         assert!(canceled(&done(&worker, id)));
         let fields = server.gets(FIELDS);
         assert!(fields.windows(4).any(|w| w == b"quit"));
+    }
+
+    #[test]
+    fn a_request_can_report_to_the_caller_and_be_canceled() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let (tell, told) = std::sync::mpsc::channel();
+        let state = tell.clone();
+        worker.request_with(Request::State, move |answer| {
+            let _ = state.send(answer);
+        });
+        let limit = std::time::Duration::from_secs(10);
+        assert_eq!(told.recv_timeout(limit).unwrap().unwrap(), "Ready");
+
+        let walk = serde_json::from_value(go(12)).unwrap();
+        let id = worker.request_with(walk, move |answer| {
+            let _ = tell.send(answer);
+        });
+        walked_to(&worker, 4.0);
+        assert_eq!(ask(&worker, json!({"Cancel": {"id": id}})).unwrap(), 1);
+        let answer = told.recv_timeout(limit).unwrap();
+        assert!(matches!(answer, Err(Failure::Canceled)), "{answer:?}");
+
+        // once the client has left, it is told so
+        worker.request(Request::Disconnect).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        worker.request_with(Request::State, move |answer| {
+            let _ = tell.send(answer);
+        });
+        let answer = told.recv_timeout(limit).unwrap();
+        assert!(matches!(answer, Err(Failure::Closed)), "{answer:?}");
     }
 }
