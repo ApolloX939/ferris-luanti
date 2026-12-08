@@ -145,6 +145,7 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - With the `serde` feature: settings, events, what a program reads (command replies, objects, the player) and the errors. The world and the session as a whole are left to the shared layer's snapshots
 - **done, 2026-12-07** Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
   - `ferris-luanti-bindings`: a client on its own thread, one request type for what a program does and reads (forms, long-term memory and cached media included) and a queue of events that drops the oldest past 100,000. Forgotten blocks are only named unless the login asks for their contents
+  - Walks and commands run beside other requests and can be canceled. A new walk replaces the one under way; a second command waits its turn
 - Python wheels (partly from alternate source)
 - Go: helper process and Go package
 

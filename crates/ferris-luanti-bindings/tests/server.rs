@@ -126,6 +126,25 @@ fn a_program_plays_through_json() {
     });
     ask(&worker, json!({"GoTo": {"to": to, "limit": 20}}));
 
+    // a walk given up on the way back, with the server none the worse
+    let mut back = below.clone();
+    back["y"] = to["y"].clone();
+    let x = |worker: &Worker| {
+        ask(worker, json!("Player"))["position"]["x"]
+            .as_f64()
+            .unwrap()
+    };
+    let from = x(&worker);
+    let walk = json!({"GoTo": {"to": back, "limit": 20}});
+    let id = worker.start(serde_json::from_value(walk.clone()).unwrap());
+    until(&worker, |worker| (x(worker) < from - 1.0).then_some(()));
+    assert_eq!(ask(&worker, json!({"Cancel": {"id": id}})), 1);
+    let stopped = x(&worker);
+    assert!(stopped > back["x"].as_f64().unwrap() + 0.5, "{stopped}");
+    ask(&worker, json!({"RunCommand": {"command": "status"}}));
+    assert!((x(&worker) - stopped).abs() < 0.5);
+    ask(&worker, walk);
+
     // what it remembers
     ask(&worker, json!("FlushMemory"));
     let remembered = ask(&worker, json!({"RememberedNode": {"pos": below}}));

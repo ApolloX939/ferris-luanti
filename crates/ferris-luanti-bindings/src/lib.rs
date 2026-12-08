@@ -31,8 +31,22 @@
 //!
 //! Events the program does not read wait in a queue of
 //! [`MAX_QUEUED_EVENTS`]; beyond that the oldest are dropped and counted
-//! ([`Worker::dropped_events`]). While a long request runs, such as `GoTo`,
-//! events go on being queued, but other requests wait for it.
+//! ([`Worker::dropped_events`]).
+//!
+//! # Requests that take a while
+//!
+//! Walks (`GoTo`, `WalkPath`) and commands (`RunCommand`, `ListCommands`)
+//! take a while, and other requests are answered meanwhile. [`Worker::request`]
+//! waits for them all the same; [`Worker::start`] returns an id at once, and
+//! what the request came to arrives among the events:
+//! `{"RequestDone": {"id": 1, "result": ...}}`, or `error` in the place of
+//! `result`. These are never dropped.
+//!
+//! - `{"Cancel": {"id": 1}}` gives one up, and `{"Cancel": {}}` all of them,
+//!   those a [`Worker::request`] on another thread waits for included.
+//! - A new walk, `Walk` or `SetPosition` replaces the walk under way.
+//! - A command waits until the one before it has its answer. `SendCommand` and
+//!   `SendChat` do not wait: what they bring back can end up in that answer.
 
 mod events;
 mod failure;
