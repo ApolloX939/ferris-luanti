@@ -71,10 +71,11 @@ The client sends each command on a fixed channel, reliably or not, from `serverC
   - Below **51**: an item image in the item definitions is just its name, without an animation (`ItemImageDef::serialize`).
   - Below **52**: `TOCLIENT_INVENTORY` is the bare inventory text, with no length or flag. (`HUD_ADD` and HUD size changes also differ; the library does not read them.)
   - Node definitions, tool capabilities, wear bars, inventory text, map blocks and what the client sends are written and read the same way. Object properties and messages added since are optional fields at the end.
+  - The live tests passed against 5.10.0 to 5.17.0 on 2026-12-07, and with the `CLIENT_READY` hold taken out, an immediate rejoin stopped every one of the eight.
 
 ## Join sequence
 
-1. C to S `TOSERVER_INIT` (`0x02`): `u8 serialization version (29)`, `u16 0`, `u16 min protocol (37)`, `u16 max protocol (54)`, `string player name`. It is unreliable, so the client **resends it every 1.5 s** until a hello arrives. The exact time of the first send relative to connecting is **unverified**; the library sends it immediately.
+1. C to S `TOSERVER_INIT` (`0x02`): `u8 serialization version (29)`, `u16 0`, `u16 min protocol (46; Luanti's client sends 37)`, `u16 max protocol (54)`, `string player name`. It is unreliable, so the client **resends it every 1.5 s** until a hello arrives. The exact time of the first send relative to connecting is **unverified**; the library sends it immediately.
 2. S to C `TOCLIENT_HELLO` (`0x02`): `u8 serialization version`, `u16 unused`, `u16 protocol version`, `u32 auth methods`, `string unused`. The client checks the serialization version is supported.
 3. The client picks a mechanism in this order: **SRP (2), then FIRST_SRP (4), then LEGACY_PASSWORD (1)**. If none match, it gives up.
 4. Authentication, see below. Ends with S to C `TOCLIENT_AUTH_ACCEPT` (`0x03`): `v3f unused`, `u64 map seed`, `f32 send interval`, `u32 sudo auth methods`. Or `TOCLIENT_ACCESS_DENIED` (`0x0A`).
@@ -390,7 +391,7 @@ Run on 2026-11-30 against the 5.18.0 `survival` server in `docker/luanti-test` (
 - A refused command is answered `-!- Empty command.`, `-!- Invalid command: NAME`, `-!- Invalid command usage.`, or `You don't have permission to run this command (missing privileges: ...).`, as translatable text (`builtin/game/chat.lua`). The unknown-command and missing-privilege answers were seen on the 5.18.0 test server on 2026-11-30.
 - `/help` with no parameters shows a player the form `__builtin:help_cmds` (`builtin/common/information_formspecs.lua`): a table `list` with columns color, depth, name and parameters; depth 0 rows are mods, and a command the player may run is colored `#7F7`. Sending `list` = `CHG:row:1` shows the form again with that row's description in a `textarea`. Walking all 52 rows of the test server worked on 2026-11-30.
 - At the default log level the server logged neither the `/help` nor the row selections. A `verbose` server logs the command (`chat.lua`), and answering a form the server does not consider open is logged as a "possible exploitation attempt" (`Server::handleCommand_InventoryFields`). A mod may log anything.
-- The form was also read in the 5.10.0 source, but not walked on a server older than 5.18.0.
+- The form was also read in the 5.10.0 source, and walked on the 5.10.0 to 5.17.0 test servers on 2026-12-07.
 
 ## Node damage and drowning
 

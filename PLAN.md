@@ -80,7 +80,7 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 
 - **done, 2026-11-30** Send and receive chat, and issue chat commands (from alternate source)
 - **done, 2026-11-30** Parse command replies into usable results
-  - Replies are collected as text, with Luanti's own refusals recognized, and `/help` is walked for the list of commands. Not yet tried on servers older than 5.18.0
+  - Replies are collected as text, with Luanti's own refusals recognized, and `/help` is walked for the list of commands
 
 ### 5. World and movement
 
@@ -129,9 +129,11 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 
 ### 11. Older servers
 
-- Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data (from alternate source)
-- Refuse servers older than 5.10.0 (from alternate source)
-- Test against real old servers, reconnecting included (partly from alternate source)
+- **done, 2026-12-07** Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data (from alternate source)
+- **done, 2026-12-07** Refuse servers older than 5.10.0 (from alternate source)
+  - Unit-tested only: no server that old is run
+- **done, 2026-12-07** Test against real old servers, reconnecting included (partly from alternate source)
+  - Every live test of the Luanti test servers, flat, survival and generated, passed on each release from 5.10.0 to 5.17.0 (`docker-compose.versions.yml`). The game checks are only run on 5.18.0
 
 ### 12. Bindings
 

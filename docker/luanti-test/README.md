@@ -20,6 +20,19 @@ docker compose down         # stop
 
 The world is kept in memory, so stopping the server resets it.
 
+## Older servers
+
+`docker-compose.versions.yml` runs one server for each release from 5.10.0 to 5.17.0, release 5.NN on `127.0.0.1:301NN/udp`, with the same game and test mod. `LUANTI_CONF` picks their settings:
+
+```sh
+docker compose -f docker-compose.versions.yml up -d                                      # flat, creative
+LUANTI_CONF=minetest-survival.conf docker compose -f docker-compose.versions.yml up -d   # survival
+LUANTI_CONF=minetest-generated.conf docker compose -f docker-compose.versions.yml up -d  # generated
+docker compose -f docker-compose.versions.yml down
+```
+
+Run the tests below against one of them by setting its address, for example `FERRIS_LUANTI_TEST_SERVER=127.0.0.1:30110` for 5.10.0.
+
 ## The test mod
 
 `mods/ferris_test` gives the tests what the game lacks. Its commands need no privilege, so it must never be loaded on a server with real players.

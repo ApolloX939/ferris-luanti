@@ -1,0 +1,66 @@
+# Throwaway older Luanti servers, one per minor release back to 5.10.0, for
+# checking Ferris Luanti against them (see README.md). Release 5.NN listens on
+# 127.0.0.1:301NN/udp only, and keeps its world in memory, so it starts fresh
+# every time. They share the game and the test mod of the 5.18.0 servers in
+# docker-compose.yml, and take the settings that LUANTI_CONF names: the flat
+# creative world unless it is set.
+name: ferris-luanti-versions
+
+x-server: &server
+    entrypoint:
+        - sh
+        - -c
+        - |
+            set -e
+            mkdir -p ~/.minetest /tmp/world/worldmods
+            ln -s /games ~/.minetest/games
+            cp -r /mods/ferris_test /tmp/world/worldmods/
+            cp /world.mt /tmp/world/world.mt
+            exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --logfile /tmp/debug.txt
+    volumes:
+        - ./${LUANTI_CONF:-minetest.conf}:/etc/minetest/minetest.conf:ro
+        - ./games:/games:ro
+        - ./mods:/mods:ro
+        - ./world.mt:/world.mt:ro
+    tmpfs:
+        - /tmp:uid=30000,gid=30000
+        - /var/lib/minetest:uid=30000,gid=30000
+    restart: "no"
+    logging:
+        options:
+            max-size: 2m
+
+services:
+    v5-10:
+        <<: *server
+        # 5.10.0 was published under the old project name
+        image: ghcr.io/minetest/minetest:5.10.0
+        ports: ["127.0.0.1:30110:30000/udp"]
+    v5-11:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.11.0
+        ports: ["127.0.0.1:30111:30000/udp"]
+    v5-12:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.12.0
+        ports: ["127.0.0.1:30112:30000/udp"]
+    v5-13:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.13.0
+        ports: ["127.0.0.1:30113:30000/udp"]
+    v5-14:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.14.0
+        ports: ["127.0.0.1:30114:30000/udp"]
+    v5-15:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.15.0
+        ports: ["127.0.0.1:30115:30000/udp"]
+    v5-16:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.16.0
+        ports: ["127.0.0.1:30116:30000/udp"]
+    v5-17:
+        <<: *server
+        image: ghcr.io/luanti-org/luanti:5.17.0
+        ports: ["127.0.0.1:30117:30000/udp"]

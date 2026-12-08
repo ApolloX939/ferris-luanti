@@ -776,7 +776,17 @@ async fn land_on_fresh_ground(
             tokio::select! {
                 _ = tick.tick() => {
                     client.walk(WalkInput::default(), 0.09).expect("walk");
-                    if client.session().player().on_ground() {
+                    // A map block that has not arrived is solid to the
+                    // player, and one far below is sent only once the player
+                    // is near it: keep going until the ground is known.
+                    let session = client.session();
+                    let p = session.player().position().unwrap();
+                    let under = ferris_luanti_proto::wire::V3s16 {
+                        x: p.x.round() as i16,
+                        y: (p.y - 0.1).round() as i16,
+                        z: p.z.round() as i16,
+                    };
+                    if session.player().on_ground() && session.world().node(under).is_some() {
                         return;
                     }
                 }
@@ -813,6 +823,32 @@ async fn the_test_world_is_flat_and_bare() {
     assert!((stands.y - 8.5).abs() < 0.01, "standing at {stands:?}");
 
     let (cx, cz) = (stands.x.round() as i16, stands.z.round() as i16);
+    // the patch to look at may reach into blocks that are still on the way
+    timeout(Duration::from_secs(30), async {
+        let corners = [
+            (cx - 4, cz - 4),
+            (cx - 4, cz + 4),
+            (cx + 4, cz - 4),
+            (cx + 4, cz + 4),
+        ];
+        loop {
+            let world = client.session().world();
+            if corners.iter().all(|&(x, z)| {
+                [8, 14]
+                    .iter()
+                    .all(|&y| world.node(V3s16 { x, y, z }).is_some())
+            }) {
+                return;
+            }
+            client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("closed");
+        }
+    })
+    .await
+    .expect("no map around");
     let name = |x: i16, y: i16, z: i16| {
         client
             .session()
@@ -3177,6 +3213,54 @@ async fn live_a_kick_that_asks_to_reconnect_is_followed_back_in() {
     })
     .await;
     assert!(client.next_event().await.unwrap().is_none());
+}
+
+/// Leaving and coming straight back. A server before 5.18.0 stops if it gets
+/// `CLIENT_READY` too soon, which the client holds back for; 5.18.0 refuses
+/// the name instead while it still knows the player who left.
+#[tokio::test]
+#[ignore = "needs the test server in docker/luanti-test"]
+async fn live_rejoining_at_once_leaves_the_server_serving() {
+    use ferris_luanti_session::client::Client;
+    let name = unique_name("again");
+    for attempt in 0..10 {
+        let mut config = Config::new(name.clone());
+        config.media = MediaPolicy::None;
+        let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
+            .await
+            .expect("could not reach the test server; is docker/luanti-test running?");
+        client.wait_ready().await.unwrap();
+        client.send_command("ft_controls", "").await.unwrap();
+        let refused = timeout(Duration::from_secs(30), async {
+            loop {
+                match client.next_event().await {
+                    Ok(Some(Event::Chat { message, .. }))
+                        if message.starts_with("ferris_test: controls ") =>
+                    {
+                        return false;
+                    }
+                    Ok(Some(Event::Denied {
+                        reason: DenyReason::AlreadyConnected,
+                        ..
+                    })) => return true,
+                    Ok(Some(_)) => {}
+                    other => panic!("attempt {attempt}: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("attempt {attempt}: the server stopped answering"));
+        if refused {
+            let protocol = client.session().server_protocol();
+            assert!(
+                protocol >= Some(54),
+                "attempt {attempt}: {protocol:?} refused"
+            );
+            assert!(attempt > 0, "the first join was refused");
+        } else {
+            client.disconnect().await.unwrap();
+        }
+    }
 }
 
 #[tokio::test]
