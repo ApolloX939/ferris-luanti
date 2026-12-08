@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::testing::{Fake, StubAuth};
 use crate::worker::tests::{ask, event, holding, joined, login};
-use crate::{MemorySettings, Worker, events};
+use crate::{MemorySettings, Request, Worker, events};
 
 type Samples = BTreeMap<String, Vec<Value>>;
 
@@ -553,5 +553,40 @@ fn every_event_has_a_sample() {
         .collect();
     for name in named {
         assert!(sampled.iter().any(|s| s == name), "no sample of {name}");
+    }
+}
+
+/// `go/testdata/requests.json` is what the Go package's methods send, written
+/// by one of its tests.
+#[test]
+fn every_request_go_sends_is_understood_and_none_is_missing() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../go/testdata/requests.json");
+    let text = std::fs::read_to_string(file).unwrap();
+    let sent: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let mut names = Vec::new();
+    for request in sent {
+        let read: Result<Request, _> = serde_json::from_value(request.clone());
+        assert!(read.is_ok(), "{request}: {read:?}");
+        names.push(match request {
+            Value::String(name) => name,
+            Value::Object(fields) => fields.keys().next().unwrap().clone(),
+            other => panic!("{other}"),
+        });
+    }
+    let source = include_str!("request.rs");
+    let body = source.split("pub enum Request {").nth(1).unwrap();
+    let body = body.split("\n}").next().unwrap();
+    let variants: Vec<&str> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|line| line.split(|c: char| !c.is_alphanumeric()).next().unwrap())
+        .collect();
+    assert!(variants.len() > 60, "{variants:?}");
+    for variant in variants {
+        assert!(
+            names.iter().any(|n| n == variant),
+            "no Go method for {variant}"
+        );
     }
 }

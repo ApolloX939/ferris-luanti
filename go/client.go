@@ -41,9 +41,15 @@ type loginMessage struct {
 // goroutines at once.
 type Client struct {
 	helper *helper
+	// asker does requests: the helper, or in a test something else.
+	asker asker
 
 	mu     sync.Mutex
 	closed bool
+}
+
+type asker interface {
+	request(ctx context.Context, request any) (json.RawMessage, error)
 }
 
 // Login starts a helper and joins the server, returning once the join is
@@ -73,7 +79,7 @@ func Login(ctx context.Context, options Options) (*Client, error) {
 		helper.kill()
 		return nil, fmt.Errorf("ferrisluanti: login: %w", err)
 	}
-	return &Client{helper: helper}, nil
+	return &Client{helper: helper, asker: helper}, nil
 }
 
 // Request sends any request, as the library's JSON names it, and gives its
@@ -85,7 +91,7 @@ func (c *Client) Request(ctx context.Context, request any) (json.RawMessage, err
 	if c.isClosed() {
 		return nil, ErrClosed
 	}
-	return c.helper.request(ctx, request)
+	return c.asker.request(ctx, request)
 }
 
 func (c *Client) isClosed() bool {
