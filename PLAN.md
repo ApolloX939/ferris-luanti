@@ -137,7 +137,8 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 
 ### 12. Bindings
 
-- Review the `ferris-luanti` facade's public API
+- **done, 2026-12-07** Review the `ferris-luanti` facade's public API
+  - A timed dig can be given up, the types that errors and methods carry can be named, and `Config`, `ChatLimits`, `ReplyTiming`, `CommandInfo` and `ActiveObject` can gain fields without breaking programs
 - JSON form for the session types, such as `Event` and `Config` (the `serde` feature covers only the protocol types so far)
 - Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
 - Python wheels (partly from alternate source)
