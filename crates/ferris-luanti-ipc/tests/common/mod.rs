@@ -1,7 +1,9 @@
 //! A made-up bot, and the other end of the helper's pipes.
 
-use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, PipeWriter, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -14,10 +16,16 @@ use serde_json::{Value, json};
 struct State {
     name: Mutex<String>,
     dropped: AtomicBool,
+    events: Mutex<VecDeque<Next>>,
+    ignored: Mutex<Vec<String>>,
+    asked: AtomicU64,
+    /// The requests not answered yet, by the id given out.
+    waiting: Mutex<Vec<(u64, Answer)>>,
+    cancels: AtomicU64,
 }
 
 /// A bot that answers every request with what was asked, but for `Respawn`,
-/// which it refuses.
+/// which it refuses, and `ListCommands`, which waits to be canceled.
 #[derive(Clone)]
 pub struct Fake {
     state: Arc<State>,
@@ -47,6 +55,27 @@ impl Fake {
     pub fn dropped(&self) -> bool {
         self.state.dropped.load(Ordering::SeqCst)
     }
+
+    pub fn happens(&self, event: Value) {
+        let mut events = self.state.events.lock().unwrap();
+        events.push_back(Next::Event(event));
+    }
+
+    pub fn ends(&self, why: Option<Value>) {
+        self.state
+            .events
+            .lock()
+            .unwrap()
+            .push_back(Next::Ended(why));
+    }
+
+    pub fn ignored(&self) -> Vec<String> {
+        self.state.ignored.lock().unwrap().clone()
+    }
+
+    pub fn cancels(&self) -> u64 {
+        self.state.cancels.load(Ordering::SeqCst)
+    }
 }
 
 /// What the helper holds; dropping it is leaving.
@@ -60,28 +89,46 @@ impl Drop for Joined {
 
 impl Bot for Joined {
     fn request_with(&self, request: Request, answer: Answer) -> u64 {
-        answer(match request {
-            Request::Respawn => Err(Failure::Canceled),
-            request => Ok(json!({"asked": serde_json::to_value(request).unwrap()})),
-        });
-        1
+        let state = &self.0.state;
+        // ids of its own, as a worker has: not the ones on the wire
+        let id = 100 + state.asked.fetch_add(1, Ordering::SeqCst);
+        match request {
+            Request::ListCommands { .. } => state.waiting.lock().unwrap().push((id, answer)),
+            Request::Cancel { id: canceled } => {
+                state.cancels.fetch_add(1, Ordering::SeqCst);
+                let mut waiting = state.waiting.lock().unwrap();
+                if let Some(at) = waiting.iter().position(|(w, _)| Some(*w) == canceled) {
+                    waiting.remove(at).1(Err(Failure::Canceled));
+                }
+                answer(Ok(Value::Null));
+            }
+            Request::Respawn => answer(Err(Failure::Canceled)),
+            request => answer(Ok(json!({"asked": serde_json::to_value(request).unwrap()}))),
+        }
+        id
     }
 
     fn next_event(&self, limit: Duration) -> Next {
-        std::thread::sleep(limit);
-        Next::Timeout
+        let next = self.0.state.events.lock().unwrap().pop_front();
+        next.unwrap_or_else(|| {
+            std::thread::sleep(limit.min(Duration::from_millis(5)));
+            Next::Timeout
+        })
     }
 
-    fn ignore_events(&self, _kinds: Vec<String>) {}
+    fn ignore_events(&self, kinds: Vec<String>) {
+        *self.0.state.ignored.lock().unwrap() = kinds;
+    }
 
     fn dropped_events(&self) -> u64 {
-        0
+        4
     }
 }
 
 pub struct Helper {
     input: PipeWriter,
-    output: BufReader<PipeReader>,
+    /// Its lines, read on a thread so that a silent helper fails the test.
+    output: Receiver<String>,
     thread: JoinHandle<()>,
 }
 
@@ -98,9 +145,17 @@ impl Helper {
                 Ok(Joined(fake))
             });
         });
+        let (heard, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if heard.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
         Self {
             input,
-            output: BufReader::new(output),
+            output: lines,
             thread,
         }
     }
@@ -130,9 +185,8 @@ impl Helper {
     }
 
     pub fn read(&mut self) -> Value {
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"))
+        let line = self.output.recv_timeout(LIMIT).expect("nothing was said");
+        parse(&line)
     }
 
     /// Closes the input and gives what was still said.
@@ -143,11 +197,21 @@ impl Helper {
             thread,
         } = self;
         drop(input);
-        let rest = output
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-            .collect();
+        let mut rest = Vec::new();
+        loop {
+            match output.recv_timeout(LIMIT) {
+                Ok(line) => rest.push(parse(&line)),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the helper did not end"),
+            }
+        }
         thread.join().unwrap();
         rest
     }
+}
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+fn parse(line: &str) -> Value {
+    serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?}: {e}"))
 }
