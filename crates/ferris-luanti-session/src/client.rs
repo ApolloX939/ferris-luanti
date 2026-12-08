@@ -571,10 +571,17 @@ impl<A: AuthProvider> Client<A> {
     /// The next event from the connection, past any held ones.
     async fn read_event(&mut self) -> Result<Option<Event>, ClientError> {
         let outcome = self.next_of_connection().await;
-        if let (Ok(Some(event)), Some(observer)) = (&outcome, self.observer.as_mut()) {
-            (observer.0)(&self.session, event);
+        if let Ok(Some(event)) = &outcome {
+            self.observe(event);
         }
         outcome
+    }
+
+    /// Tells the observer, if there is one, of an event.
+    fn observe(&mut self, event: &Event) {
+        if let Some(observer) = self.observer.as_mut() {
+            (observer.0)(&self.session, event);
+        }
     }
 
     /// [`read_event`](Self::read_event), before the observer sees it.
@@ -789,6 +796,8 @@ impl<A: AuthProvider> Client<A> {
     /// Moves the events the session already has out of the way.
     fn hold_waiting_events(&mut self) {
         while let Some(event) = self.session.poll_event() {
+            // they will not be read from the connection again
+            self.observe(&event);
             self.held.push_back(event);
         }
     }
@@ -1106,9 +1115,7 @@ impl<A: AuthProvider> Client<A> {
     pub async fn disconnect(&mut self) -> Result<(), ClientError> {
         // leaving on purpose: nothing is to be tried again
         self.retry = None;
-        if let Some(observer) = self.observer.as_mut() {
-            (observer.0)(&self.session, &Event::Disconnecting);
-        }
+        self.observe(&Event::Disconnecting);
         self.transport.disconnect().await?;
         Ok(())
     }
@@ -1928,6 +1935,62 @@ mod tests {
             }
         }
         assert_eq!(*seen.lock().unwrap(), [(State::Ready, "noted".to_string())]);
+        server_task.await.unwrap();
+    }
+
+    /// One message announcing two objects, so that two events come of it.
+    async fn server_adds_two_objects(server: &mut UdpTransport) {
+        use ferris_luanti_proto::message::{AddedObject, ToClient};
+        use ferris_luanti_proto::object::ObjectInit;
+        let added = [1, 2].map(|id| AddedObject {
+            id,
+            kind: 101,
+            init: ObjectInit {
+                name: "thing".into(),
+                is_player: false,
+                id,
+                position: Default::default(),
+                rotation: Default::default(),
+                hp: 1,
+                messages: vec![],
+            }
+            .encode()
+            .unwrap(),
+        });
+        let message = ToClient::ActiveObjectRemoveAdd {
+            removed: vec![],
+            added: added.into(),
+        };
+        server
+            .send(0, &message.encode().unwrap(), true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_observer_also_sees_events_that_were_waiting_when_an_action_began() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server_adds_two_objects(&mut server).await;
+            server_recv(&mut server).await; // the command
+            server
+        });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = seen.clone();
+        client.set_observer(move |_, event| {
+            if let Event::ObjectAdded { id } = event {
+                into.lock().unwrap().push(*id);
+            }
+        });
+        client.wait_ready().await.unwrap();
+        while !matches!(
+            client.next_event().await.unwrap(),
+            Some(Event::ObjectAdded { id: 1 })
+        ) {}
+        // the second object's event is waiting while a command runs
+        client.run_command("thing", "", quick()).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), [1, 2]);
         server_task.await.unwrap();
     }
 
