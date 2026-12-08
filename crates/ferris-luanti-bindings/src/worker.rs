@@ -2,9 +2,10 @@
 //!
 //! One thread runs the connection. It reads events as they come, so the
 //! connection is kept up and nothing waits for a program to look, and it does
-//! what is asked one request at a time. A walk takes a while, so it is taken a
-//! step at a time, with other requests done in between. The client's observer
-//! queues each event as it is read, so none is missed meanwhile.
+//! what is asked one request at a time. Walks and commands take a while, so
+//! they are taken a step at a time (the `long` module), with other
+//! requests done in between. The client's observer queues each event as it is
+//! read, so none is missed meanwhile.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ferris_luanti::client::actions::ActionError;
-use ferris_luanti::session::AuthProvider;
+use ferris_luanti::session::{AuthProvider, Event};
 use ferris_luanti::srp::SrpLogin;
 use ferris_luanti::{Client, ClientError};
 use serde::Serialize;
@@ -21,7 +22,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
-use crate::long::{Asker, Long};
+use crate::long::{self, Asker, Long};
 use crate::media::Media;
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
 use crate::remember::{self, Remembering};
@@ -182,6 +183,7 @@ async fn join<A: AuthProvider + 'static>(
     login: Login,
     auth: impl FnMut() -> A + Send + 'static,
     queue: &Arc<Queue>,
+    heard: mpsc::Sender<Event>,
 ) -> Result<(Client<A>, Option<Remembering>, Media), Failure> {
     let media = Media::open(login.media_cache.as_deref())?;
     // before the server hears of us, so a bad database stops it all
@@ -189,7 +191,7 @@ async fn join<A: AuthProvider + 'static>(
         Some(settings) => Some(Remembering::open(settings).await?),
         None => None,
     };
-    match connect(login, auth, queue, memory.as_ref(), media.clone()).await {
+    match connect(login, auth, queue, memory.as_ref(), media.clone(), heard).await {
         Ok(client) => Ok((client, memory, media)),
         Err(e) => {
             if let Some(memory) = memory {
@@ -207,6 +209,7 @@ async fn connect<A: AuthProvider + 'static>(
     queue: &Arc<Queue>,
     memory: Option<&Remembering>,
     media: Media,
+    heard: mpsc::Sender<Event>,
 ) -> Result<Client<A>, Failure> {
     if let Some(cache) = media.cache() {
         login.config.media_cache = Some(Arc::new(cache));
@@ -217,6 +220,10 @@ async fn connect<A: AuthProvider + 'static>(
     let mut record = memory.map(Remembering::observer::<A>);
     client.set_observer(move |session, event| {
         media.note(event);
+        if long::is_heard(event) {
+            // nobody listens once the worker is leaving
+            let _ = heard.send(event.clone());
+        }
         if let Some(record) = &mut record {
             record(session, event);
         }
@@ -251,7 +258,8 @@ async fn run<A: AuthProvider + 'static>(
     queue: &Arc<Queue>,
     joined: mpsc::Sender<Result<(), Failure>>,
 ) {
-    let (mut client, memory, media) = match join(login, auth, queue).await {
+    let (heard, listening) = mpsc::channel();
+    let (mut client, memory, media) = match join(login, auth, queue, heard).await {
         Ok(joined) => joined,
         Err(e) => {
             let _ = joined.send(Err(e));
@@ -261,20 +269,21 @@ async fn run<A: AuthProvider + 'static>(
     let _ = joined.send(Ok(()));
     // false once the connection has ended, while the session still answers
     let mut live = true;
-    let mut long = Long::default();
+    let mut long = Long::new(listening);
     loop {
+        long.listen(&mut client, queue).await;
         let due = long.due();
         tokio::select! {
             job = jobs.recv() => {
                 let Some(Job { request, asker }) = job else {
                     // the program let go without leaving
-                    long.cancel(&mut client, queue, None);
+                    long.cancel(&mut client, queue, None).await;
                     let _ = leave(&mut client, memory).await;
                     return;
                 };
                 match request {
                     Request::Disconnect => {
-                        long.cancel(&mut client, queue, None);
+                        long.cancel(&mut client, queue, None).await;
                         let left = leave(&mut client, memory).await;
                         queue.end(None);
                         jobs.close();
@@ -286,11 +295,11 @@ async fn run<A: AuthProvider + 'static>(
                         return;
                     }
                     Request::Cancel { id } => {
-                        let canceled = long.cancel(&mut client, queue, id);
+                        let canceled = long.cancel(&mut client, queue, id).await;
                         asker.answer(queue, Ok(canceled.into()));
                     }
                     request => {
-                        let rest = long.start(&mut client, queue, live, asker, request);
+                        let rest = long.start(&mut client, queue, live, asker, request).await;
                         if let Some((asker, request)) = rest {
                             let answer =
                                 perform(&mut client, memory.as_ref(), &media, request).await;
@@ -300,7 +309,7 @@ async fn run<A: AuthProvider + 'static>(
                 }
             }
             () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
-                long.step(&mut client, queue);
+                long.step(&mut client, queue).await;
             }
             event = client.next_event(), if live => match event {
                 // the observer has queued it
@@ -348,12 +357,6 @@ async fn perform<A: AuthProvider>(
             client.send_command(&command, &args).await?;
             Ok(Value::Null)
         }
-        Request::RunCommand {
-            command,
-            args,
-            timing,
-        } => json(&client.run_command(&command, &args, timing).await?),
-        Request::ListCommands { timing } => json(&client.list_commands(timing).await?),
         Request::SetPosition { position } => {
             client.set_position(position);
             Ok(Value::Null)

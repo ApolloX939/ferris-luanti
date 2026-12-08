@@ -28,16 +28,15 @@ use std::collections::VecDeque;
 use std::fmt;
 
 pub mod actions;
+pub mod commands;
 
-use ferris_luanti_proto::formspec::Submission;
 use ferris_luanti_proto::message::DenyReason;
 use tokio::net::ToSocketAddrs;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use crate::command::{
-    CommandInfo, CommandReply, HELP_FORMNAME, HelpError, ReplyTiming, help_description,
-    help_entries, reply_line,
-};
+use commands::{CommandListing, CommandRun};
+
+use crate::command::{CommandInfo, CommandReply, HelpError, ReplyTiming};
 use crate::http_media::{self, Msg};
 use crate::net::{TransportError, UdpTransport};
 use crate::reconnect::{End, Reconnect, Tries};
@@ -718,29 +717,15 @@ impl<A: AuthProvider> Client<A> {
         args: &str,
         timing: ReplyTiming,
     ) -> Result<CommandReply, ClientError> {
-        self.hold_waiting_events();
-        self.send_command(command, args).await?;
-        let limit = Instant::now() + timing.limit;
-        let mut until = limit;
-        let mut reply = CommandReply::default();
-        while let Ok(read) = timeout_at(until, self.read_event()).await {
+        let mut run = CommandRun::begin(self, command, args, timing).await?;
+        while let Ok(read) = timeout_at(run.due(), self.read_event()).await {
             let Some(event) = read? else {
                 break;
             };
-            if let Event::Chat {
-                kind,
-                sender,
-                message,
-                ..
-            } = &event
-                && let Some(line) = reply_line(*kind, sender, message)
-            {
-                reply.push(line);
-                until = limit.min(Instant::now() + timing.quiet);
-            }
+            run.hear(&event);
             self.held.push_back(event);
         }
-        Ok(reply)
+        Ok(run.finish())
     }
 
     /// Every command the server's `/help` form lists, with its description:
@@ -757,20 +742,21 @@ impl<A: AuthProvider> Client<A> {
         &mut self,
         timing: ReplyTiming,
     ) -> Result<Vec<CommandInfo>, ClientError> {
-        self.hold_waiting_events();
-        self.send_command("help", "").await?;
-        let form = self.help_form(timing).await?;
-        let entries = help_entries(&form).ok_or(HelpError::NoForm)?;
-        let mut commands = Vec::with_capacity(entries.len());
-        for (row, mut info) in entries {
-            let click = format!("CHG:{row}:1");
-            self.answer_help("list", &click).await?;
-            let form = self.help_form(timing).await?;
-            info.description = help_description(&form).ok_or(HelpError::NoForm)?;
-            commands.push(info);
+        let mut listing = CommandListing::begin(self, timing).await?;
+        loop {
+            let read = timeout_at(listing.due(), self.read_event()).await;
+            let Some(event) = read.map_err(|_| HelpError::NoForm)?? else {
+                return Err(HelpError::NoForm.into());
+            };
+            let heard = listing.hear(self, &event).await;
+            // the help form is the listing's; everything else is kept
+            if !CommandListing::claims(&event) {
+                self.held.push_back(event);
+            }
+            if let Some(commands) = heard? {
+                return Ok(commands);
+            }
         }
-        self.answer_help("quit", "true").await?;
-        Ok(commands)
     }
 
     /// Reads events, which are kept for [`next_event`](Self::next_event),
@@ -800,35 +786,6 @@ impl<A: AuthProvider> Client<A> {
             self.observe(&event);
             self.held.push_back(event);
         }
-    }
-
-    /// Waits for the server to show the help form.
-    async fn help_form(&mut self, timing: ReplyTiming) -> Result<String, ClientError> {
-        let limit = Instant::now() + timing.limit;
-        loop {
-            let read = timeout_at(limit, self.read_event()).await;
-            let Some(event) = read.map_err(|_| HelpError::NoForm)?? else {
-                return Err(HelpError::NoForm.into());
-            };
-            match event {
-                Event::ShowFormspec { formname, formspec }
-                    if formname == HELP_FORMNAME && !formspec.is_empty() =>
-                {
-                    return Ok(formspec);
-                }
-                Event::ShowFormspec { .. } => {
-                    self.held.push_back(event);
-                    return Err(HelpError::Interrupted.into());
-                }
-                other => self.held.push_back(other),
-            }
-        }
-    }
-
-    async fn answer_help(&mut self, field: &str, value: &str) -> Result<(), ClientError> {
-        let fields = [(field.to_string(), value.to_string())].into();
-        self.send_form_fields(HELP_FORMNAME, &Submission { fields })
-            .await
     }
 
     /// Sets where the player is, in nodes; the next
@@ -1126,6 +1083,7 @@ mod tests {
     use super::actions::ActionError;
     use super::*;
     use crate::command::CommandFailure;
+    use crate::command::HELP_FORMNAME;
     use crate::path::PathOptions;
     use crate::session::{AuthError, Mechanism};
     use ferris_luanti_proto::message::{LoginBase, ToServer};

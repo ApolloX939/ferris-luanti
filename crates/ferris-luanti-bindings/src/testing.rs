@@ -8,7 +8,7 @@ use ferris_luanti::net::UdpTransport;
 use ferris_luanti::proto::compress::zstd_compress;
 use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
 use ferris_luanti::proto::map::{MapBlock, Node};
-use ferris_luanti::proto::message::{AddedObject, PlayerListKind, ToClient, ToServer};
+use ferris_luanti::proto::message::{AddedObject, ChatKind, PlayerListKind, ToClient, ToServer};
 use ferris_luanti::proto::nodemeta::NodeMetadata;
 use ferris_luanti::proto::object::{ObjectCommand, ObjectInit, ObjectProperties};
 use ferris_luanti::proto::wire::{V3f, V3s16};
@@ -276,6 +276,40 @@ impl Fake {
     /// Ends the connection from the server's side.
     pub(crate) fn close(&self) {
         let _ = self.to_do.send(Do::Close);
+    }
+
+    /// Whether no message of this command comes for a while.
+    pub(crate) fn nothing(&self, command: u8) -> bool {
+        let end = Instant::now() + Duration::from_millis(500);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.received.recv_timeout(left) {
+                Ok(payload) if payload[..2] == [0x00, command] => return false,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        true
+    }
+
+    /// A line of chat, as a command's answer comes.
+    pub(crate) fn says(&self, message: &str) {
+        self.send(&ToClient::ChatMessage {
+            kind: ChatKind::Raw,
+            sender: String::new(),
+            message: message.into(),
+            timestamp: 1,
+        });
+    }
+
+    /// The `/help` form, listing `help` and `ban`, with a description.
+    pub(crate) fn shows_help(&self, description: &str) {
+        let formspec = format!(
+            "tablecolumns[color;tree;text;text]             table[0,0;9,9;list;#FFF,0,Command,Parameters,#7AF,0,*builtin*,,             #7F7,1,help,all,#BBB,1,ban,name;0]textarea[0,9;9,1;;;{description}]"
+        );
+        self.send(&ToClient::ShowFormspec {
+            formname: "__builtin:help_cmds".into(),
+            formspec,
+        });
     }
 
     /// The client's next message of this command.

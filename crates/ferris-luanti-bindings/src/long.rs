@@ -1,20 +1,25 @@
 //! Requests that take a while. They run beside the others, and can be
 //! canceled.
 
+use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender};
+
 use ferris_luanti::client::actions::{ActionError, PathWalk};
+use ferris_luanti::client::commands::{CommandListing, CommandRun};
 use ferris_luanti::client::{Client, ClientError};
-use ferris_luanti::session::AuthProvider;
+use ferris_luanti::command::HelpError;
+use ferris_luanti::session::{AuthProvider, Event};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::queue::{Queue, REQUEST_DONE};
-use crate::worker::{Answer, seconds};
+use crate::worker::{Answer, json, seconds};
 use crate::{Failure, Request};
 
 /// Where the answer to a request goes.
 pub(crate) enum Asker {
     /// To a call that is waiting for it.
-    Call(std::sync::mpsc::Sender<Answer>),
+    Call(Sender<Answer>),
     /// Into the events, under the id the program was given.
     Started(u64),
 }
@@ -30,18 +35,50 @@ impl Asker {
             }),
         }
     }
+
+    /// Whether a cancel of `id`, or of everything, means this one.
+    fn is(&self, id: Option<u64>) -> bool {
+        match id {
+            Some(id) => matches!(self, Self::Started(started) if *started == id),
+            None => true,
+        }
+    }
+}
+
+/// Whether a command listens for this event.
+pub(crate) fn is_heard(event: &Event) -> bool {
+    matches!(event, Event::Chat { .. } | Event::ShowFormspec { .. })
+}
+
+/// A command under way.
+enum Command {
+    Run(CommandRun),
+    List(CommandListing),
 }
 
 /// What is under way.
-#[derive(Default)]
 pub(crate) struct Long {
+    /// The events that [`is_heard`] picks, as they are read.
+    heard: Receiver<Event>,
     walk: Option<(Asker, PathWalk)>,
+    command: Option<(Asker, Command)>,
+    /// Commands waiting for their turn: their answers cannot be told apart.
+    waiting: VecDeque<(Asker, Request)>,
 }
 
 impl Long {
-    /// Starts a walk in the place of any other. Any other request is given
-    /// back.
-    pub(crate) fn start<A: AuthProvider>(
+    pub(crate) fn new(heard: Receiver<Event>) -> Self {
+        Self {
+            heard,
+            walk: None,
+            command: None,
+            waiting: VecDeque::new(),
+        }
+    }
+
+    /// Starts a walk, in the place of any other, or a command, after any
+    /// other. Any other request is given back.
+    pub(crate) async fn start<A: AuthProvider>(
         &mut self,
         client: &mut Client<A>,
         queue: &Queue,
@@ -58,42 +95,115 @@ impl Long {
         ) {
             self.cancel_walk(client, queue);
         }
-        if !live && matches!(request, Request::GoTo { .. } | Request::WalkPath { .. }) {
-            asker.answer(queue, Err(ClientError::NoAnswer.into()));
-            return None;
+        let command = matches!(
+            request,
+            Request::RunCommand { .. } | Request::ListCommands { .. }
+        );
+        let walking = matches!(request, Request::GoTo { .. } | Request::WalkPath { .. });
+        if !(command || walking) {
+            return Some((asker, request));
         }
-        let walk = match request {
-            Request::WalkPath { path, limit } => {
-                seconds(limit).map(|limit| PathWalk::new(path, limit))
+        if !live {
+            asker.answer(queue, Err(ClientError::NoAnswer.into()));
+        } else if command {
+            self.waiting.push_back((asker, request));
+            self.next_command(client, queue).await;
+        } else {
+            match walk(client, request) {
+                Ok(walk) => self.walk = Some((asker, walk)),
+                Err(e) => asker.answer(queue, Err(e)),
             }
-            Request::GoTo { to, options, limit } => seconds(limit).and_then(|limit| {
-                let path = client
-                    .find_path(to, &options)
-                    .map_err(|e| ClientError::Action(ActionError::Path(e)))?;
-                Ok(PathWalk::new(path, limit))
-            }),
-            other => return Some((asker, other)),
-        };
-        match walk {
-            Ok(walk) => self.walk = Some((asker, walk)),
-            Err(e) => asker.answer(queue, Err(e)),
         }
         None
     }
 
-    /// When [`step`](Self::step) is next to be called.
-    pub(crate) fn due(&self) -> Option<Instant> {
-        self.walk.as_ref().map(|(_, walk)| walk.due())
+    /// Starts the next command, if none is under way.
+    async fn next_command<A: AuthProvider>(&mut self, client: &mut Client<A>, queue: &Queue) {
+        while self.command.is_none() {
+            let Some((asker, request)) = self.waiting.pop_front() else {
+                return;
+            };
+            let begun = match request {
+                Request::RunCommand {
+                    command,
+                    args,
+                    timing,
+                } => CommandRun::begin(client, &command, &args, timing)
+                    .await
+                    .map(Command::Run),
+                Request::ListCommands { timing } => CommandListing::begin(client, timing)
+                    .await
+                    .map(Command::List),
+                // nothing else is made to wait
+                _ => continue,
+            };
+            // what was read before it was sent is not for it
+            while self.heard.try_recv().is_ok() {}
+            match begun {
+                Ok(command) => self.command = Some((asker, command)),
+                Err(e) => asker.answer(queue, Err(e.into())),
+            }
+        }
     }
 
-    pub(crate) fn step<A: AuthProvider>(&mut self, client: &mut Client<A>, queue: &Queue) {
-        let Some((_, walk)) = &mut self.walk else {
-            return;
-        };
-        if let Some(done) = walk.step(client)
+    /// Gives the command under way what has been read since the last time.
+    pub(crate) async fn listen<A: AuthProvider>(&mut self, client: &mut Client<A>, queue: &Queue) {
+        while let Ok(event) = self.heard.try_recv() {
+            let outcome = match &mut self.command {
+                Some((_, Command::Run(run))) => {
+                    run.hear(&event);
+                    None
+                }
+                Some((_, Command::List(listing))) => listing
+                    .hear(client, &event)
+                    .await
+                    .map_err(Failure::from)
+                    .and_then(|done| done.map(|commands| json(&commands)).transpose())
+                    .transpose(),
+                None => None,
+            };
+            if let Some(outcome) = outcome
+                && let Some((asker, _)) = self.command.take()
+            {
+                asker.answer(queue, outcome);
+                self.next_command(client, queue).await;
+            }
+        }
+    }
+
+    /// When [`step`](Self::step) is next to be called.
+    pub(crate) fn due(&self) -> Option<Instant> {
+        let walk = self.walk.as_ref().map(|(_, walk)| walk.due());
+        let command = self.command.as_ref().map(|(_, command)| match command {
+            Command::Run(run) => run.due(),
+            Command::List(listing) => listing.due(),
+        });
+        walk.into_iter().chain(command).min()
+    }
+
+    /// Does what is due: a step of the walk, or the end of a command.
+    pub(crate) async fn step<A: AuthProvider>(&mut self, client: &mut Client<A>, queue: &Queue) {
+        let now = Instant::now();
+        if let Some((_, walk)) = &mut self.walk
+            && walk.due() <= now
+            && let Some(done) = walk.step(client)
             && let Some((asker, _)) = self.walk.take()
         {
             asker.answer(queue, done.map(|()| Value::Null).map_err(Failure::from));
+        }
+        let over = self.command.take_if(|(_, command)| match command {
+            Command::Run(run) => run.due() <= now,
+            Command::List(listing) => listing.due() <= now,
+        });
+        if let Some((asker, command)) = over {
+            asker.answer(
+                queue,
+                match command {
+                    Command::Run(run) => json(&run.finish()),
+                    Command::List(_) => Err(ClientError::Help(HelpError::NoForm).into()),
+                },
+            );
+            self.next_command(client, queue).await;
         }
     }
 
@@ -108,28 +218,73 @@ impl Long {
     }
 
     /// Gives up the request with this id, or all of them. Says how many.
-    pub(crate) fn cancel<A: AuthProvider>(
+    pub(crate) async fn cancel<A: AuthProvider>(
         &mut self,
         client: &mut Client<A>,
         queue: &Queue,
         id: Option<u64>,
     ) -> usize {
-        let wanted = |asker: &Asker| match id {
-            Some(id) => matches!(asker, Asker::Started(started) if *started == id),
-            None => true,
-        };
-        if self.walk.as_ref().is_some_and(|(asker, _)| wanted(asker)) {
-            self.cancel_walk(client, queue)
-        } else {
-            0
+        let mut canceled = 0;
+        // those waiting first, so that none of them starts meanwhile
+        for (asker, request) in std::mem::take(&mut self.waiting) {
+            if asker.is(id) {
+                asker.answer(queue, Err(Failure::Canceled));
+                canceled += 1;
+            } else {
+                self.waiting.push_back((asker, request));
+            }
         }
+        if self.walk.as_ref().is_some_and(|(asker, _)| asker.is(id)) {
+            canceled += self.cancel_walk(client, queue);
+        }
+        if let Some((asker, command)) = self.command.take_if(|(asker, _)| asker.is(id)) {
+            if let Command::List(listing) = command {
+                // with no connection there is no form left to close
+                let _ = listing.cancel(client).await;
+            }
+            asker.answer(queue, Err(Failure::Canceled));
+            canceled += 1;
+            self.next_command(client, queue).await;
+        }
+        canceled
     }
 
-    /// Ends what is under way: there is no connection left for it.
+    /// Ends what is under way: there is no connection left for it. A
+    /// command keeps what it has heard.
     pub(crate) fn lost(&mut self, queue: &Queue) {
+        let no_answer = || Err(ClientError::NoAnswer.into());
         if let Some((asker, _)) = self.walk.take() {
-            asker.answer(queue, Err(ClientError::NoAnswer.into()));
+            asker.answer(queue, no_answer());
         }
+        if let Some((asker, command)) = self.command.take() {
+            let answer = match command {
+                Command::Run(mut run) => {
+                    while let Ok(event) = self.heard.try_recv() {
+                        run.hear(&event);
+                    }
+                    json(&run.finish())
+                }
+                Command::List(_) => no_answer(),
+            };
+            asker.answer(queue, answer);
+        }
+        for (asker, _) in self.waiting.drain(..) {
+            asker.answer(queue, no_answer());
+        }
+    }
+}
+
+fn walk<A: AuthProvider>(client: &mut Client<A>, request: Request) -> Result<PathWalk, Failure> {
+    match request {
+        Request::WalkPath { path, limit } => Ok(PathWalk::new(path, seconds(limit)?)),
+        Request::GoTo { to, options, limit } => {
+            let limit = seconds(limit)?;
+            let path = client
+                .find_path(to, &options)
+                .map_err(|e| ClientError::Action(ActionError::Path(e)))?;
+            Ok(PathWalk::new(path, limit))
+        }
+        other => Err(Failure::Invalid(format!("{other:?} is not a walk"))),
     }
 }
 
@@ -269,5 +424,98 @@ mod tests {
         // and none begins without one
         let id = start(&worker, go(12));
         assert_eq!(done(&worker, id)["error"]["error"], lost);
+    }
+
+    // TOSERVER_CHAT_MESSAGE and TOSERVER_INVENTORY_FIELDS
+    const CHAT: u8 = 0x32;
+    const FIELDS: u8 = 0x3c;
+
+    fn run(command: &str) -> Value {
+        let timing = json!({"quiet": 0.3, "limit": 30});
+        json!({"RunCommand": {"command": command, "timing": timing}})
+    }
+
+    #[test]
+    fn commands_wait_their_turn_while_other_requests_are_answered() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let first = start(&worker, run("first"));
+        let second = start(&worker, run("second"));
+        server.gets(CHAT);
+        ask(&worker, json!("Player")).unwrap();
+        // not until the first has its answer, so that they do not mix
+        assert!(server.nothing(CHAT));
+        server.says("one");
+        assert_eq!(done(&worker, first)["result"]["lines"], json!(["one"]));
+        server.gets(CHAT);
+        server.says("two");
+        assert_eq!(done(&worker, second)["result"]["lines"], json!(["two"]));
+    }
+
+    #[test]
+    fn a_command_is_canceled_waiting_or_running() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let running = start(&worker, run("a"));
+        let waiting = start(&worker, run("b"));
+        server.gets(CHAT);
+        let cancel = |id| ask(&worker, json!({"Cancel": {"id": id}})).unwrap();
+        assert_eq!(cancel(waiting), 1);
+        assert!(canceled(&done(&worker, waiting)));
+        let next = start(&worker, run("c"));
+        assert_eq!(cancel(running), 1);
+        assert!(canceled(&done(&worker, running)));
+        server.gets(CHAT);
+        // a walk replaces only a walk
+        let walk = start(&worker, go(6));
+        assert_eq!(done(&worker, walk)["result"], Value::Null);
+        server.says("three");
+        assert_eq!(done(&worker, next)["result"]["lines"], json!(["three"]));
+    }
+
+    #[test]
+    fn a_command_keeps_what_it_heard_when_the_connection_ends() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let running = start(&worker, run("a"));
+        let waiting = start(&worker, run("b"));
+        server.gets(CHAT);
+        server.says("one");
+        event(&worker, |e| e.get("Chat").is_some());
+        server.close();
+        assert_eq!(done(&worker, running)["result"]["lines"], json!(["one"]));
+        let lost = json!({"Client": "NoAnswer"});
+        assert_eq!(done(&worker, waiting)["error"]["error"], lost);
+    }
+
+    #[test]
+    fn commands_are_listed_while_other_requests_are_answered() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let id = start(&worker, json!({"ListCommands": {}}));
+        server.gets(CHAT);
+        server.shows_help("");
+        for description in ["Get help", "Ban"] {
+            server.gets(FIELDS);
+            ask(&worker, json!("Player")).unwrap();
+            server.shows_help(description);
+        }
+        let list = done(&worker, id)["result"].clone();
+        assert_eq!(list[0]["description"], "Get help", "{list}");
+        assert_eq!(list[1]["name"], "ban");
+    }
+
+    #[test]
+    fn a_listing_given_up_on_the_way_closes_the_form() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let id = start(&worker, json!({"ListCommands": {}}));
+        server.gets(CHAT);
+        server.shows_help("");
+        server.gets(FIELDS);
+        assert_eq!(ask(&worker, json!({"Cancel": {}})).unwrap(), 1);
+        assert!(canceled(&done(&worker, id)));
+        let fields = server.gets(FIELDS);
+        assert!(fields.windows(4).any(|w| w == b"quit"));
     }
 }
