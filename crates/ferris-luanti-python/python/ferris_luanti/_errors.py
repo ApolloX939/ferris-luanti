@@ -20,9 +20,10 @@ class Error(Exception):
     @staticmethod
     def from_failure(failure: "dict[str, Any] | str") -> "Error":
         """The error for a failure from the native side, as JSON or read."""
-        if isinstance(failure, str):
-            failure = json.loads(failure)
-        error = failure["error"]
+        read: dict[str, Any] = (
+            json.loads(failure) if isinstance(failure, str) else failure
+        )
+        error = read["error"]
         kind: type[Error] = Error
         if error == "Canceled":
             kind = Canceled
@@ -32,7 +33,7 @@ class Error(Exception):
             client = error.get("Client")
             if isinstance(client, dict) and "Denied" in client:
                 kind = Denied
-        return kind(failure["message"], error)
+        return kind(read["message"], error)
 
 
 class Denied(Error):

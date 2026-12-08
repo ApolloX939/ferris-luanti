@@ -100,7 +100,8 @@ class Client(Requests):
     def start(self, request: Any) -> int:
         """Asks without waiting. The answer comes as a ``"RequestDone"``
         event with the ``id`` given here, and ``result`` or ``error``."""
-        return self._worker.start(json.dumps(request))
+        id: int = self._worker.start(json.dumps(request))
+        return id
 
     def next_event(self, timeout: "float | None" = None) -> "Event | None":
         """The next thing that happened, or ``None`` if ``timeout`` seconds
@@ -132,12 +133,14 @@ class Client(Requests):
     @property
     def dropped_events(self) -> int:
         """How many events were dropped because too many were waiting."""
-        return self._worker.dropped_events()
+        dropped: int = self._worker.dropped_events()
+        return dropped
 
     @property
     def closed(self) -> bool:
         """Whether the connection has ended."""
-        return self._worker.closed()
+        closed: bool = self._worker.closed()
+        return closed
 
     def close(self) -> None:
         """Leaves the server, and saves long-term memory."""

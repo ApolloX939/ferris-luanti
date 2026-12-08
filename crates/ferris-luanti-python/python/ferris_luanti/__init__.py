@@ -10,12 +10,14 @@
                 print(event.message)
 """
 
+from ._aio import AsyncClient
 from ._client import Client
 from ._errors import Canceled, Closed, Denied, Error
 from ._events import Event
 from ._native import __version__
 
 __all__ = [
+    "AsyncClient",
     "Canceled",
     "Client",
     "Closed",

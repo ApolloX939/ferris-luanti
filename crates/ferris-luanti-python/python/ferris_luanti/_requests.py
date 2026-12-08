@@ -11,6 +11,9 @@ What is left out of a call is left out of the request, so the defaults are
 the library's.
 """
 
+# an answer is JSON, so only the annotations say what each one is
+# mypy: disable-error-code="no-any-return"
+
 from __future__ import annotations
 
 from typing import Any, Callable, Sequence, Union
