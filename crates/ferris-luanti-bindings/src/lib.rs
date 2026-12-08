@@ -59,6 +59,8 @@ mod reads;
 mod remember;
 mod request;
 #[cfg(test)]
+mod samples;
+#[cfg(test)]
 mod testing;
 mod worker;
 

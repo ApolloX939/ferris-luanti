@@ -34,8 +34,8 @@ func (e *Error) Is(target error) bool {
 
 // DeniedError is a server refusing the player, at login or later.
 type DeniedError struct {
-	// Reason is the server's reason, such as "WrongPassword".
-	Reason string
+	// Reason is the server's reason, such as [WrongPassword].
+	Reason DenyReason
 	// CustomReason is what the server added in words, if anything.
 	CustomReason string
 
@@ -52,8 +52,8 @@ func asError(failure *Error) error {
 	var detail struct {
 		Client struct {
 			Denied *struct {
-				Reason       json.RawMessage `json:"reason"`
-				CustomReason string          `json:"custom_reason"`
+				Reason       DenyReason `json:"reason"`
+				CustomReason string     `json:"custom_reason"`
 			}
 		}
 	}
@@ -62,10 +62,5 @@ func asError(failure *Error) error {
 		return failure
 	}
 	denied := detail.Client.Denied
-	var reason string
-	if json.Unmarshal(denied.Reason, &reason) != nil {
-		// a reason that carries something, kept as it is
-		reason = string(denied.Reason)
-	}
-	return &DeniedError{Reason: reason, CustomReason: denied.CustomReason, failure: failure}
+	return &DeniedError{Reason: denied.Reason, CustomReason: denied.CustomReason, failure: failure}
 }

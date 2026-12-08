@@ -80,7 +80,7 @@ func TestABotOnARealServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if event.Kind == "Chat" {
+		if _, ok := event.(Chat); ok {
 			break
 		}
 	}

@@ -1,0 +1,2814 @@
+{
+  "Answers": [
+    [
+      {
+        "fields": {
+          "note": "x",
+          "ok": "OK"
+        }
+      }
+    ]
+  ],
+  "Block": [
+    {
+      "generated": true,
+      "lighting_complete": 0,
+      "metadata": {
+        "881": {
+          "fields": {
+            "formspec": [
+              102,
+              105
+            ]
+          },
+          "inventory": {
+            "lists": [
+              {
+                "items": [
+                  {
+                    "count": 2,
+                    "metadata": {},
+                    "name": "default:dirt",
+                    "wear": 0
+                  }
+                ],
+                "name": "main",
+                "width": 0
+              }
+            ]
+          },
+          "private": []
+        }
+      },
+      "nodes": [
+        {
+          "content": 125,
+          "param1": 0,
+          "param2": 0
+        },
+        {
+          "content": 125,
+          "param1": 0,
+          "param2": 0
+        }
+      ],
+      "underground": false
+    }
+  ],
+  "CommandInfo": [
+    {
+      "allowed": true,
+      "description": "Get help",
+      "mod_name": "*builtin*",
+      "name": "help",
+      "params": "[all]"
+    }
+  ],
+  "CommandReply": [
+    {
+      "failure": "Unknown",
+      "lines": [
+        "-!- Invalid command: nope"
+      ]
+    },
+    {
+      "failure": "NoPermission",
+      "lines": [
+        "done"
+      ]
+    }
+  ],
+  "Departure": [
+    {
+      "unsent_chat": 0
+    }
+  ],
+  "DetachedInventories": [
+    [
+      "bag"
+    ]
+  ],
+  "DigParams": [
+    {
+      "diggable": true,
+      "main_group": "dig_immediate",
+      "time": 0.5,
+      "wear": 0
+    }
+  ],
+  "DistanceToNode": [
+    2.125
+  ],
+  "DroppedItems": [
+    [
+      {
+        "count": 3,
+        "id": 2,
+        "name": "default:dirt",
+        "position": {
+          "x": 3.0,
+          "y": 8.0,
+          "z": 4.0
+        }
+      }
+    ]
+  ],
+  "Event": [
+    {
+      "Authenticated": {
+        "map_seed": 18446744073709551615,
+        "send_interval": 0.5,
+        "sudo_auth_methods": 2
+      }
+    },
+    {
+      "Denied": {
+        "custom_reason": "",
+        "reason": "WrongPassword",
+        "reconnect": false
+      }
+    },
+    {
+      "Denied": {
+        "custom_reason": "why",
+        "reason": {
+          "Unknown": 99
+        },
+        "reconnect": true
+      }
+    },
+    {
+      "Reconnecting": {
+        "attempt": 1,
+        "attempts": 3,
+        "cause": "TimedOut",
+        "delay": 1.5
+      }
+    },
+    {
+      "ItemDefinitions": {
+        "count": 1
+      }
+    },
+    {
+      "NodeDefinitions": {
+        "count": 1
+      }
+    },
+    {
+      "MediaAnnounced": {
+        "count": 2,
+        "remote_servers": "http://host/",
+        "wanted": 1
+      }
+    },
+    {
+      "MediaReceived": {
+        "data": [
+          0,
+          1,
+          255
+        ],
+        "name": "a.png",
+        "sha1": [
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7,
+          7
+        ],
+        "size": 3,
+        "source": "Http"
+      }
+    },
+    {
+      "MediaRejected": {
+        "name": "a"
+      }
+    },
+    "Ready",
+    {
+      "BlockReceived": {
+        "pos": {
+          "x": 1,
+          "y": 2,
+          "z": 3
+        }
+      }
+    },
+    {
+      "NodeChanged": {
+        "node": {
+          "content": 9,
+          "param1": 0,
+          "param2": 0
+        },
+        "pos": {
+          "x": 1,
+          "y": 2,
+          "z": 3
+        }
+      }
+    },
+    {
+      "DigFinishSent": {
+        "pos": {
+          "x": 1,
+          "y": 2,
+          "z": 3
+        }
+      }
+    },
+    {
+      "ObjectAdded": {
+        "id": 1
+      }
+    },
+    {
+      "ObjectRemoved": {
+        "id": 1
+      }
+    },
+    {
+      "ObjectMoved": {
+        "id": 1
+      }
+    },
+    {
+      "ObjectChanged": {
+        "id": 1
+      }
+    },
+    "PlayerListChanged",
+    {
+      "ShowFormspec": {
+        "formname": "f",
+        "formspec": "size[1,1]"
+      }
+    },
+    "Died",
+    "InventoryFormspecChanged",
+    {
+      "NodeMetadataChanged": {
+        "pos": {
+          "x": 1,
+          "y": 2,
+          "z": 3
+        }
+      }
+    },
+    {
+      "BlocksForgotten": {
+        "positions": [
+          {
+            "x": 1,
+            "y": 2,
+            "z": 3
+          }
+        ]
+      }
+    },
+    {
+      "Moved": {
+        "pitch": 1.0,
+        "position": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "yaw": 90.0
+      }
+    },
+    {
+      "InventoryChanged": {
+        "skip_wield_anim": true
+      }
+    },
+    {
+      "HotbarSizeChanged": {
+        "slots": 8
+      }
+    },
+    {
+      "DetachedInventoryChanged": {
+        "name": "bag"
+      }
+    },
+    {
+      "HealthChanged": {
+        "damage_effect": true,
+        "hp": 19
+      }
+    },
+    {
+      "BreathChanged": {
+        "breath": 9
+      }
+    },
+    "PrivilegesChanged",
+    {
+      "Chat": {
+        "kind": "Raw",
+        "message": "<a> hi",
+        "sender": "",
+        "timestamp": 5
+      }
+    },
+    {
+      "Message": {
+        "TimeOfDay": {
+          "speed": 72.0,
+          "time": 6000
+        }
+      }
+    },
+    {
+      "BlocksForgotten": {
+        "blocks": [
+          [
+            {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            {
+              "generated": true,
+              "lighting_complete": 0,
+              "metadata": {},
+              "nodes": [
+                {
+                  "content": 7,
+                  "param1": 0,
+                  "param2": 0
+                },
+                {
+                  "content": 7,
+                  "param1": 0,
+                  "param2": 0
+                }
+              ],
+              "underground": false
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "FindRememberedItems": [
+    [
+      {
+        "count": 2,
+        "last_seen": 1700000000,
+        "position": {
+          "x": 1,
+          "y": 7,
+          "z": 3
+        }
+      }
+    ]
+  ],
+  "HazardAt": [
+    {
+      "damage_per_second": 0,
+      "drowning": 0
+    }
+  ],
+  "InReach": [
+    true
+  ],
+  "Inventory": [
+    {
+      "lists": [
+        {
+          "items": [
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 5,
+              "metadata": {},
+              "name": "default:dirt",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            },
+            {
+              "count": 0,
+              "metadata": {},
+              "name": "",
+              "wear": 0
+            }
+          ],
+          "name": "main",
+          "width": 0
+        }
+      ]
+    }
+  ],
+  "ItemDefinition": [
+    {
+      "color": {
+        "a": 255,
+        "b": 3,
+        "g": 2,
+        "r": 1
+      },
+      "description": "A pick",
+      "groups": {
+        "pickaxe": 1
+      },
+      "inventory_image": {
+        "animation": "None",
+        "name": "i.png"
+      },
+      "inventory_overlay": {
+        "animation": "None",
+        "name": "i.png"
+      },
+      "item_type": "Tool",
+      "liquids_pointable": false,
+      "name": "mod:pick",
+      "node_placement_prediction": "",
+      "palette_image": "",
+      "place_param2": 1,
+      "pointabilities": {
+        "node_groups": {},
+        "nodes": {
+          "a:b": "Blocking"
+        },
+        "object_groups": {},
+        "objects": {}
+      },
+      "range": 4.0,
+      "short_description": "Pick",
+      "sound_place": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "s",
+        "pitch": 1.0
+      },
+      "sound_place_failed": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "s",
+        "pitch": 1.0
+      },
+      "sound_use": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "s",
+        "pitch": 1.0
+      },
+      "sound_use_air": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "s",
+        "pitch": 1.0
+      },
+      "stack_max": 1,
+      "tool_capabilities": {
+        "damage_groups": {
+          "fleshy": 4
+        },
+        "full_punch_interval": 1.0,
+        "group_caps": {
+          "cracky": {
+            "max_level": 1,
+            "times": [
+              [
+                1,
+                4.0
+              ]
+            ],
+            "uses": 10
+          }
+        },
+        "max_drop_level": 1,
+        "punch_attack_uses": 0
+      },
+      "touch_interaction": {
+        "pointed_node": "User",
+        "pointed_nothing": "User",
+        "pointed_object": "LongDigShortPlace"
+      },
+      "usable": false,
+      "wallmounted_rotate_vertical": false,
+      "wear_bar": {
+        "blend_linear": true,
+        "stops": [
+          [
+            0.5,
+            {
+              "a": 255,
+              "b": 3,
+              "g": 2,
+              "r": 1
+            }
+          ]
+        ]
+      },
+      "wield_image": {
+        "animation": "None",
+        "name": "i.png"
+      },
+      "wield_overlay": {
+        "animation": "None",
+        "name": "i.png"
+      },
+      "wield_scale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    }
+  ],
+  "LoadedBlocks": [
+    [
+      {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      }
+    ]
+  ],
+  "Media": [
+    {
+      "path": "cache/0707",
+      "sha1": "0707070707070707070707070707070707070707"
+    }
+  ],
+  "MediaNames": [
+    [
+      "a.png"
+    ]
+  ],
+  "Node": [
+    {
+      "content": 125,
+      "name": "unknown",
+      "param1": 0,
+      "param2": 0
+    }
+  ],
+  "NodeDefinition": [
+    {
+      "alpha": "Opaque",
+      "buildable_to": false,
+      "climbable": false,
+      "collision_box": "Regular",
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 255,
+        "r": 255
+      },
+      "connect_sides": 0,
+      "connects_to_ids": [
+        3
+      ],
+      "damage_per_second": 0,
+      "diggable": true,
+      "draw_type": "Normal",
+      "drowning": 0,
+      "floodable": false,
+      "groups": {
+        "cracky": 3,
+        "dig_immediate": 2
+      },
+      "is_ground_content": false,
+      "legacy_facedir_simple": false,
+      "legacy_wallmounted": false,
+      "leveled": 0,
+      "leveled_max": 127,
+      "light_propagates": false,
+      "light_source": 0,
+      "liquid_alternative_flowing": "",
+      "liquid_alternative_source": "",
+      "liquid_move_physics": false,
+      "liquid_range": 8,
+      "liquid_renewable": true,
+      "liquid_type": "None",
+      "liquid_viscosity": 0,
+      "mesh": "",
+      "move_resistance": 0,
+      "name": "mod:node",
+      "node_box": "Regular",
+      "node_dig_prediction": "air",
+      "overlay_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "palette_name": "",
+      "param_type": "None",
+      "param_type_2": "None",
+      "pointable": "Yes",
+      "post_effect_color": {
+        "a": 0,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "post_effect_color_shaded": false,
+      "rightclickable": true,
+      "selection_box": "Regular",
+      "sound_dig": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "__group",
+        "pitch": 1.0
+      },
+      "sound_dug": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "sound_footstep": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "special_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "sunlight_propagates": false,
+      "tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          },
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "visual_scale": 1.0,
+      "walkable": true,
+      "waving": 0
+    },
+    {
+      "alpha": "Opaque",
+      "buildable_to": false,
+      "climbable": false,
+      "collision_box": "Regular",
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 255,
+        "r": 255
+      },
+      "connect_sides": 0,
+      "connects_to_ids": [
+        3
+      ],
+      "damage_per_second": 0,
+      "diggable": true,
+      "draw_type": "Normal",
+      "drowning": 0,
+      "floodable": false,
+      "groups": {
+        "cracky": 3,
+        "dig_immediate": 2
+      },
+      "is_ground_content": false,
+      "legacy_facedir_simple": false,
+      "legacy_wallmounted": false,
+      "leveled": 0,
+      "leveled_max": 127,
+      "light_propagates": false,
+      "light_source": 0,
+      "liquid_alternative_flowing": "",
+      "liquid_alternative_source": "",
+      "liquid_move_physics": false,
+      "liquid_range": 8,
+      "liquid_renewable": true,
+      "liquid_type": "None",
+      "liquid_viscosity": 0,
+      "mesh": "",
+      "move_resistance": 0,
+      "name": "mod:node",
+      "node_box": {
+        "Fixed": [
+          {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          }
+        ]
+      },
+      "node_dig_prediction": "air",
+      "overlay_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "palette_name": "",
+      "param_type": "None",
+      "param_type_2": "None",
+      "pointable": "Yes",
+      "post_effect_color": {
+        "a": 0,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "post_effect_color_shaded": false,
+      "rightclickable": true,
+      "selection_box": "Regular",
+      "sound_dig": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "__group",
+        "pitch": 1.0
+      },
+      "sound_dug": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "sound_footstep": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "special_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "sunlight_propagates": false,
+      "tiles": [
+        {
+          "align_style": "Node",
+          "animation": {
+            "VerticalFrames": {
+              "aspect_h": 16,
+              "aspect_w": 16,
+              "length": 2.0
+            }
+          },
+          "backface_culling": true,
+          "color": {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          },
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "visual_scale": 1.0,
+      "walkable": true,
+      "waving": 0
+    },
+    {
+      "alpha": "Opaque",
+      "buildable_to": false,
+      "climbable": false,
+      "collision_box": "Regular",
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 255,
+        "r": 255
+      },
+      "connect_sides": 0,
+      "connects_to_ids": [
+        3
+      ],
+      "damage_per_second": 0,
+      "diggable": true,
+      "draw_type": "Normal",
+      "drowning": 0,
+      "floodable": false,
+      "groups": {
+        "cracky": 3,
+        "dig_immediate": 2
+      },
+      "is_ground_content": false,
+      "legacy_facedir_simple": false,
+      "legacy_wallmounted": false,
+      "leveled": 0,
+      "leveled_max": 127,
+      "light_propagates": false,
+      "light_source": 0,
+      "liquid_alternative_flowing": "",
+      "liquid_alternative_source": "",
+      "liquid_move_physics": false,
+      "liquid_range": 8,
+      "liquid_renewable": true,
+      "liquid_type": "None",
+      "liquid_viscosity": 0,
+      "mesh": "",
+      "move_resistance": 0,
+      "name": "mod:node",
+      "node_box": {
+        "Leveled": [
+          {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          }
+        ]
+      },
+      "node_dig_prediction": "air",
+      "overlay_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "palette_name": "",
+      "param_type": "None",
+      "param_type_2": "None",
+      "pointable": "Yes",
+      "post_effect_color": {
+        "a": 0,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "post_effect_color_shaded": false,
+      "rightclickable": true,
+      "selection_box": "Regular",
+      "sound_dig": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "__group",
+        "pitch": 1.0
+      },
+      "sound_dug": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "sound_footstep": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "special_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "sunlight_propagates": false,
+      "tiles": [
+        {
+          "align_style": "Node",
+          "animation": {
+            "Sheet2d": {
+              "frame_length": 0.5,
+              "frames_h": 2,
+              "frames_w": 2
+            }
+          },
+          "backface_culling": true,
+          "color": {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          },
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "visual_scale": 1.0,
+      "walkable": true,
+      "waving": 0
+    },
+    {
+      "alpha": "Opaque",
+      "buildable_to": false,
+      "climbable": false,
+      "collision_box": "Regular",
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 255,
+        "r": 255
+      },
+      "connect_sides": 0,
+      "connects_to_ids": [
+        3
+      ],
+      "damage_per_second": 0,
+      "diggable": true,
+      "draw_type": "Normal",
+      "drowning": 0,
+      "floodable": false,
+      "groups": {
+        "cracky": 3,
+        "dig_immediate": 2
+      },
+      "is_ground_content": false,
+      "legacy_facedir_simple": false,
+      "legacy_wallmounted": false,
+      "leveled": 0,
+      "leveled_max": 127,
+      "light_propagates": false,
+      "light_source": 0,
+      "liquid_alternative_flowing": "",
+      "liquid_alternative_source": "",
+      "liquid_move_physics": false,
+      "liquid_range": 8,
+      "liquid_renewable": true,
+      "liquid_type": "None",
+      "liquid_viscosity": 0,
+      "mesh": "",
+      "move_resistance": 0,
+      "name": "mod:node",
+      "node_box": {
+        "WallMounted": {
+          "bottom": {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          },
+          "side": {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          },
+          "top": {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          }
+        }
+      },
+      "node_dig_prediction": "air",
+      "overlay_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "palette_name": "",
+      "param_type": "None",
+      "param_type_2": "None",
+      "pointable": "Yes",
+      "post_effect_color": {
+        "a": 0,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "post_effect_color_shaded": false,
+      "rightclickable": true,
+      "selection_box": "Regular",
+      "sound_dig": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "__group",
+        "pitch": 1.0
+      },
+      "sound_dug": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "sound_footstep": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "special_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "sunlight_propagates": false,
+      "tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          },
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "visual_scale": 1.0,
+      "walkable": true,
+      "waving": 0
+    },
+    {
+      "alpha": "Opaque",
+      "buildable_to": false,
+      "climbable": false,
+      "collision_box": "Regular",
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 255,
+        "r": 255
+      },
+      "connect_sides": 0,
+      "connects_to_ids": [
+        3
+      ],
+      "damage_per_second": 0,
+      "diggable": true,
+      "draw_type": "Normal",
+      "drowning": 0,
+      "floodable": false,
+      "groups": {
+        "cracky": 3,
+        "dig_immediate": 2
+      },
+      "is_ground_content": false,
+      "legacy_facedir_simple": false,
+      "legacy_wallmounted": false,
+      "leveled": 0,
+      "leveled_max": 127,
+      "light_propagates": false,
+      "light_source": 0,
+      "liquid_alternative_flowing": "",
+      "liquid_alternative_source": "",
+      "liquid_move_physics": false,
+      "liquid_range": 8,
+      "liquid_renewable": true,
+      "liquid_type": "None",
+      "liquid_viscosity": 0,
+      "mesh": "",
+      "move_resistance": 0,
+      "name": "mod:node",
+      "node_box": {
+        "Connected": {
+          "connect_back": [],
+          "connect_bottom": [],
+          "connect_front": [],
+          "connect_left": [],
+          "connect_right": [],
+          "connect_top": [],
+          "disconnected": [],
+          "disconnected_back": [],
+          "disconnected_bottom": [],
+          "disconnected_front": [],
+          "disconnected_left": [],
+          "disconnected_right": [],
+          "disconnected_sides": [],
+          "disconnected_top": [],
+          "fixed": [
+            {
+              "max": {
+                "x": 0.5,
+                "y": 0.5,
+                "z": 0.5
+              },
+              "min": {
+                "x": -0.5,
+                "y": -0.5,
+                "z": -0.5
+              }
+            }
+          ]
+        }
+      },
+      "node_dig_prediction": "air",
+      "overlay_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "palette_name": "",
+      "param_type": "None",
+      "param_type_2": "None",
+      "pointable": "Yes",
+      "post_effect_color": {
+        "a": 0,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "post_effect_color_shaded": false,
+      "rightclickable": true,
+      "selection_box": "Regular",
+      "sound_dig": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "__group",
+        "pitch": 1.0
+      },
+      "sound_dug": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "sound_footstep": {
+        "fade": 0.0,
+        "gain": 1.0,
+        "name": "",
+        "pitch": 1.0
+      },
+      "special_tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "sunlight_propagates": false,
+      "tiles": [
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          },
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        },
+        {
+          "align_style": "Node",
+          "animation": "None",
+          "backface_culling": true,
+          "color": null,
+          "name": "",
+          "scale": 0,
+          "tileable_horizontal": true,
+          "tileable_vertical": true
+        }
+      ],
+      "visual_scale": 1.0,
+      "walkable": true,
+      "waving": 0
+    }
+  ],
+  "NodeMetadata": [
+    {
+      "fields": {
+        "formspec": [
+          102,
+          105
+        ]
+      },
+      "inventory": {
+        "lists": [
+          {
+            "items": [
+              {
+                "count": 2,
+                "metadata": {},
+                "name": "default:dirt",
+                "wear": 0
+              }
+            ],
+            "name": "main",
+            "width": 0
+          }
+        ]
+      },
+      "private": []
+    }
+  ],
+  "NodeNames": [
+    [
+      {
+        "id": 125,
+        "name": "unknown"
+      },
+      {
+        "id": 126,
+        "name": "air"
+      },
+      {
+        "id": 127,
+        "name": "ignore"
+      }
+    ]
+  ],
+  "Object": [
+    {
+      "acceleration": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "animations": [
+        [
+          {
+            "Number": 1
+          },
+          {
+            "blend": 0.0,
+            "current_frame": 1.0,
+            "fps": 15.0,
+            "frame_range": {
+              "x": 0.0,
+              "y": 9.0
+            },
+            "looping": true,
+            "priority": 0
+          }
+        ],
+        [
+          {
+            "Name": "walk"
+          },
+          {
+            "blend": 0.0,
+            "current_frame": 1.0,
+            "fps": 15.0,
+            "frame_range": {
+              "x": 0.0,
+              "y": 9.0
+            },
+            "looping": true,
+            "priority": 0
+          }
+        ]
+      ],
+      "armor_groups": [
+        [
+          "fleshy",
+          100
+        ]
+      ],
+      "attachment": {
+        "bone": "Head",
+        "force_visible": false,
+        "parent": 2,
+        "position": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "rotation": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      "bones": {
+        "Head": {
+          "position": {
+            "absolute": false,
+            "interpolation": 0.0,
+            "vector": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          },
+          "rotation": {
+            "absolute": false,
+            "interpolation": 0.0,
+            "vector": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          },
+          "scale": {
+            "absolute": false,
+            "interpolation": 0.0,
+            "vector": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          }
+        }
+      },
+      "children": [
+        3
+      ],
+      "hp": 20,
+      "id": 1,
+      "is_player": true,
+      "name": "other",
+      "physics_override": {
+        "acceleration_air": 1.0,
+        "acceleration_default": 1.0,
+        "acceleration_fast": 1.0,
+        "gravity": 1.0,
+        "jump": 1.0,
+        "liquid_fluidity": 1.0,
+        "liquid_fluidity_smooth": 1.0,
+        "liquid_sink": 1.0,
+        "new_move": true,
+        "sneak": true,
+        "sneak_glitch": false,
+        "speed": 1.0,
+        "speed_climb": 1.0,
+        "speed_crouch": 1.0,
+        "speed_fast": 1.0,
+        "speed_walk": 1.0
+      },
+      "position": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "properties": {
+        "automatic_face_movement_dir": false,
+        "automatic_face_movement_dir_offset": 0.0,
+        "automatic_face_movement_max_rotation_per_sec": -1.0,
+        "automatic_rotate": 0.0,
+        "backface_culling": true,
+        "breath_max": 0,
+        "collide_with_objects": true,
+        "collision_box": {
+          "max": {
+            "x": 0.5,
+            "y": 0.5,
+            "z": 0.5
+          },
+          "min": {
+            "x": -0.5,
+            "y": -0.5,
+            "z": -0.5
+          }
+        },
+        "colors": [
+          {
+            "a": 255,
+            "b": 3,
+            "g": 2,
+            "r": 1
+          }
+        ],
+        "damage_texture_modifier": "^[brighten",
+        "eye_height": 1.625,
+        "glow": 0,
+        "hp_max": 10,
+        "infotext": "",
+        "initial_sprite_base_pos": [
+          0,
+          0
+        ],
+        "is_visible": true,
+        "makes_footstep_sound": false,
+        "mesh": "",
+        "nametag": "",
+        "nametag_bgcolor": {
+          "a": 255,
+          "b": 3,
+          "g": 2,
+          "r": 1
+        },
+        "nametag_color": {
+          "a": 255,
+          "b": 255,
+          "g": 255,
+          "r": 255
+        },
+        "nametag_font_size": 12,
+        "nametag_scale_z": false,
+        "node": [
+          0,
+          0,
+          0
+        ],
+        "physical": false,
+        "pointable": "Yes",
+        "rotate_selection_box": false,
+        "selection_box": {
+          "max": {
+            "x": 0.5,
+            "y": 0.5,
+            "z": 0.5
+          },
+          "min": {
+            "x": -0.5,
+            "y": -0.5,
+            "z": -0.5
+          }
+        },
+        "shaded": true,
+        "show_on_minimap": true,
+        "sprite_div": [
+          1,
+          1
+        ],
+        "step_height": 0.0,
+        "step_up_mode": 0,
+        "textures": [
+          "a.png"
+        ],
+        "use_texture_alpha": false,
+        "visual": "sprite",
+        "visual_size": {
+          "x": 1.0,
+          "y": 1.0,
+          "z": 1.0
+        },
+        "wield_item": "",
+        "zoom_fov": 0.0
+      },
+      "rotation": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "sprite": {
+        "base": [
+          0,
+          1
+        ],
+        "frame_length": 0.5,
+        "frames": 2,
+        "select_by_yaw_pitch": false
+      },
+      "texture_modifier": "",
+      "velocity": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "ObjectPosition": [
+    {
+      "x": 3.0,
+      "y": 8.0,
+      "z": 9.0
+    }
+  ],
+  "Objects": [
+    [
+      {
+        "acceleration": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "animations": [],
+        "armor_groups": [],
+        "attachment": null,
+        "bones": {},
+        "children": [],
+        "hp": 20,
+        "id": 1,
+        "is_player": true,
+        "name": "other",
+        "physics_override": null,
+        "position": {
+          "x": 3.0,
+          "y": 8.0,
+          "z": 9.0
+        },
+        "properties": null,
+        "rotation": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sprite": null,
+        "texture_modifier": "",
+        "velocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "acceleration": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "animations": [],
+        "armor_groups": [],
+        "attachment": null,
+        "bones": {},
+        "children": [],
+        "hp": 20,
+        "id": 2,
+        "is_player": false,
+        "name": "__builtin:item",
+        "physics_override": null,
+        "position": {
+          "x": 3.0,
+          "y": 8.0,
+          "z": 4.0
+        },
+        "properties": {
+          "automatic_face_movement_dir": false,
+          "automatic_face_movement_dir_offset": 0.0,
+          "automatic_face_movement_max_rotation_per_sec": -1.0,
+          "automatic_rotate": 0.0,
+          "backface_culling": true,
+          "breath_max": 0,
+          "collide_with_objects": true,
+          "collision_box": {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          },
+          "colors": [],
+          "damage_texture_modifier": "^[brighten",
+          "eye_height": 1.625,
+          "glow": 0,
+          "hp_max": 10,
+          "infotext": "",
+          "initial_sprite_base_pos": [
+            0,
+            0
+          ],
+          "is_visible": true,
+          "makes_footstep_sound": false,
+          "mesh": "",
+          "nametag": "",
+          "nametag_bgcolor": null,
+          "nametag_color": {
+            "a": 255,
+            "b": 255,
+            "g": 255,
+            "r": 255
+          },
+          "nametag_font_size": null,
+          "nametag_scale_z": false,
+          "node": [
+            0,
+            0,
+            0
+          ],
+          "physical": false,
+          "pointable": "Yes",
+          "rotate_selection_box": false,
+          "selection_box": {
+            "max": {
+              "x": 0.5,
+              "y": 0.5,
+              "z": 0.5
+            },
+            "min": {
+              "x": -0.5,
+              "y": -0.5,
+              "z": -0.5
+            }
+          },
+          "shaded": true,
+          "show_on_minimap": false,
+          "sprite_div": [
+            1,
+            1
+          ],
+          "step_height": 0.0,
+          "step_up_mode": 0,
+          "textures": [],
+          "use_texture_alpha": false,
+          "visual": "wielditem",
+          "visual_size": {
+            "x": 1.0,
+            "y": 1.0,
+            "z": 1.0
+          },
+          "wield_item": "default:dirt 3",
+          "zoom_fov": 0.0
+        },
+        "rotation": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sprite": null,
+        "texture_modifier": "",
+        "velocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ]
+  ],
+  "OpenForm": [
+    {
+      "actions": {},
+      "buttons": [
+        "ok"
+      ],
+      "formspec": {
+        "allow_close": true,
+        "anchor": null,
+        "close_on_enter": {},
+        "elements": [
+          {
+            "Field": {
+              "default": "",
+              "kind": "Text",
+              "label": "Note",
+              "name": "note",
+              "pos": null,
+              "size": null
+            }
+          },
+          {
+            "TextList": {
+              "items": [
+                "a",
+                "b"
+              ],
+              "name": "rows",
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "selected": 0,
+              "size": {
+                "h": 4.0,
+                "w": 4.0
+              },
+              "transparent": false
+            }
+          },
+          {
+            "Button": {
+              "kind": "Normal",
+              "label": "OK",
+              "name": "ok",
+              "pos": {
+                "x": 0.0,
+                "y": 5.0
+              },
+              "size": {
+                "h": 1.0,
+                "w": 1.0
+              },
+              "url": null
+            }
+          }
+        ],
+        "enter_after_edit": {},
+        "no_prepend": false,
+        "padding": null,
+        "position": null,
+        "real_coordinates": null,
+        "size": null,
+        "version": 1
+      },
+      "inputs": [
+        "note",
+        "rows"
+      ]
+    }
+  ],
+  "Player": [
+    {
+      "breath": null,
+      "fov": 1.2566370964050293,
+      "hotbar_itemcount": 8,
+      "hp": null,
+      "movement": null,
+      "on_ground": false,
+      "pitch": 0.0,
+      "position": {
+        "x": 3.0,
+        "y": 7.5,
+        "z": 3.0
+      },
+      "privileges": [],
+      "speed": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "view_range": 4,
+      "wield_index": 2,
+      "yaw": 0.0
+    },
+    {
+      "breath": 10,
+      "fov": 1.5,
+      "hotbar_itemcount": 8,
+      "hp": 20,
+      "movement": {
+        "acceleration_air": 0.0,
+        "acceleration_default": 0.0,
+        "acceleration_fast": 0.0,
+        "gravity": 0.0,
+        "liquid_fluidity": 0.0,
+        "liquid_fluidity_smooth": 0.0,
+        "liquid_sink": 0.0,
+        "speed_climb": 0.0,
+        "speed_crouch": 0.0,
+        "speed_fast": 0.0,
+        "speed_jump": 0.0,
+        "speed_walk": 0.0
+      },
+      "on_ground": true,
+      "pitch": 0.0,
+      "position": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "privileges": [
+        "shout"
+      ],
+      "speed": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "view_range": 4,
+      "wield_index": 0,
+      "yaw": 0.0
+    }
+  ],
+  "Players": [
+    [
+      "bot",
+      "other"
+    ]
+  ],
+  "RememberedBlock": [
+    {
+      "block": {
+        "generated": true,
+        "lighting_complete": 0,
+        "metadata": {
+          "881": {
+            "fields": {
+              "formspec": [
+                102,
+                105
+              ]
+            },
+            "inventory": {
+              "lists": [
+                {
+                  "items": [
+                    {
+                      "count": 2,
+                      "metadata": {},
+                      "name": "default:dirt",
+                      "wear": 0
+                    }
+                  ],
+                  "name": "main",
+                  "width": 0
+                }
+              ]
+            },
+            "private": []
+          }
+        },
+        "nodes": [
+          {
+            "content": 125,
+            "param1": 0,
+            "param2": 0
+          },
+          {
+            "content": 125,
+            "param1": 0,
+            "param2": 0
+          }
+        ],
+        "underground": false
+      },
+      "last_seen": 1700000000
+    }
+  ],
+  "RememberedBlocks": [
+    [
+      {
+        "last_seen": 1700000000,
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ]
+  ],
+  "RememberedInventory": [
+    {
+      "inventory": {
+        "lists": [
+          {
+            "items": [
+              {
+                "count": 2,
+                "metadata": {},
+                "name": "default:dirt",
+                "wear": 0
+              }
+            ],
+            "name": "main",
+            "width": 0
+          }
+        ]
+      },
+      "last_seen": 1700000000
+    }
+  ],
+  "RememberedNode": [
+    {
+      "last_seen": 1700000000,
+      "metadata": {
+        "fields": {
+          "formspec": [
+            102,
+            105
+          ]
+        },
+        "inventory": {
+          "lists": [
+            {
+              "items": [
+                {
+                  "count": 2,
+                  "metadata": {},
+                  "name": "default:dirt",
+                  "wear": 0
+                }
+              ],
+              "name": "main",
+              "width": 0
+            }
+          ]
+        },
+        "private": []
+      },
+      "name": "unknown"
+    }
+  ],
+  "State": [
+    "Ready",
+    {
+      "Authenticating": "Srp"
+    }
+  ],
+  "Status": [
+    {
+      "attached": false,
+      "eye_height": 1.625,
+      "held_keys": {
+        "aux1": false,
+        "dig": false,
+        "down": false,
+        "jump": false,
+        "left": false,
+        "place": false,
+        "right": false,
+        "sneak": false,
+        "up": false,
+        "zoom": false
+      },
+      "hotbar_size": 8,
+      "physics_override": {
+        "acceleration_air": 1.0,
+        "acceleration_default": 1.0,
+        "acceleration_fast": 1.0,
+        "gravity": 1.0,
+        "jump": 1.0,
+        "liquid_fluidity": 1.0,
+        "liquid_fluidity_smooth": 1.0,
+        "liquid_sink": 1.0,
+        "new_move": true,
+        "sneak": true,
+        "sneak_glitch": false,
+        "speed": 1.0,
+        "speed_climb": 1.0,
+        "speed_crouch": 1.0,
+        "speed_fast": 1.0,
+        "speed_walk": 1.0
+      },
+      "queued_chat": 0,
+      "reach": 4.0,
+      "server_protocol": 54,
+      "wielded_item": {
+        "count": 5,
+        "metadata": {},
+        "name": "default:dirt",
+        "wear": 0
+      }
+    }
+  ]
+}

@@ -109,9 +109,7 @@ func (c *Client) Close() (int, error) {
 	c.closed = true
 	ctx, cancel := context.WithTimeout(context.Background(), leaveLimit)
 	defer cancel()
-	var left struct {
-		UnsentChat int `json:"unsent_chat"`
-	}
+	var left departure
 	answer, err := c.helper.request(ctx, "Disconnect")
 	if err == nil {
 		err = json.Unmarshal(answer, &left)

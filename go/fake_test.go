@@ -91,7 +91,7 @@ func fake(mode string) {
 					break
 				}
 				sent++
-				say(`{"event":{"Chat":{"number":%d}}}`, sent)
+				say(`{"event":{"Chat":{"kind":"Raw","sender":"","message":"hi","timestamp":%d}}}`, sent)
 				if sent == howMany {
 					if mode == "lost" {
 						say(`{"ended":{"message":"timed out","error":{"Client":"Timeout"}}}`)
@@ -136,5 +136,9 @@ func fake(mode string) {
 				ok(id, string(m.Request.Request))
 			}
 		}
+	}
+	if err := lines.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 }

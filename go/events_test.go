@@ -19,18 +19,19 @@ func loginAs(t *testing.T, mode string) *Client {
 
 func TestEveryEventArrivesInOrder(t *testing.T) {
 	client := loginAs(t, "events")
-	var got []string
+	var got []uint64
 	for event, err := range client.Events(testContext(t)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if event.Kind != "Chat" {
-			t.Fatalf("%q", event.Kind)
+		chat, ok := event.(Chat)
+		if !ok {
+			t.Fatalf("%#v", event)
 		}
-		got = append(got, string(event.Data))
+		got = append(got, chat.Timestamp)
 	}
 	// far more than are asked for at once
-	if len(got) != howMany || got[0] != `{"number":1}` || got[howMany-1] != `{"number":200}` {
+	if len(got) != howMany || got[0] != 1 || got[howMany-1] != howMany {
 		t.Errorf("%d: %v", len(got), got)
 	}
 	_, err := client.NextEvent(testContext(t))
@@ -57,10 +58,10 @@ func TestALostConnectionSaysWhy(t *testing.T) {
 	}
 }
 
-func TestAnEventWithNothingToSayHasNoData(t *testing.T) {
+func TestAnEventThatIsOnlyAName(t *testing.T) {
 	client := login(t)
 	event, err := client.NextEvent(testContext(t))
-	if err != nil || event.Kind != "Ready" || event.Data != nil {
+	if _, ready := event.(Ready); err != nil || !ready || event.Kind() != "Ready" {
 		t.Errorf("%#v, %v", event, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
