@@ -1,0 +1,23 @@
+[package]
+name = "ferris-luanti-bindings"
+description = "What ferris-luanti's bindings for other languages share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+ferris-luanti = { path = "../ferris-luanti", version = "0.1.0", features = ["serde", "storage"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true
