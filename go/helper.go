@@ -16,6 +16,9 @@ const (
 	helperName = "ferris-luanti-ipc"
 	// The version of the messages this package speaks.
 	protocol = 1
+	// How many events the helper may be ahead of the program. The rest wait in
+	// the helper, which drops the oldest if they pile up.
+	window = 64
 )
 
 type reply struct {
@@ -29,7 +32,10 @@ type line struct {
 		Version  string `json:"version"`
 		Protocol int    `json:"protocol"`
 	} `json:"hello"`
-	Answer *reply `json:"answer"`
+	Answer *reply          `json:"answer"`
+	Event  json.RawMessage `json:"event"`
+	// Ended is "null" for an ordinary end, and absent otherwise.
+	Ended json.RawMessage `json:"ended"`
 }
 
 type helper struct {
@@ -44,6 +50,12 @@ type helper struct {
 	waiting map[uint64]chan reply
 	// done is closed once the helper says no more.
 	done chan struct{}
+
+	// events is closed after the last one; why then says how it ended.
+	events chan json.RawMessage
+	why    error
+	// taken counts the events read since more were last asked for.
+	taken int
 }
 
 func startHelper(ctx context.Context, path string, stderr io.Writer) (*helper, error) {
@@ -74,6 +86,7 @@ func startHelper(ctx context.Context, path string, stderr io.Writer) (*helper, e
 		output:  bufio.NewReader(output),
 		waiting: map[uint64]chan reply{},
 		done:    make(chan struct{}),
+		events:  make(chan json.RawMessage, window),
 	}
 	// a program that is not the helper may never greet
 	stop := context.AfterFunc(ctx, func() { process.Process.Kill() })
@@ -115,12 +128,26 @@ func (h *helper) greet() error {
 
 // listen hands out what the helper says until it says no more.
 func (h *helper) listen() {
+	ended := false
+	end := func(why error) {
+		if !ended {
+			ended = true
+			h.why = why
+			close(h.events)
+		}
+	}
 	for {
 		said, err := h.read()
 		if err != nil {
 			break
 		}
-		if said.Answer != nil {
+		switch {
+		case said.Event != nil && !ended:
+			// there is room: no more come than were asked for
+			h.events <- said.Event
+		case said.Ended != nil:
+			end(endedBecause(said.Ended))
+		case said.Answer != nil:
 			h.mu.Lock()
 			waiting := h.waiting[said.Answer.ID]
 			delete(h.waiting, said.Answer.ID)
@@ -130,9 +157,37 @@ func (h *helper) listen() {
 			}
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	end(fmt.Errorf("%w: its helper has gone", ErrClosed))
 	close(h.done)
+}
+
+// endedBecause is [ErrClosed] itself for an ordinary end.
+func endedBecause(cause json.RawMessage) error {
+	var failure *Error
+	if err := json.Unmarshal(cause, &failure); err != nil || failure == nil {
+		return ErrClosed
+	}
+	return fmt.Errorf("%w: %w", ErrClosed, asError(failure))
+}
+
+// more asks for this many more events.
+func (h *helper) more(count int) error {
+	return h.write(map[string]any{"events": map[string]any{"count": count}})
+}
+
+// took notes that an event was read, and asks for more now and then.
+func (h *helper) took() {
+	h.mu.Lock()
+	h.taken++
+	count := h.taken
+	if count >= window/2 {
+		h.taken = 0
+	}
+	h.mu.Unlock()
+	if count >= window/2 {
+		// a helper that has gone is heard of through its events
+		h.more(count)
+	}
 }
 
 func (h *helper) write(message any) error {
@@ -177,6 +232,8 @@ func (h *helper) ask(ctx context.Context, message func(id uint64) any) (json.Raw
 			return nil, fmt.Errorf("%w: its helper has gone", ErrClosed)
 		}
 	case <-ctx.Done():
+		// only walks and commands can stop halfway; the answer is not wanted
+		h.write(map[string]any{"cancel": map[string]any{"id": id}})
 		return nil, ctx.Err()
 	}
 }

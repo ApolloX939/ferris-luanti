@@ -69,11 +69,18 @@ func Login(ctx context.Context, options Options) (*Client, error) {
 		helper.kill()
 		return nil, fmt.Errorf("ferrisluanti: login: %w", err)
 	}
+	if err := helper.more(window); err != nil {
+		helper.kill()
+		return nil, fmt.Errorf("ferrisluanti: login: %w", err)
+	}
 	return &Client{helper: helper}, nil
 }
 
 // Request sends any request, as the library's JSON names it, and gives its
 // answer: "Players", or map[string]any{"SendChat": ...}.
+//
+// If ctx is done first, a walk or a command waiting for its answer is
+// canceled; anything else is carried out all the same.
 func (c *Client) Request(ctx context.Context, request any) (json.RawMessage, error) {
 	if c.isClosed() {
 		return nil, ErrClosed
