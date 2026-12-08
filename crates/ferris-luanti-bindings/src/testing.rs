@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use ferris_luanti::net::UdpTransport;
 use ferris_luanti::proto::compress::zstd_compress;
+use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+use ferris_luanti::proto::map::{MapBlock, Node};
 use ferris_luanti::proto::message::{ToClient, ToServer};
+use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::{AuthError, AuthProvider, Mechanism};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -146,6 +149,33 @@ impl Fake {
     pub(crate) fn send(&self, message: &ToClient) {
         let payload = message.encode().unwrap();
         let _ = self.to_do.send(Do::Send(payload));
+    }
+
+    /// A block of solid undefined nodes below y = 8 and air above, with the
+    /// player standing on it in the node (3, 8, 3).
+    pub(crate) fn floor(&self) {
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        for x in 0..16 {
+            for y in 0..8 {
+                for z in 0..16 {
+                    block.set_node(V3s16 { x, y, z }, Node::new(CONTENT_UNKNOWN));
+                }
+            }
+        }
+        self.send(&ToClient::BlockData {
+            pos: V3s16::default(),
+            data: block.encode_network(),
+        });
+        self.send(&ToClient::MovePlayer {
+            // in tenths of a node
+            position: V3f {
+                x: 30.0,
+                y: 75.0,
+                z: 30.0,
+            },
+            pitch: 0.0,
+            yaw: 0.0,
+        });
     }
 
     /// Ends the connection from the server's side.

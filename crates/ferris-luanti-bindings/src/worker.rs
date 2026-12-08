@@ -11,9 +11,10 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ferris_luanti::Client;
+use ferris_luanti::client::actions::ActionError;
 use ferris_luanti::session::AuthProvider;
 use ferris_luanti::srp::SrpLogin;
+use ferris_luanti::{Client, ClientError};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -219,10 +220,68 @@ fn json(value: &impl Serialize) -> Answer {
     serde_json::to_value(value).map_err(|e| Failure::Invalid(e.to_string()))
 }
 
+/// A time limit given in seconds.
+fn seconds(limit: f64) -> Result<Duration, Failure> {
+    Duration::try_from_secs_f64(limit).map_err(|e| Failure::Invalid(format!("{limit} s: {e}")))
+}
+
+fn action(error: ActionError) -> Failure {
+    Failure::Client(ClientError::Action(error))
+}
+
 async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> Answer {
     match request {
         Request::SendChat { text } => {
             client.send_chat(&text).await?;
+            Ok(Value::Null)
+        }
+        Request::SendCommand { command, args } => {
+            client.send_command(&command, &args).await?;
+            Ok(Value::Null)
+        }
+        Request::RunCommand {
+            command,
+            args,
+            timing,
+        } => json(&client.run_command(&command, &args, timing).await?),
+        Request::ListCommands { timing } => json(&client.list_commands(timing).await?),
+        Request::SetPosition { position } => {
+            client.set_position(position);
+            Ok(Value::Null)
+        }
+        Request::Walk { input, dt } => {
+            client
+                .walk(input, dt)
+                .map_err(|e| action(ActionError::Walk(e)))?;
+            Ok(Value::Null)
+        }
+        Request::FindPath { to, options } => json(
+            &client
+                .find_path(to, &options)
+                .map_err(|e| action(ActionError::Path(e)))?,
+        ),
+        Request::WalkPath { path, limit } => {
+            client.walk_path(path, seconds(limit)?).await?;
+            Ok(Value::Null)
+        }
+        Request::GoTo { to, options, limit } => {
+            client.go_to(to, &options, seconds(limit)?).await?;
+            Ok(Value::Null)
+        }
+        Request::SetLook { pitch, yaw } => {
+            client.set_look(pitch, yaw);
+            Ok(Value::Null)
+        }
+        Request::LookAt { pos } => {
+            client.look_at(pos);
+            Ok(Value::Null)
+        }
+        Request::SetViewRange { blocks } => {
+            client.set_view_range(blocks);
+            Ok(Value::Null)
+        }
+        Request::SetHeldKeys { keys } => {
+            client.set_held_keys(keys);
             Ok(Value::Null)
         }
         Request::State => json(&client.session().state()),
@@ -349,5 +408,111 @@ mod tests {
         }
         assert!(worker.closed());
         assert!(worker.request(Request::Player).is_ok());
+    }
+
+    fn ask(worker: &Worker, request: Value) -> Result<Value, Failure> {
+        worker.request(serde_json::from_value(request).unwrap())
+    }
+
+    fn standing(server: &Fake) -> Worker {
+        let worker = joined(server);
+        server.floor();
+        event(&worker, |e| e.get("Moved").is_some());
+        worker
+    }
+
+    fn position(worker: &Worker) -> (f64, f64) {
+        let player = worker.request(Request::Player).unwrap();
+        let at = &player["position"];
+        (at["x"].as_f64().unwrap(), at["z"].as_f64().unwrap())
+    }
+
+    #[test]
+    fn commands_are_sent_and_their_answers_collected() {
+        let server = Fake::start();
+        let worker = joined(&server);
+        ask(&worker, json!({"SendCommand": {"command": "status"}})).unwrap();
+        server.gets(0x32);
+
+        let run = json!({"RunCommand": {"command": "nope", "timing": {"quiet": 0.1}}});
+        let reply = std::thread::scope(|scope| {
+            let asking = scope.spawn(|| ask(&worker, run));
+            server.gets(0x32);
+            server.send(&ToClient::ChatMessage {
+                kind: ChatKind::System,
+                sender: String::new(),
+                message: "-!- Invalid command: nope".into(),
+                timestamp: 1,
+            });
+            asking.join().unwrap()
+        })
+        .unwrap();
+        assert_eq!(reply["failure"], "Unknown", "{reply}");
+
+        // nothing answers /help here
+        let list = json!({"ListCommands": {"timing": {"quiet": 0.05, "limit": 0.2}}});
+        let failed = ask(&worker, list).unwrap_err().to_json();
+        assert_eq!(failed["error"], json!({"Client": {"Help": "NoForm"}}));
+    }
+
+    #[test]
+    fn the_player_is_turned_and_moved() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        ask(&worker, json!({"SetLook": {"pitch": 10.0, "yaw": 45.0}})).unwrap();
+        ask(&worker, json!({"SetViewRange": {"blocks": 2}})).unwrap();
+        ask(&worker, json!({"SetHeldKeys": {"keys": {"sneak": true}}})).unwrap();
+        let player = worker.request(Request::Player).unwrap();
+        assert_eq!(
+            (&player["pitch"], &player["yaw"]),
+            (&json!(10.0), &json!(45.0))
+        );
+        assert_eq!(player["view_range"], 2);
+
+        // -x is a yaw of 90 degrees
+        ask(
+            &worker,
+            json!({"LookAt": {"pos": {"x": -9, "y": 9, "z": 3}}}),
+        )
+        .unwrap();
+        let yaw = worker.request(Request::Player).unwrap()["yaw"]
+            .as_f64()
+            .unwrap();
+        assert!((yaw - 90.0).abs() < 0.1, "{yaw}");
+
+        let step = json!({"Walk": {"input": {"heading": 0.0, "speed": 1.0}, "dt": 0.09}});
+        for _ in 0..5 {
+            ask(&worker, step.clone()).unwrap();
+        }
+        assert!(position(&worker).1 > 3.0);
+
+        let to = json!({"x": 5.0, "y": 7.5, "z": 5.0});
+        ask(&worker, json!({"SetPosition": {"position": to}})).unwrap();
+        assert_eq!(position(&worker), (5.0, 5.0));
+    }
+
+    #[test]
+    fn a_way_is_found_and_walked() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let to = json!({"x": 6, "y": 8, "z": 3});
+        let path = ask(&worker, json!({"FindPath": {"to": to}})).unwrap();
+        assert_eq!(path.as_array().unwrap().last().unwrap(), &to);
+
+        ask(&worker, json!({"WalkPath": {"path": path, "limit": 20}})).unwrap();
+        assert!((position(&worker).0 - 6.0).abs() < 0.5);
+
+        let back = json!({"x": 3, "y": 8, "z": 3});
+        ask(&worker, json!({"GoTo": {"to": back, "limit": 20}})).unwrap();
+        assert!((position(&worker).0 - 3.0).abs() < 0.5);
+
+        let air = json!({"FindPath": {"to": {"x": 3, "y": 14, "z": 3}}});
+        let failed = ask(&worker, air).unwrap_err().to_json();
+        assert_eq!(
+            failed["error"],
+            json!({"Client": {"Action": {"Path": "GoalNotStandable"}}})
+        );
+        let forever = ask(&worker, json!({"GoTo": {"to": back, "limit": -1}}));
+        assert!(matches!(forever, Err(Failure::Invalid(_))), "{forever:?}");
     }
 }
