@@ -144,6 +144,7 @@ pub enum AuthIntent {
 /// Luanti's own defaults, used here, are a little more generous than the
 /// server's, so a program that sends in sustained bursts should lower them.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ChatLimits {
     /// The most messages that can be sent back to back
     /// (`CLIENT_CHAT_MESSAGE_LIMIT_PER_10S`, 10).
@@ -413,6 +414,7 @@ impl MediaPolicy {
 
 /// Session settings.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Player name to join as.
     pub player_name: String,

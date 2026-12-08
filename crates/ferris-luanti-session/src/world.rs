@@ -53,6 +53,7 @@ pub fn offset(p: V3s16, offset: V3s16) -> Option<V3s16> {
 /// last said it was, and `velocity` and `acceleration` are there for a
 /// program that wants to extrapolate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ActiveObject {
     /// The id the server knows it by. Ids are reused after an object is
     /// removed.

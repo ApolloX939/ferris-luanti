@@ -19,6 +19,7 @@ const ALLOWED_COLOR: &str = "#7F7";
 
 /// How long to wait for a server's answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReplyTiming {
     /// The replies are taken to be complete once this long passes after one
     /// with no further one.
@@ -113,6 +114,7 @@ impl std::error::Error for HelpError {}
 
 /// A command as `/help` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CommandInfo {
     /// The mod that registered it (`*builtin*` for Luanti's own).
     pub mod_name: String,

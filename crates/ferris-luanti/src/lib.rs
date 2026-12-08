@@ -130,3 +130,55 @@ pub mod prelude {
     pub use ferris_luanti_session::srp::SrpLogin;
     pub use ferris_luanti_session::world::{ActiveObject, World};
 }
+
+/// Settings and records that may gain fields in any release. A program reads
+/// and sets their fields, but does not build them, so a new field breaks no
+/// program:
+///
+/// ```
+/// use ferris_luanti::command::{CommandInfo, ReplyTiming};
+/// use ferris_luanti::session::ChatLimits;
+/// use ferris_luanti::world::ActiveObject;
+/// use ferris_luanti::Config;
+///
+/// let mut config = Config::new("ferris");
+/// config.view_range = 2;
+/// let mut chat = ChatLimits::default();
+/// chat.burst = 1.0;
+/// let mut timing = ReplyTiming::default();
+/// timing.quiet = std::time::Duration::from_secs(1);
+/// fn read(object: &ActiveObject, command: &CommandInfo) -> (u16, bool) {
+///     (object.id, command.allowed)
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let config = ferris_luanti::Config::new("ferris");
+/// let built = ferris_luanti::Config { ..config };
+/// ```
+///
+/// ```compile_fail
+/// use ferris_luanti::session::ChatLimits;
+/// let built = ChatLimits { ..ChatLimits::default() };
+/// ```
+///
+/// ```compile_fail
+/// use ferris_luanti::command::ReplyTiming;
+/// let built = ReplyTiming { ..ReplyTiming::default() };
+/// ```
+///
+/// ```compile_fail
+/// use ferris_luanti::world::ActiveObject;
+/// fn build(object: ActiveObject) -> ActiveObject {
+///     ActiveObject { ..object }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use ferris_luanti::command::CommandInfo;
+/// fn build(command: CommandInfo) -> CommandInfo {
+///     CommandInfo { ..command }
+/// }
+/// ```
+#[cfg(doctest)]
+pub mod may_gain_fields {}
