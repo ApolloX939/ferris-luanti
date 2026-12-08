@@ -340,6 +340,11 @@ version = "0.1.0"
 [[package]]
 name = "ferris-luanti-ipc"
 version = "0.1.0"
+dependencies = [
+ "ferris-luanti-bindings",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ferris-luanti-proto"
