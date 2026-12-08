@@ -95,3 +95,86 @@ func TestABotOnARealServer(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// What a real game defines is far more varied than any sample.
+func TestTypedMethodsOnARealServer(t *testing.T) {
+	server := os.Getenv("FERRIS_LUANTI_TEST_SERVER")
+	if server == "" {
+		t.Skip("FERRIS_LUANTI_TEST_SERVER is not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	client, err := Login(ctx, realOptions(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// the join's events, until the server has placed the player
+	seen := map[string]int{}
+	for seen["Moved"] == 0 || seen["BlockReceived"] == 0 || seen["InventoryChanged"] == 0 {
+		event, err := client.NextEvent(ctx)
+		must(err)
+		if unknown, ok := event.(UnknownEvent); ok {
+			t.Fatalf("no type for %s", unknown.Name)
+		}
+		seen[event.Kind()]++
+	}
+	t.Log(seen)
+
+	nodes, err := client.NodeNames(ctx)
+	must(err)
+	for _, node := range nodes {
+		_, err := client.NodeDefinition(ctx, node.Name)
+		must(err)
+	}
+	items, err := client.ItemNames(ctx)
+	must(err)
+	for _, item := range items {
+		_, err := client.ItemDefinition(ctx, item)
+		must(err)
+	}
+	t.Logf("%d node and %d item definitions", len(nodes), len(items))
+
+	player, err := client.Player(ctx)
+	must(err)
+	feet := Pos{int16(player.Position.X), int16(player.Position.Y), int16(player.Position.Z)}
+	blocks, err := client.LoadedBlocks(ctx)
+	must(err)
+	for _, pos := range blocks {
+		_, err := client.Block(ctx, pos)
+		must(err)
+	}
+	t.Logf("%d blocks", len(blocks))
+	_, err = client.Node(ctx, feet)
+	must(err)
+	_, err = client.Objects(ctx)
+	must(err)
+	status, err := client.Status(ctx)
+	must(err)
+	if status.Reach == nil {
+		t.Error("no reach")
+	}
+	inventory, err := client.Inventory(ctx, CurrentPlayer())
+	must(err)
+	if inventory.List("main") == nil {
+		t.Error("no main list")
+	}
+	form, err := client.InventoryFormspec(ctx)
+	must(err)
+	if form != nil {
+		_, err = client.OpenForm(ctx, *form)
+		must(err)
+	}
+	reply, err := client.RunCommand(ctx, "status", "", ReplyTiming{})
+	must(err)
+	if len(reply.Lines) == 0 {
+		t.Error("no answer to /status")
+	}
+}
