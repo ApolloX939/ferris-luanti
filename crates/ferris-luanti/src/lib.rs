@@ -87,8 +87,19 @@
 //! # JSON
 //!
 //! The `serde` feature, off by default, adds `Serialize` and `Deserialize` to
-//! the data types in [`proto`]. The session types, such as [`Event`], do not
-//! have them.
+//! the data types in [`proto`] and to what a program passes to the session and
+//! gets from it, such as [`Config`], [`Event`] and the errors.
+//!
+//! - Variants are named as serde names them by default: `"Ready"`, or
+//!   `{"HealthChanged": {"hp": 19, "damage_effect": true}}`.
+//! - Settings, such as [`Config`], need only what differs from the default
+//!   (for [`Config`], a `player_name`), and refuse a name they do not know.
+//!   The media cache is a program's own object and is left out.
+//! - Times are seconds, with fractions.
+//! - An object's animations are a list of pairs, as a track cannot be the key
+//!   of a JSON object.
+//! - [`ClientError`] and [`net::TransportError`] are only written: an I/O
+//!   error of the system's is just its message.
 //!
 //! # Safety toward servers
 //!

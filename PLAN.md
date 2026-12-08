@@ -48,6 +48,7 @@ There will also be bindings for other programming languages:
 - **Async runtime:** Tokio only
 - **Storage:** SQLite and PostgreSQL, both from the start
 - **Go IPC:** the Go program starts a helper process and exchanges JSON lines over stdio
+- **JSON:** variants as serde names them by default; settings need only what differs from the default and refuse unknown names; times are seconds
 
 ## Roadmap
 
@@ -139,7 +140,8 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 
 - **done, 2026-12-07** Review the `ferris-luanti` facade's public API
   - A timed dig can be given up, the types that errors and methods carry can be named, and `Config`, `ChatLimits`, `ReplyTiming`, `CommandInfo` and `ActiveObject` can gain fields without breaking programs
-- JSON form for the session types, such as `Event` and `Config` (the `serde` feature covers only the protocol types so far)
+- **done, 2026-12-07** JSON form for the session types, such as `Event` and `Config`
+  - With the `serde` feature: settings, events, what a program reads (command replies, objects, the player) and the errors. The world and the session as a whole are left to the shared layer's snapshots
 - Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
 - Python wheels (partly from alternate source)
 - Go: helper process and Go package
