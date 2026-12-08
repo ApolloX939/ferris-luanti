@@ -1,7 +1,17 @@
 //! What ferris-luanti's bindings for other languages share: a thread that
 //! drives a client, takes requests and queues what happens, all as JSON.
 
-#[allow(dead_code)] // used by the worker, which comes next
+mod events;
+mod failure;
+mod login;
 mod queue;
+mod request;
+#[cfg(test)]
+mod testing;
+mod worker;
 
-pub use queue::{MAX_QUEUED_EVENTS, Next};
+pub use failure::Failure;
+pub use login::Login;
+pub use queue::{MAX_QUEUED_EVENTS, Next, Notify};
+pub use request::Request;
+pub use worker::Worker;

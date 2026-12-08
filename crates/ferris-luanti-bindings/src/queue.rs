@@ -23,7 +23,7 @@ pub enum Next {
 }
 
 /// Called when there is something to read.
-pub(crate) type Notify = Box<dyn Fn() + Send>;
+pub type Notify = Box<dyn Fn() + Send>;
 
 #[derive(Default)]
 struct Waiting {
