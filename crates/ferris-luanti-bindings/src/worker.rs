@@ -284,6 +284,100 @@ async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> A
             client.set_held_keys(keys);
             Ok(Value::Null)
         }
+        Request::SetWieldIndex { slot } => {
+            client.set_wield_index(slot).await?;
+            Ok(Value::Null)
+        }
+        Request::WieldItem { item } => json(&client.wield_item(&item).await?),
+        Request::Interact { action, pointed } => {
+            client.interact(action, pointed).await?;
+            Ok(Value::Null)
+        }
+        Request::Dig { pos } => json(&client.dig(pos).await?),
+        Request::StartDigging { pos, above } => {
+            client.start_digging(pos, above).await?;
+            Ok(Value::Null)
+        }
+        Request::FinishDigging { pos, above } => {
+            client.finish_digging(pos, above).await?;
+            Ok(Value::Null)
+        }
+        Request::StopDigging => {
+            client.stop_digging().await?;
+            Ok(Value::Null)
+        }
+        Request::Place {
+            under,
+            above,
+            sneaking,
+        } => {
+            if sneaking {
+                client.place_sneaking(under, above).await?;
+            } else {
+                client.place(under, above).await?;
+            }
+            Ok(Value::Null)
+        }
+        Request::PunchNode { pos } => {
+            client.punch_node(pos).await?;
+            Ok(Value::Null)
+        }
+        Request::RightClick { pos } => {
+            client.right_click(pos).await?;
+            Ok(Value::Null)
+        }
+        Request::Punch { object_id } => {
+            client.punch(object_id).await?;
+            Ok(Value::Null)
+        }
+        Request::InteractObject { object_id } => {
+            client.interact_object(object_id).await?;
+            Ok(Value::Null)
+        }
+        Request::UseItem { pointed, sneaking } => {
+            if sneaking {
+                client.use_item_sneaking(pointed).await?;
+            } else {
+                client.use_item(pointed).await?;
+            }
+            Ok(Value::Null)
+        }
+        Request::Activate => {
+            client.activate().await?;
+            Ok(Value::Null)
+        }
+        Request::InventoryAction { action } => {
+            client.inventory_action(action).await?;
+            Ok(Value::Null)
+        }
+        Request::MoveItems {
+            count,
+            from_list,
+            from_index,
+            to_list,
+            to_index,
+        } => {
+            client
+                .move_items(count, &from_list, from_index, &to_list, to_index)
+                .await?;
+            Ok(Value::Null)
+        }
+        Request::DropItems {
+            count,
+            from_list,
+            from_index,
+        } => {
+            client.drop_items(count, &from_list, from_index).await?;
+            Ok(Value::Null)
+        }
+        Request::Craft { count } => {
+            client.craft(count).await?;
+            Ok(Value::Null)
+        }
+        Request::Respawn => {
+            client.respawn().await?;
+            Ok(Value::Null)
+        }
         Request::State => json(&client.session().state()),
         Request::Player => json(client.session().player()),
         // handled by the loop, which has to end
@@ -514,5 +608,127 @@ mod tests {
         );
         let forever = ask(&worker, json!({"GoTo": {"to": back, "limit": -1}}));
         assert!(matches!(forever, Err(Failure::Invalid(_))), "{forever:?}");
+    }
+
+    /// The action byte of the client's next interaction.
+    fn interaction(server: &Fake) -> u8 {
+        server.gets(0x39)[2]
+    }
+
+    fn holding(server: &Fake) -> Worker {
+        let worker = standing(server);
+        server.inventory();
+        event(&worker, |e| e.get("InventoryChanged").is_some());
+        worker
+    }
+
+    #[test]
+    fn an_item_is_wielded() {
+        let server = Fake::start();
+        let worker = holding(&server);
+        let slot = ask(&worker, json!({"WieldItem": {"item": "default:dirt"}}));
+        assert_eq!(slot.unwrap(), 2);
+        server.gets(0x37);
+        ask(&worker, json!({"SetWieldIndex": {"slot": 4}})).unwrap();
+        server.gets(0x37);
+        let missing = ask(&worker, json!({"WieldItem": {"item": "default:gold"}}));
+        assert_eq!(
+            missing.unwrap_err().to_json()["error"],
+            json!({"Client": {"Action": {"NoItem": "default:gold"}}})
+        );
+    }
+
+    #[test]
+    fn nodes_and_objects_are_acted_on() {
+        let server = Fake::start();
+        let worker = holding(&server);
+        let under = json!({"x": 2, "y": 7, "z": 3});
+        let above = json!({"x": 2, "y": 8, "z": 3});
+        // each request, and the interactions it makes: 0 starts digging,
+        // 1 stops, 2 completes, 3 places, 4 uses, 5 activates
+        for (request, actions) in [
+            (
+                json!({"StartDigging": {"pos": under, "above": above}}),
+                &[0][..],
+            ),
+            (
+                json!({"FinishDigging": {"pos": under, "above": above}}),
+                &[2],
+            ),
+            (json!("StopDigging"), &[1]),
+            (json!({"Place": {"under": under, "above": above}}), &[3]),
+            (
+                json!({"Place": {"under": under, "above": above, "sneaking": true}}),
+                &[3],
+            ),
+            (json!({"PunchNode": {"pos": under}}), &[0, 1]),
+            (json!({"RightClick": {"pos": under}}), &[3]),
+            (json!({"Punch": {"object_id": 5}}), &[0]),
+            (json!({"InteractObject": {"object_id": 5}}), &[3]),
+            (json!({"UseItem": {"pointed": "Nothing"}}), &[4]),
+            (
+                json!({"UseItem": {"pointed": "Nothing", "sneaking": true}}),
+                &[4],
+            ),
+            (json!("Activate"), &[5]),
+            (
+                json!({"Interact": {"action": "Activate", "pointed": "Nothing"}}),
+                &[5],
+            ),
+        ] {
+            ask(&worker, request.clone()).unwrap_or_else(|e| panic!("{request}: {e}"));
+            for action in actions {
+                assert_eq!(interaction(&server), *action, "{request}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dig_runs_its_time_while_other_requests_are_answered() {
+        let server = Fake::start();
+        let worker = holding(&server);
+        let pos = json!({"x": 2, "y": 7, "z": 3});
+        let params = ask(&worker, json!({"Dig": {"pos": pos}})).unwrap();
+        assert!(params["time"].as_f64().unwrap() > 0.0, "{params}");
+        assert_eq!(interaction(&server), 0);
+        ask(&worker, json!("State")).unwrap();
+        assert_eq!(interaction(&server), 2);
+        event(&worker, |e| e.get("DigFinishSent").is_some());
+    }
+
+    #[test]
+    fn the_inventory_is_changed() {
+        let server = Fake::start();
+        let worker = holding(&server);
+        let player = "CurrentPlayer";
+        for request in [
+            json!({"MoveItems": {"count": 1, "from_list": "main", "from_index": 2,
+                                 "to_list": "main", "to_index": 0}}),
+            json!({"DropItems": {"count": 1, "from_list": "main", "from_index": 2}}),
+            json!({"Craft": {"count": 1}}),
+            json!({"InventoryAction": {"action": {"Craft": {"count": 2, "craft_inv": player}}}}),
+        ] {
+            ask(&worker, request).unwrap();
+            // TOSERVER_INVENTORY_ACTION
+            server.gets(0x31);
+        }
+    }
+
+    #[test]
+    fn a_dead_player_comes_back() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        server.send(&ToClient::Hp {
+            hp: 0,
+            damage_effect: false,
+        });
+        server.send(&ToClient::ShowFormspec {
+            formname: "__builtin:death".into(),
+            formspec: "button_exit[0,0;1,1;btn_respawn;Respawn]".into(),
+        });
+        event(&worker, |e| e == "Died");
+        ask(&worker, json!("Respawn")).unwrap();
+        // TOSERVER_INVENTORY_FIELDS
+        server.gets(0x3c);
     }
 }

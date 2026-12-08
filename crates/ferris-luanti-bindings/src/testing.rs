@@ -178,6 +178,20 @@ impl Fake {
         });
     }
 
+    /// An inventory with a main list of 8 slots, dirt in the third.
+    pub(crate) fn inventory(&self) {
+        let empty = "Empty\n";
+        let data = format!(
+            "List main 8\nWidth 0\n{}Item default:dirt 5\n{}EndInventoryList\nEndInventory\n",
+            empty.repeat(2),
+            empty.repeat(5)
+        );
+        self.send(&ToClient::Inventory {
+            data: data.into_bytes(),
+            skip_wield_anim: false,
+        });
+    }
+
     /// Ends the connection from the server's side.
     pub(crate) fn close(&self) {
         let _ = self.to_do.send(Do::Close);

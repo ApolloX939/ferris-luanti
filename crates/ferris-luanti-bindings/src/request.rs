@@ -3,6 +3,8 @@
 use ferris_luanti::command::ReplyTiming;
 use ferris_luanti::path::PathOptions;
 use ferris_luanti::physics::WalkInput;
+use ferris_luanti::proto::inventory::InventoryAction;
+use ferris_luanti::proto::message::{InteractAction, PointedThing};
 use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::Keys;
 use serde::{Deserialize, Serialize};
@@ -105,6 +107,118 @@ pub enum Request {
         /// The keys.
         keys: Keys,
     },
+    /// Selects a slot of the hotbar.
+    SetWieldIndex {
+        /// The slot, from 0.
+        slot: u16,
+    },
+    /// Holds an item the player has: the slot it is in.
+    WieldItem {
+        /// The item's name.
+        item: String,
+    },
+    /// Any interaction, as the protocol has it.
+    Interact {
+        /// What is done.
+        action: InteractAction,
+        /// What is pointed at.
+        pointed: PointedThing,
+    },
+    /// Digs a node, taking the time it takes: what digging it is like.
+    Dig {
+        /// The node.
+        pos: V3s16,
+    },
+    /// Starts digging a node.
+    StartDigging {
+        /// The node.
+        pos: V3s16,
+        /// The empty node on the side pointed at.
+        above: V3s16,
+    },
+    /// Says a node has been dug.
+    FinishDigging {
+        /// The node.
+        pos: V3s16,
+        /// The empty node on the side pointed at.
+        above: V3s16,
+    },
+    /// Gives up digging.
+    StopDigging,
+    /// Places what is wielded.
+    Place {
+        /// The node pointed at.
+        under: V3s16,
+        /// The empty node on the side pointed at.
+        above: V3s16,
+        /// Whether the sneak key is held while doing it.
+        #[serde(default)]
+        sneaking: bool,
+    },
+    /// Looks at a node and punches it.
+    PunchNode {
+        /// The node.
+        pos: V3s16,
+    },
+    /// Looks at a node and right-clicks it.
+    RightClick {
+        /// The node.
+        pos: V3s16,
+    },
+    /// Punches an object.
+    Punch {
+        /// The object.
+        object_id: u16,
+    },
+    /// Right-clicks an object.
+    InteractObject {
+        /// The object.
+        object_id: u16,
+    },
+    /// Uses what is wielded, as the left button does.
+    UseItem {
+        /// What is pointed at.
+        pointed: PointedThing,
+        /// Whether the sneak key is held while doing it.
+        #[serde(default)]
+        sneaking: bool,
+    },
+    /// Right-clicks the air with what is wielded.
+    Activate,
+    /// Moves, drops or crafts, between any inventories.
+    InventoryAction {
+        /// What to do.
+        action: InventoryAction,
+    },
+    /// Moves items between the player's own slots.
+    MoveItems {
+        /// How many, or 0 for all.
+        count: u16,
+        /// The list taken from.
+        from_list: String,
+        /// The slot taken from.
+        from_index: u32,
+        /// The list put into.
+        to_list: String,
+        /// The slot put into.
+        to_index: u32,
+    },
+    /// Drops items from the player's inventory.
+    DropItems {
+        /// How many, or 0 for all.
+        count: u16,
+        /// The list taken from.
+        from_list: String,
+        /// The slot taken from.
+        from_index: u32,
+    },
+    /// Crafts what the craft grid makes.
+    Craft {
+        /// How many times, or 0 for all.
+        count: u16,
+    },
+    /// Comes back after dying.
+    Respawn,
     /// Where the session is: joined, denied and so on.
     State,
     /// The player: position, look, health and the rest.
