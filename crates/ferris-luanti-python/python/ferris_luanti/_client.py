@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import _native
 from ._errors import Closed, Error
 from ._events import Event
+from ._requests import Requests, _same
 
 
 def login_json(
@@ -40,7 +41,7 @@ def answer_of(ok: bool, text: str) -> Any:
     return json.loads(text)
 
 
-class Client:
+class Client(Requests):
     """A client joined to a server, on a thread of its own.
 
     Make one with :meth:`login`, and leave with :meth:`close` or a ``with``
@@ -93,15 +94,13 @@ class Client:
         ``{"SendChat": {"text": "hi"}}``, and waits for the answer."""
         return answer_of(*self._worker.request(json.dumps(request)))
 
+    def _ask(self, request: Any, convert: "Callable[[Any], Any]" = _same) -> Any:
+        return convert(self.request(request))
+
     def start(self, request: Any) -> int:
         """Asks without waiting. The answer comes as a ``"RequestDone"``
         event with the ``id`` given here, and ``result`` or ``error``."""
         return self._worker.start(json.dumps(request))
-
-    def cancel(self, id: "int | None" = None) -> int:
-        """Gives up the walk or command with this ``id``, or all of them.
-        Says how many were given up."""
-        return self.request({"Cancel": {"id": id}})
 
     def next_event(self, timeout: "float | None" = None) -> "Event | None":
         """The next thing that happened, or ``None`` if ``timeout`` seconds
