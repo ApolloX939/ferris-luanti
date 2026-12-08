@@ -4,7 +4,7 @@ use ferris_luanti::command::ReplyTiming;
 use ferris_luanti::path::PathOptions;
 use ferris_luanti::physics::WalkInput;
 use ferris_luanti::proto::formspec::Submission;
-use ferris_luanti::proto::inventory::InventoryAction;
+use ferris_luanti::proto::inventory::{InventoryAction, InventoryLocation};
 use ferris_luanti::proto::message::{InteractAction, PointedThing};
 use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::Keys;
@@ -263,6 +263,99 @@ pub enum Request {
         formname: String,
         /// The fields.
         answer: Submission,
+    },
+    /// The node at a place, with its name; null where nothing is loaded.
+    Node {
+        /// The node.
+        pos: V3s16,
+    },
+    /// What a node carries, such as a chest's contents; null if nothing.
+    NodeMetadata {
+        /// The node.
+        pos: V3s16,
+    },
+    /// The positions of the loaded map blocks.
+    LoadedBlocks,
+    /// A whole loaded map block; null if it is not loaded.
+    Block {
+        /// The block, in blocks.
+        pos: V3s16,
+    },
+    /// Every node type the server has defined, with its id.
+    NodeNames,
+    /// Every item the server has defined.
+    ItemNames,
+    /// A node type's definition; null if there is none.
+    NodeDefinition {
+        /// The node's name.
+        name: String,
+    },
+    /// An item's definition; null if there is none.
+    ItemDefinition {
+        /// The item's name.
+        name: String,
+    },
+    /// How a node hurts a player in it; null where nothing is loaded.
+    HazardAt {
+        /// The node.
+        pos: V3s16,
+    },
+    /// Every object the server has announced: players, mobs, items.
+    Objects,
+    /// One object; null if there is none with this id.
+    Object {
+        /// The object's id.
+        id: u16,
+    },
+    /// Where an object is, following what it is attached to.
+    ObjectPosition {
+        /// The object's id.
+        id: u16,
+    },
+    /// Another player's object, if near enough to have one.
+    PlayerObject {
+        /// The player.
+        name: String,
+    },
+    /// The names of the players on the server.
+    Players,
+    /// The items lying around a place, nearest first.
+    DroppedItems {
+        /// The place, in nodes.
+        near: V3f,
+        /// How far from it, in nodes.
+        radius: f32,
+    },
+    /// An inventory; null if the server has not sent it.
+    Inventory {
+        /// Which one.
+        location: InventoryLocation,
+    },
+    /// The names of the detached inventories.
+    DetachedInventories,
+    /// What the player is and can do right now: the held item, reach,
+    /// physics, held keys and so on.
+    Status,
+    /// The form the server gives for the inventory screen; null if none.
+    InventoryFormspec,
+    /// What the server puts before every form.
+    FormspecPrepend,
+    /// How far a node is from the player's eyes; null if the player has no
+    /// position.
+    DistanceToNode {
+        /// The node.
+        pos: V3s16,
+    },
+    /// Whether the player can reach a node; null if the player has no
+    /// position.
+    InReach {
+        /// The node.
+        pos: V3s16,
+    },
+    /// How long digging a node takes with what is held.
+    DigParams {
+        /// The node.
+        pos: V3s16,
     },
     /// Where the session is: joined, denied and so on.
     State,

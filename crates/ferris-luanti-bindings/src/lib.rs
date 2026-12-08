@@ -6,6 +6,7 @@ mod failure;
 mod form;
 mod login;
 mod queue;
+mod reads;
 mod request;
 #[cfg(test)]
 mod testing;

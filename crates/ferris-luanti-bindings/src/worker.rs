@@ -20,10 +20,10 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
-use crate::{Failure, Login, Request, events, form};
+use crate::{Failure, Login, Request, events, form, reads};
 
 /// What a request comes to.
-type Answer = Result<Value, Failure>;
+pub(crate) type Answer = Result<Value, Failure>;
 
 struct Job {
     request: Request,
@@ -216,7 +216,7 @@ async fn run<A: AuthProvider + 'static>(
     }
 }
 
-fn json(value: &impl Serialize) -> Answer {
+pub(crate) fn json(value: &impl Serialize) -> Answer {
     serde_json::to_value(value).map_err(|e| Failure::Invalid(e.to_string()))
 }
 
@@ -417,15 +417,14 @@ async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> A
             client.send_node_fields(pos, &formname, &answer).await?;
             Ok(Value::Null)
         }
-        Request::State => json(&client.session().state()),
-        Request::Player => json(client.session().player()),
         // handled by the loop, which has to end
         Request::Disconnect => Err(Failure::Closed),
+        other => reads::read(client, other),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::time::Duration;
@@ -543,11 +542,11 @@ mod tests {
         assert!(worker.request(Request::Player).is_ok());
     }
 
-    fn ask(worker: &Worker, request: Value) -> Result<Value, Failure> {
+    pub(crate) fn ask(worker: &Worker, request: Value) -> Result<Value, Failure> {
         worker.request(serde_json::from_value(request).unwrap())
     }
 
-    fn standing(server: &Fake) -> Worker {
+    pub(crate) fn standing(server: &Fake) -> Worker {
         let worker = joined(server);
         server.floor();
         event(&worker, |e| e.get("Moved").is_some());
@@ -654,7 +653,7 @@ mod tests {
         server.gets(0x39)[2]
     }
 
-    fn holding(server: &Fake) -> Worker {
+    pub(crate) fn holding(server: &Fake) -> Worker {
         let worker = standing(server);
         server.inventory();
         event(&worker, |e| e.get("InventoryChanged").is_some());

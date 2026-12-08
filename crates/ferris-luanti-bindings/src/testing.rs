@@ -8,8 +8,9 @@ use ferris_luanti::net::UdpTransport;
 use ferris_luanti::proto::compress::zstd_compress;
 use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
 use ferris_luanti::proto::map::{MapBlock, Node};
-use ferris_luanti::proto::message::{ToClient, ToServer};
+use ferris_luanti::proto::message::{AddedObject, PlayerListKind, ToClient, ToServer};
 use ferris_luanti::proto::nodemeta::NodeMetadata;
+use ferris_luanti::proto::object::{ObjectCommand, ObjectInit, ObjectProperties};
 use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::{AuthError, AuthProvider, Mechanism};
 use tokio::net::UdpSocket;
@@ -197,6 +198,57 @@ impl Fake {
         self.send(&ToClient::Inventory {
             data: data.into_bytes(),
             skip_wield_anim: false,
+        });
+    }
+
+    /// Another player, and some dirt lying a node away from where `floor`
+    /// puts the client.
+    pub(crate) fn objects(&self) {
+        let dirt = ObjectProperties {
+            visual: "wielditem".into(),
+            wield_item: "default:dirt 3".into(),
+            ..ObjectProperties::default()
+        };
+        let announce = |id, name: &str, is_player, z, messages| AddedObject {
+            id,
+            kind: 101,
+            init: ObjectInit {
+                name: name.into(),
+                is_player,
+                id,
+                // in tenths of a node
+                position: V3f {
+                    x: 30.0,
+                    y: 80.0,
+                    z,
+                },
+                rotation: V3f::default(),
+                hp: 20,
+                messages,
+            }
+            .encode()
+            .unwrap(),
+        };
+        let properties = ObjectCommand::SetProperties(Box::new(dirt)).encode();
+        self.send(&ToClient::UpdatePlayerList {
+            kind: PlayerListKind::Init,
+            names: vec!["bot".into(), "other".into()],
+        });
+        self.send(&ToClient::ActiveObjectRemoveAdd {
+            removed: vec![],
+            added: vec![
+                announce(1, "other", true, 90.0, vec![]),
+                announce(2, "__builtin:item", false, 40.0, vec![properties]),
+            ],
+        });
+    }
+
+    /// A detached inventory, such as a game keeps for its own use.
+    pub(crate) fn detached(&self, name: &str) {
+        let data = "List craft 1\nWidth 0\nEmpty\nEndInventoryList\nEndInventory\n";
+        self.send(&ToClient::DetachedInventory {
+            name: name.into(),
+            data: Some(data.into()),
         });
     }
 
