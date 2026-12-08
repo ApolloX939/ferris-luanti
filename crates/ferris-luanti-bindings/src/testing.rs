@@ -170,11 +170,18 @@ impl Fake {
             "formspec".into(),
             b"field[note;Note;]button[0,0;1,1;ok;OK]".to_vec(),
         );
+        let items = b"List main 1\nWidth 0\nItem default:dirt 2\nEndInventoryList\nEndInventory\n";
+        metadata.inventory.update(items).unwrap();
         block.set_metadata(V3s16 { x: 1, y: 7, z: 3 }, metadata);
         self.send(&ToClient::BlockData {
             pos: V3s16::default(),
             data: block.encode_network(),
         });
+        self.place_player();
+    }
+
+    /// Puts the client where `floor` does, without sending any of the map.
+    pub(crate) fn place_player(&self) {
         self.send(&ToClient::MovePlayer {
             // in tenths of a node
             position: V3f {

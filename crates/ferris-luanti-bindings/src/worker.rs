@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
+use crate::remember::{self, Remembering};
 use crate::{Failure, Login, Request, events, form, reads};
 
 /// What a request comes to.
@@ -56,7 +57,7 @@ impl Worker {
 
     /// [`login`](Self::login) with another way to authenticate. `auth` is
     /// called again for each reconnect.
-    fn start<A: AuthProvider + 'static>(
+    pub(crate) fn start<A: AuthProvider + 'static>(
         login: Login,
         auth: impl FnMut() -> A + Send + 'static,
     ) -> Result<Self, Failure> {
@@ -147,13 +148,40 @@ impl Drop for Worker {
 
 async fn join<A: AuthProvider + 'static>(
     login: Login,
+    auth: impl FnMut() -> A + Send + 'static,
+    queue: &Arc<Queue>,
+) -> Result<(Client<A>, Option<Remembering>), Failure> {
+    // before the server hears of us, so a bad database stops it all
+    let memory = match &login.memory {
+        Some(settings) => Some(Remembering::open(settings).await?),
+        None => None,
+    };
+    match connect(login, auth, queue, memory.as_ref()).await {
+        Ok(client) => Ok((client, memory)),
+        Err(e) => {
+            if let Some(memory) = memory {
+                // why the join failed matters more
+                let _ = memory.close().await;
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn connect<A: AuthProvider + 'static>(
+    login: Login,
     mut auth: impl FnMut() -> A + Send + 'static,
     queue: &Arc<Queue>,
+    memory: Option<&Remembering>,
 ) -> Result<Client<A>, Failure> {
     let mut client = Client::connect(&login.server, login.config, auth()).await?;
     let events = Arc::clone(queue);
     let contents = login.forgotten_block_contents;
-    client.set_observer(move |_, event| {
+    let mut record = memory.map(Remembering::observer::<A>);
+    client.set_observer(move |session, event| {
+        if let Some(record) = &mut record {
+            record(session, event);
+        }
         if let Some(event) = events::to_json(event, contents) {
             events.push(event);
         }
@@ -165,6 +193,19 @@ async fn join<A: AuthProvider + 'static>(
     Ok(client)
 }
 
+/// Leaves the server, then saves and closes the memory.
+async fn leave<A: AuthProvider>(
+    client: &mut Client<A>,
+    memory: Option<Remembering>,
+) -> Result<(), Failure> {
+    // a server that has gone is no reason to complain
+    let _ = client.disconnect().await;
+    match memory {
+        Some(memory) => memory.close().await,
+        None => Ok(()),
+    }
+}
+
 async fn run<A: AuthProvider + 'static>(
     login: Login,
     auth: impl FnMut() -> A + Send + 'static,
@@ -172,8 +213,8 @@ async fn run<A: AuthProvider + 'static>(
     queue: &Arc<Queue>,
     joined: mpsc::Sender<Result<(), Failure>>,
 ) {
-    let mut client = match join(login, auth, queue).await {
-        Ok(client) => client,
+    let (mut client, memory) = match join(login, auth, queue).await {
+        Ok(joined) => joined,
         Err(e) => {
             let _ = joined.send(Err(e));
             return;
@@ -187,18 +228,17 @@ async fn run<A: AuthProvider + 'static>(
             job = jobs.recv() => {
                 let Some(Job { request, reply }) = job else {
                     // the program let go without leaving
-                    let _ = client.disconnect().await;
+                    let _ = leave(&mut client, memory).await;
                     return;
                 };
                 if matches!(request, Request::Disconnect) {
-                    // a server that has gone is no reason to complain
-                    let _ = client.disconnect().await;
+                    let left = leave(&mut client, memory).await;
                     queue.end(None);
                     jobs.close();
-                    let _ = reply.send(Ok(Value::Null));
+                    let _ = reply.send(left.map(|()| Value::Null));
                     return;
                 }
-                let _ = reply.send(perform(&mut client, request).await);
+                let _ = reply.send(perform(&mut client, memory.as_ref(), request).await);
             }
             event = client.next_event(), if live => match event {
                 // the observer has queued it
@@ -221,7 +261,7 @@ pub(crate) fn json(value: &impl Serialize) -> Answer {
 }
 
 /// A time limit given in seconds.
-fn seconds(limit: f64) -> Result<Duration, Failure> {
+pub(crate) fn seconds(limit: f64) -> Result<Duration, Failure> {
     Duration::try_from_secs_f64(limit).map_err(|e| Failure::Invalid(format!("{limit} s: {e}")))
 }
 
@@ -229,7 +269,11 @@ fn action(error: ActionError) -> Failure {
     Failure::Client(ClientError::Action(error))
 }
 
-async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> Answer {
+async fn perform<A: AuthProvider>(
+    client: &mut Client<A>,
+    memory: Option<&Remembering>,
+    request: Request,
+) -> Answer {
     match request {
         Request::SendChat { text } => {
             client.send_chat(&text).await?;
@@ -255,11 +299,20 @@ async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> A
                 .map_err(|e| action(ActionError::Walk(e)))?;
             Ok(Value::Null)
         }
-        Request::FindPath { to, options } => json(
-            &client
-                .find_path(to, &options)
-                .map_err(|e| action(ActionError::Path(e)))?,
-        ),
+        Request::FindPath {
+            to,
+            options,
+            memory: region,
+        } => {
+            let found = match region {
+                Some(region) => {
+                    let remembered = remember::needed(memory)?.map(client, region).await?;
+                    client.find_path_with(to, &options, &remembered)
+                }
+                None => client.find_path(to, &options),
+            };
+            json(&found.map_err(|e| action(ActionError::Path(e)))?)
+        }
         Request::WalkPath { path, limit } => {
             client.walk_path(path, seconds(limit)?).await?;
             Ok(Value::Null)
@@ -416,6 +469,14 @@ async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> A
         } => {
             client.send_node_fields(pos, &formname, &answer).await?;
             Ok(Value::Null)
+        }
+        request @ (Request::FlushMemory
+        | Request::RememberedNode { .. }
+        | Request::RememberedBlock { .. }
+        | Request::RememberedBlocks { .. }
+        | Request::RememberedInventory { .. }
+        | Request::FindRememberedItems { .. }) => {
+            remember::needed(memory)?.read(client, request).await
         }
         // handled by the loop, which has to end
         Request::Disconnect => Err(Failure::Closed),

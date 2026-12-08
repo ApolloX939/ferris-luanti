@@ -21,6 +21,10 @@ pub struct Login {
     /// Whether and how to come back when the connection is lost.
     #[serde(default)]
     pub reconnect: Option<Reconnect>,
+    /// Long-term memory: where to keep what the client sees. None keeps
+    /// nothing.
+    #[serde(default)]
+    pub memory: Option<MemorySettings>,
     /// Whether the `BlocksForgotten` event carries the blocks' contents, not
     /// only their positions.
     #[serde(default)]
@@ -35,6 +39,7 @@ impl Login {
             password: password.into(),
             config,
             reconnect: None,
+            memory: None,
             forgotten_block_contents: false,
         }
     }
@@ -46,7 +51,44 @@ impl fmt::Debug for Login {
             .field("server", &self.server)
             .field("config", &self.config)
             .field("reconnect", &self.reconnect)
+            .field("memory", &self.memory)
             .field("forgotten_block_contents", &self.forgotten_block_contents)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where long-term memory is kept. See
+/// [`Memory`](ferris_luanti::storage::memory::Memory).
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MemorySettings {
+    /// `sqlite:PATH`, for a file, or a `postgres://` URL.
+    pub url: String,
+    /// What to call the server: what is remembered is kept under this name.
+    pub name: String,
+    /// The seconds a changed block waits before it is saved, 15 unless set.
+    #[serde(default)]
+    pub save_changes_every: Option<f64>,
+}
+
+impl MemorySettings {
+    /// Memory kept at `url` for the server called `name`.
+    pub fn new(url: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            name: name.into(),
+            save_changes_every: None,
+        }
+    }
+}
+
+impl fmt::Debug for MemorySettings {
+    // the URL may hold a password, so it is left out
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemorySettings")
+            .field("name", &self.name)
+            .field("save_changes_every", &self.save_changes_every)
             .finish_non_exhaustive()
     }
 }

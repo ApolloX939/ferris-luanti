@@ -344,6 +344,8 @@ impl Recorder {
         let result = self.flush().await;
         // an observer may still hold the channel open
         self.writer.abort();
+        // wait until it is gone, and its hold on the memory with it
+        let _ = self.writer.await;
         result
     }
 }
@@ -362,6 +364,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ferris-luanti-{tag}-{nanos}.db"));
         let url = format!("sqlite:{}", path.display());
         Arc::new(Memory::open(&url, "server").await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_finished_recorder_lets_the_memory_go() {
+        let memory = memory("finish").await;
+        let recorder = Recorder::start(memory.clone());
+        recorder.finish().await.unwrap();
+        // nothing else holds it, so it can be closed
+        assert_eq!(Arc::strong_count(&memory), 1);
     }
 
     fn block(last_seen: u64) -> StoredBlock {

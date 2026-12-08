@@ -70,6 +70,9 @@ pub enum Request {
         /// How the search may move.
         #[serde(default)]
         options: PathOptions,
+        /// Remembered blocks to go by where none is loaded.
+        #[serde(default)]
+        memory: Option<Region>,
     },
     /// Walks along a way from [`FindPath`](Self::FindPath).
     WalkPath {
@@ -357,10 +360,52 @@ pub enum Request {
         /// The node.
         pos: V3s16,
     },
+    /// Writes what long-term memory has waiting. Like the others about
+    /// memory, it needs one set up at login.
+    FlushMemory,
+    /// A remembered node: its name, what it carried and when it was seen.
+    RememberedNode {
+        /// The node.
+        pos: V3s16,
+    },
+    /// A whole remembered block, with the ids the server now gives its node
+    /// names.
+    RememberedBlock {
+        /// The block, in blocks.
+        pos: V3s16,
+    },
+    /// Which blocks of a region are remembered, and when they were seen.
+    RememberedBlocks {
+        /// Where to look.
+        region: Region,
+    },
+    /// The inventory remembered at a node, such as a chest's.
+    RememberedInventory {
+        /// The node.
+        pos: V3s16,
+    },
+    /// The nodes where an item was last seen to be.
+    FindRememberedItems {
+        /// The item.
+        name: String,
+    },
     /// Where the session is: joined, denied and so on.
     State,
     /// The player: position, look, health and the rest.
     Player,
     /// Leaves the server. Nothing more can be asked afterwards.
     Disconnect,
+}
+
+/// A box of map blocks in long-term memory, both corners included.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    /// The lowest corner, in blocks (16 nodes each).
+    pub min: V3s16,
+    /// The highest corner, in blocks.
+    pub max: V3s16,
+    /// Only what was seen at this time (Unix seconds) or later.
+    #[serde(default)]
+    pub seen_since: u64,
 }
