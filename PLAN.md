@@ -155,6 +155,55 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 - Screenshots from the bot's world data and media
 - `ferris-luanti-client`: a connectable viewer
 
+#### Viewer design
+
+Watching is built first, and control later; the link between bot and viewer is designed for both from the start.
+
+```
++-----------------------------------+------------------------+
+|                                   | Inv | Armor | Ender |  |
+|  View (1st person, or 3rd)        |   Options              |
+|  HUD, hotbar, held item           |                        |
+|  popup forms on top               |  selected tab          |
++-----------------------------------+                        |
+|  x ...      y ...      z ...      |                        |
++-----------------------------------+------------------------+
+|  Chat                             |  What the bot is doing |
++-----------------------------------+------------------------+
+```
+
+**Screen**
+
+- View: first person by default, or third person. The HUD (the server's elements included), hotbar and held item are drawn in it, as a Luanti client does
+- Forms pop up over the view (chests and furnaces too, with the player's slots in them). The player's own inventory screen is in its tab instead
+- Show the connection's state (reconnecting, kicked, died), so that a still picture is not taken for an idle bot
+- The right column can be collapsed, for the view to fill the window
+- What the bot is doing is as the bot program reports it
+- An icon shows whether the bot can be controlled at the moment
+
+**Tabs**
+
+- Inv: the inventory screen the server sends, with as many columns as it has
+- Armor: only if the game or a mod has armor
+- Ender or void chest: only if there is one. View only, unless such a chest is open (test what Mineclonia allows)
+- Options: lighting as the server has it or full brightness everywhere; an X-ray mode, off by default (many servers ban it), drawing chosen nodes invisible or as outlines; connection settings: viewer to bot, and bot to Luanti server. The latter are read only, even for the viewer in control
+
+Knowing about armor and ender chests belongs to the viewer, not to the library.
+
+**Bot and viewers**
+
+- The bot process accepts viewers, so that a bot written in any of the languages can be watched
+- Several viewers can watch one bot. One that joins gets the current state, then the changes; no history
+- Closing a viewer does not end the bot, by default
+- Accepts viewers from the same computer only by default, needs a token, and never sends them the server password
+
+**Control**
+
+- One viewer at a time can have control; the others only watch
+- The bot program comes first: while it acts, the controller's input is ignored, then control returns, and the viewer says why
+- The program can turn control off and on, or never allow it. A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
+- Control sends the same requests as the bindings
+
 ### 14. First release
 
 - Example bot (from alternate source)
