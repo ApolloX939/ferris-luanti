@@ -1,7 +1,7 @@
 # Written by stubs.py: change _aio.py or _requests.py, then run it.
 
 import os
-from typing import Any, AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence, overload
 
 from ._events import Event
 from ._requests import Position
@@ -21,10 +21,20 @@ class AsyncClient:
     def start(self, request: Any) -> int:
         ...
 
-    async def next_event(self, timeout: 'float | None'=None) -> 'Event | None':
+    @overload
+    async def next_event(self, timeout: None=None) -> Event:
         ...
 
-    def events(self, timeout: 'float | None'=None) -> 'AsyncIterator[Event | None]':
+    @overload
+    async def next_event(self, timeout: float) -> 'Event | None':
+        ...
+
+    @overload
+    def events(self, timeout: None=None) -> AsyncIterator[Event]:
+        ...
+
+    @overload
+    def events(self, timeout: float) -> 'AsyncIterator[Event | None]':
         ...
 
     def ignore_events(self, kinds: 'list[str]') -> None:
@@ -38,7 +48,7 @@ class AsyncClient:
     def closed(self) -> bool:
         ...
 
-    async def close(self) -> None:
+    async def close(self) -> int:
         ...
 
     async def __aenter__(self) -> 'AsyncClient':

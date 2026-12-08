@@ -210,7 +210,8 @@ mod tests {
         let first = remembering(&server, &url, None);
         seen(&server, &first);
         // the block is not due for a while: leaving writes it
-        assert_eq!(first.request(Request::Disconnect).unwrap(), Value::Null);
+        let left = first.request(Request::Disconnect).unwrap();
+        assert_eq!(left, json!({"unsent_chat": 0}));
 
         // the first client is not even dropped, yet the file is free
         let server = Fake::start();

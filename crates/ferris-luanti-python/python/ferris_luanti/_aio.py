@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, overload
 
 from . import _native
 from ._client import answer_of, login_json
@@ -115,6 +115,12 @@ class AsyncClient(Requests):
         id: int = self._worker.start(json.dumps(request))
         return id
 
+    @overload
+    async def next_event(self, timeout: None = None) -> Event: ...
+
+    @overload
+    async def next_event(self, timeout: float) -> "Event | None": ...
+
     async def next_event(self, timeout: "float | None" = None) -> "Event | None":
         """As :meth:`Client.next_event`. Safe to cancel."""
         loop = asyncio.get_running_loop()
@@ -140,6 +146,12 @@ class AsyncClient(Requests):
                 await asyncio.wait_for(self._arrived.wait(), left)
             except TimeoutError:
                 pass
+
+    @overload
+    def events(self, timeout: None = None) -> AsyncIterator[Event]: ...
+
+    @overload
+    def events(self, timeout: float) -> "AsyncIterator[Event | None]": ...
 
     async def events(
         self, timeout: "float | None" = None
@@ -167,9 +179,9 @@ class AsyncClient(Requests):
         closed: bool = self._worker.closed()
         return closed
 
-    async def close(self) -> None:
-        """Leaves the server, and saves long-term memory."""
-        await asyncio.to_thread(self._worker.close)
+    async def close(self) -> int:
+        """As :meth:`Client.close`."""
+        return await asyncio.to_thread(self._worker.close)
 
     async def __aenter__(self) -> "AsyncClient":
         return self

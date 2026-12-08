@@ -18,7 +18,7 @@ use ferris_luanti::session::{AuthProvider, Event};
 use ferris_luanti::srp::SrpLogin;
 use ferris_luanti::{Client, ClientError};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until};
 
@@ -262,16 +262,14 @@ async fn connect<A: AuthProvider + 'static>(
 }
 
 /// Leaves the server, then saves and closes the memory.
-async fn leave<A: AuthProvider>(
-    client: &mut Client<A>,
-    memory: Option<Remembering>,
-) -> Result<(), Failure> {
-    // a server that has gone is no reason to complain
+async fn leave<A: AuthProvider>(client: &mut Client<A>, memory: Option<Remembering>) -> Answer {
+    // counted first: a server that has gone is no reason to complain
+    let unsent_chat = client.session().queued_chat();
     let _ = client.disconnect().await;
-    match memory {
-        Some(memory) => memory.close().await,
-        None => Ok(()),
+    if let Some(memory) = memory {
+        memory.close().await?;
     }
+    Ok(json!({"unsent_chat": unsent_chat}))
 }
 
 async fn run<A: AuthProvider + 'static>(
@@ -314,7 +312,7 @@ async fn run<A: AuthProvider + 'static>(
                         while let Ok(job) = jobs.try_recv() {
                             job.asker.answer(queue, Err(Failure::Closed));
                         }
-                        asker.answer(queue, left.map(|()| Value::Null));
+                        asker.answer(queue, left);
                         return;
                     }
                     Request::Cancel { id } => {
@@ -641,7 +639,8 @@ pub(crate) mod tests {
     fn leaving_ends_the_events_and_the_requests() {
         let server = Fake::start();
         let worker = joined(&server);
-        assert_eq!(worker.request(Request::Disconnect).unwrap(), Value::Null);
+        let left = worker.request(Request::Disconnect).unwrap();
+        assert_eq!(left, json!({"unsent_chat": 0}));
         loop {
             match worker.next_event(LIMIT) {
                 Next::Event(_) => {}

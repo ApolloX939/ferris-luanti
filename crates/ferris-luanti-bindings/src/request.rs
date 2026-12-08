@@ -409,7 +409,9 @@ pub enum Request {
     State,
     /// The player: position, look, health and the rest.
     Player,
-    /// Leaves the server. Nothing more can be asked afterwards.
+    /// Leaves the server, and saves long-term memory. The answer says how many
+    /// chat messages and commands were still waiting to be sent, and so never
+    /// were: `{"unsent_chat": 0}`. `Status` says how many wait now.
     Disconnect,
 }
 

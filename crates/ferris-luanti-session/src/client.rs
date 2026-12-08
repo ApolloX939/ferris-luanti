@@ -46,6 +46,16 @@ use crate::session::{
 };
 use crate::transport::connection::{CloseReason, State as ConnState};
 
+/// What leaving left behind. See [`Client::disconnect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct Departure {
+    /// The chat messages and commands that were still waiting to be sent,
+    /// and so never were.
+    pub unsent_chat: usize,
+}
+
 /// Errors from [`Client`].
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1069,12 +1079,20 @@ impl<A: AuthProvider> Client<A> {
     }
 
     /// Sends a disconnect and closes the connection.
-    pub async fn disconnect(&mut self) -> Result<(), ClientError> {
+    ///
+    /// It leaves at once. Chat and commands still waiting for the allowance
+    /// ([`ChatLimits`](crate::session::ChatLimits)) are never sent, and the
+    /// answer says how many there were. To have them sent, read events until
+    /// [`Session::queued_chat`] is 0 before leaving.
+    pub async fn disconnect(&mut self) -> Result<Departure, ClientError> {
         // leaving on purpose: nothing is to be tried again
         self.retry = None;
         self.observe(&Event::Disconnecting);
+        // leaving does not wait for the chat allowance, as Luanti's client
+        // does not
+        let unsent_chat = self.session.queued_chat();
         self.transport.disconnect().await?;
-        Ok(())
+        Ok(Departure { unsent_chat })
     }
 }
 
@@ -1949,6 +1967,22 @@ mod tests {
         // the second object's event is waiting while a command runs
         client.run_command("thing", "", quick()).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), [1, 2]);
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaving_says_how_much_chat_was_never_sent() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server
+        });
+        client.wait_ready().await.unwrap();
+        // five go at once, the rest wait their turn
+        for n in 0..7 {
+            client.send_chat(&format!("line {n}")).await.unwrap();
+        }
+        assert_eq!(client.disconnect().await.unwrap().unsent_chat, 2);
         server_task.await.unwrap();
     }
 

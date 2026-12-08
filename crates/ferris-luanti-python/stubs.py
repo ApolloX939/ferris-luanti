@@ -14,12 +14,18 @@ HEADER = """\
 # Written by stubs.py: change _aio.py or _requests.py, then run it.
 
 import os
-from typing import Any, AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence, overload
 
 from ._events import Event
 from ._requests import Position
 
 """
+
+
+def _is_overload(node: "ast.FunctionDef | ast.AsyncFunctionDef") -> bool:
+    return any(
+        isinstance(d, ast.Name) and d.id == "overload" for d in node.decorator_list
+    )
 
 
 def methods(module: str, name: str) -> "list[ast.stmt]":
@@ -31,6 +37,11 @@ def methods(module: str, name: str) -> "list[ast.stmt]":
         for node in found.body
         if isinstance(node, kinds)
         and (not node.name.startswith("_") or node.name.startswith("__"))
+    ]
+    overloaded = {node.name for node in public if _is_overload(node)}
+    # of an overloaded method, only the overloads are declared
+    public = [
+        node for node in public if node.name not in overloaded or _is_overload(node)
     ]
     for node in public:
         node.body = [ast.Expr(ast.Constant(...))]

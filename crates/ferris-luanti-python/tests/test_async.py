@@ -50,6 +50,7 @@ class FakeWorker:
 
     def close(self):
         self.closed_by_us = True
+        return 2
 
 
 async def asked(worker, count):
@@ -131,6 +132,7 @@ def test_leaving_the_block_leaves_the_server():
         async with ferris_luanti.AsyncClient(worker):
             pass
         assert worker.closed_by_us
+        assert await ferris_luanti.AsyncClient(worker).close() == 2
 
     run(test)
 

@@ -552,4 +552,15 @@ mod tests {
         let answer = told.recv_timeout(limit).unwrap();
         assert!(matches!(answer, Err(Failure::Closed)), "{answer:?}");
     }
+
+    #[test]
+    fn leaving_says_how_much_chat_was_never_sent() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        for _ in 0..7 {
+            ask(&worker, json!({"SendChat": {"text": "hi"}})).unwrap();
+        }
+        let left = ask(&worker, json!("Disconnect")).unwrap();
+        assert_eq!(left, json!({"unsent_chat": 2}));
+    }
 }

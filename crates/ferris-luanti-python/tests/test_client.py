@@ -102,6 +102,7 @@ class FakeWorker:
 
     def close(self):
         self.closed_by_us = True
+        return 2
 
 
 def test_a_request_goes_through_and_its_answer_comes_back():
@@ -127,3 +128,7 @@ def test_a_connection_that_failed_raises_when_the_events_end():
     bot = ferris_luanti.Client(FakeWorker(events=[("ended", why)]))
     with pytest.raises(ferris_luanti.Error, match="lost"):
         list(bot.events())
+
+
+def test_closing_says_how_much_chat_was_never_sent():
+    assert ferris_luanti.Client(FakeWorker()).close() == 2

@@ -205,11 +205,13 @@ impl PyWorker {
         Ok(self.worker()?.closed())
     }
 
-    /// Leaves the server. Does nothing if it already has.
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
+    /// Leaves the server, and says how many chat messages and commands were
+    /// never sent. Does nothing, and says 0, if it already has.
+    fn close(&self, py: Python<'_>) -> PyResult<u64> {
         let worker = self.worker()?;
         match py.detach(|| worker.request(Request::Disconnect)) {
-            Ok(_) | Err(Failure::Closed) => Ok(()),
+            Ok(left) => Ok(left["unsent_chat"].as_u64().unwrap_or_default()),
+            Err(Failure::Closed) => Ok(0),
             Err(failure) => Err(raise(&failure)),
         }
     }

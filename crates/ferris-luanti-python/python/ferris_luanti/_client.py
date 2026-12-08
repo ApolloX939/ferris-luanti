@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, overload
 
 from . import _native
 from ._errors import Closed, Error
@@ -103,6 +103,13 @@ class Client(Requests):
         id: int = self._worker.start(json.dumps(request))
         return id
 
+    # with no timeout there is always an event to give
+    @overload
+    def next_event(self, timeout: None = None) -> Event: ...
+
+    @overload
+    def next_event(self, timeout: float) -> "Event | None": ...
+
     def next_event(self, timeout: "float | None" = None) -> "Event | None":
         """The next thing that happened, or ``None`` if ``timeout`` seconds
         pass first. Raises once no more will come: :class:`Closed`, or why
@@ -115,6 +122,12 @@ class Client(Requests):
         if text is None:
             raise Closed("the connection has ended", "Closed")
         raise Error.from_failure(text)
+
+    @overload
+    def events(self, timeout: None = None) -> Iterator[Event]: ...
+
+    @overload
+    def events(self, timeout: float) -> "Iterator[Event | None]": ...
 
     def events(self, timeout: "float | None" = None) -> "Iterator[Event | None]":
         """The events as they come, until the connection ends. With a
@@ -142,9 +155,14 @@ class Client(Requests):
         closed: bool = self._worker.closed()
         return closed
 
-    def close(self) -> None:
-        """Leaves the server, and saves long-term memory."""
-        self._worker.close()
+    def close(self) -> int:
+        """Leaves the server, and saves long-term memory.
+
+        It leaves at once. Says how many chat messages and commands were still
+        waiting for the chat allowance, and so were never sent. To have them
+        sent, wait until ``status()["queued_chat"]`` is 0 before closing."""
+        unsent: int = self._worker.close()
+        return unsent
 
     def __enter__(self) -> "Client":
         return self
