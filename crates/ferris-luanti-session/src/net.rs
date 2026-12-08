@@ -34,11 +34,18 @@ pub const RECV_BUFFER_SIZE: usize = 1500;
 /// Errors from [`UdpTransport`].
 #[derive(Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum TransportError {
     /// The socket failed.
-    Io(io::Error),
+    Io(#[cfg_attr(feature = "serde", serde(serialize_with = "as_message"))] io::Error),
     /// The connection rejected the operation.
     Conn(ConnError),
+}
+
+/// An error of the system's, which in JSON is only what it says.
+#[cfg(feature = "serde")]
+fn as_message<S: serde::Serializer>(error: &io::Error, to: S) -> Result<S::Ok, S::Error> {
+    to.collect_str(error)
 }
 
 impl fmt::Display for TransportError {

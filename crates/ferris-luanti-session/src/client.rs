@@ -50,6 +50,7 @@ use crate::transport::connection::{CloseReason, State as ConnState};
 /// Errors from [`Client`].
 #[derive(Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum ClientError {
     /// The socket or connection failed.
     Transport(TransportError),

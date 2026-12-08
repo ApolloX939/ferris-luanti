@@ -107,6 +107,7 @@ impl Default for PathOptions {
 /// Why no path was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PathError {
     /// The server has not told the player's position yet, so there is no
     /// start. (Only from the session's `find_path`.)

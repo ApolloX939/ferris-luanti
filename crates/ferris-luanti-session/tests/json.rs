@@ -8,16 +8,24 @@ use std::time::Duration;
 
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::message::{AuthMethods, ChatKind, DenyReason, ToClient};
-use ferris_luanti_proto::wire::{V3f, V3s16};
-use ferris_luanti_session::command::{CommandFailure, CommandInfo, CommandReply, ReplyTiming};
-use ferris_luanti_session::path::PathOptions;
+use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
+use ferris_luanti_session::client::ClientError;
+use ferris_luanti_session::client::actions::ActionError;
+use ferris_luanti_session::command::{
+    CommandFailure, CommandInfo, CommandReply, HelpError, ReplyTiming,
+};
+use ferris_luanti_session::net::TransportError;
+use ferris_luanti_session::path::{PathError, PathOptions};
 use ferris_luanti_session::physics::{Hazard, WalkInput};
 use ferris_luanti_session::player::Player;
 use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};
 use ferris_luanti_session::session::{
-    AuthIntent, Config, Event, Keys, Mechanism, MediaPolicy, MediaSource, Session, State,
+    AuthError, AuthIntent, ChatError, Config, DigError, Event, InteractError, Keys, Mechanism,
+    MediaPolicy, MediaSource, Session, SessionError, State, WalkError,
 };
 use ferris_luanti_session::srp::SrpLogin;
+use ferris_luanti_session::transport::connection::{CloseReason, ConnError};
+use ferris_luanti_session::transport::split::SplitError;
 use ferris_luanti_session::world::DroppedItem;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -236,4 +244,38 @@ fn what_a_program_reads_comes_back_as_it_was() {
     comes_back::<Player>(session.player());
     comes_back(&session.state());
     comes_back(&State::Authenticating(Mechanism::Srp));
+}
+
+#[test]
+fn errors_say_what_went_wrong() {
+    let lost = ClientError::Action(ActionError::Path(PathError::NoPath));
+    assert_eq!(
+        serde_json::to_value(&lost).unwrap(),
+        json!({"Action": {"Path": "NoPath"}})
+    );
+    // what the system said is only text, and so only written
+    let refused = std::io::Error::other("connection refused");
+    assert_eq!(
+        serde_json::to_value(ClientError::Transport(TransportError::Io(refused))).unwrap(),
+        json!({"Transport": {"Io": "connection refused"}})
+    );
+    let denied = ClientError::Denied {
+        reason: DenyReason::WrongPassword,
+        custom_reason: String::new(),
+    };
+    assert_eq!(
+        serde_json::to_value(&denied).unwrap(),
+        json!({"Denied": {"reason": "WrongPassword", "custom_reason": ""}})
+    );
+
+    comes_back(&SessionError::Auth(AuthError("no".into())));
+    comes_back(&SessionError::Wire(WireError::TooLarge));
+    comes_back(&ChatError::NotJoined);
+    comes_back(&InteractError::NoPosition);
+    comes_back(&DigError::OutOfReach);
+    comes_back(&WalkError::NoPosition);
+    comes_back(&HelpError::NoForm);
+    comes_back(&ConnError::Split(SplitError::TooLarge));
+    comes_back(&CloseReason::Remote);
+    comes_back(&ActionError::NoItem("default:dirt".into()));
 }

@@ -61,6 +61,7 @@ pub const PEER_ID_SERVER: u16 = 1;
 
 /// Why a connection is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CloseReason {
     /// The remote end sent a disconnect.
     Remote,
@@ -81,6 +82,7 @@ pub enum State {
 
 /// Errors from [`Connection`] operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ConnError {
     /// The datagram could not be decoded.
     Decode(DecodeError),

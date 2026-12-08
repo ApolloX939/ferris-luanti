@@ -19,6 +19,7 @@ use crate::session::{AuthProvider, Session, WalkError};
 /// Why an action could not be done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ActionError {
     /// The player has none of this item.
     NoItem(String),

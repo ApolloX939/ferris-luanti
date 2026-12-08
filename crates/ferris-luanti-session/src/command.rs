@@ -96,6 +96,7 @@ impl CommandReply {
 /// Why the command list could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum HelpError {
     /// The server did not show Luanti's help form in time: a game may replace
     /// `/help` with its own.

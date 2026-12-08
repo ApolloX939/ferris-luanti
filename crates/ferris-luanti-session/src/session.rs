@@ -98,6 +98,7 @@ pub enum Mechanism {
 
 /// An error from an [`AuthProvider`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AuthError(pub String);
 
 impl fmt::Display for AuthError {
@@ -187,6 +188,7 @@ const CHAT_INITIAL_ALLOWANCE: f32 = 5.0;
 /// Why a chat message or command was not accepted for sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChatError {
     /// The session is not [`State::Ready`] yet (or any more): the server
     /// ignores chat from a client that has not finished joining.
@@ -224,6 +226,7 @@ impl std::error::Error for ChatError {}
 /// Why an interaction was not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InteractError {
     /// The session is not [`State::Ready`]: the server ignores interaction
     /// from a client that has not finished joining.
@@ -262,6 +265,7 @@ impl std::error::Error for InteractError {}
 /// Why a dig was not started, or its time could not be worked out.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DigError {
     /// The session is not [`State::Ready`].
     NotJoined,
@@ -373,6 +377,7 @@ impl Keys {
 /// Why the player could not be walked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WalkError {
     /// The session is not [`State::Ready`].
     NotJoined,
@@ -610,6 +615,7 @@ pub enum State {
 /// Why a session failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SessionError {
     /// A payload could not be decoded.
     Wire(WireError),

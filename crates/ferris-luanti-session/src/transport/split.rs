@@ -13,6 +13,7 @@ pub const DEFAULT_MAX_PENDING: usize = 64;
 
 /// Errors from splitting or reassembly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SplitError {
     /// `max_chunk` was zero.
     ZeroChunkSize,
