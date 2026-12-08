@@ -38,6 +38,7 @@ mod events;
 mod failure;
 mod form;
 mod login;
+mod long;
 mod media;
 mod queue;
 mod reads;

@@ -2,11 +2,12 @@
 //!
 //! One thread runs the connection. It reads events as they come, so the
 //! connection is kept up and nothing waits for a program to look, and it does
-//! what is asked one request at a time. The client's observer queues each
-//! event as it is read, so events keep coming while a long request, such as
-//! walking somewhere, is being done.
+//! what is asked one request at a time. A walk takes a while, so it is taken a
+//! step at a time, with other requests done in between. The client's observer
+//! queues each event as it is read, so none is missed meanwhile.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,7 +19,9 @@ use ferris_luanti::{Client, ClientError};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, sleep_until};
 
+use crate::long::{Asker, Long};
 use crate::media::Media;
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
 use crate::remember::{self, Remembering};
@@ -29,7 +32,7 @@ pub(crate) type Answer = Result<Value, Failure>;
 
 struct Job {
     request: Request,
-    reply: mpsc::Sender<Answer>,
+    asker: Asker,
 }
 
 /// A client on its own thread: ask it for things with
@@ -39,6 +42,8 @@ struct Job {
 pub struct Worker {
     /// `None` only while being dropped.
     jobs: Option<UnboundedSender<Job>>,
+    /// The last id [`start`](Self::start) gave.
+    started: AtomicU64,
     queue: Arc<Queue>,
     thread: Option<JoinHandle<()>>,
 }
@@ -53,12 +58,12 @@ impl Worker {
     /// Connects and logs in. Returns once the join is complete.
     pub fn login(login: Login) -> Result<Self, Failure> {
         let password = login.password.clone().into_bytes();
-        Self::start(login, move || SrpLogin::new(password.clone()))
+        Self::login_with(login, move || SrpLogin::new(password.clone()))
     }
 
     /// [`login`](Self::login) with another way to authenticate. `auth` is
     /// called again for each reconnect.
-    pub(crate) fn start<A: AuthProvider + 'static>(
+    pub(crate) fn login_with<A: AuthProvider + 'static>(
         login: Login,
         auth: impl FnMut() -> A + Send + 'static,
     ) -> Result<Self, Failure> {
@@ -87,6 +92,7 @@ impl Worker {
         match answer.recv().unwrap_or(Err(Failure::Closed)) {
             Ok(()) => Ok(Self {
                 jobs: Some(jobs),
+                started: AtomicU64::new(0),
                 queue,
                 thread: Some(thread),
             }),
@@ -101,11 +107,36 @@ impl Worker {
     /// for, or `null`.
     pub fn request(&self, request: Request) -> Result<Value, Failure> {
         let (reply, answer) = mpsc::channel();
-        self.jobs
-            .as_ref()
-            .and_then(|jobs| jobs.send(Job { request, reply }).ok())
-            .ok_or(Failure::Closed)?;
+        self.send(Job {
+            request,
+            asker: Asker::Call(reply),
+        });
         answer.recv().unwrap_or(Err(Failure::Closed))
+    }
+
+    /// Asks as [`request`](Self::request) does, without waiting. What it
+    /// comes to arrives as an event with the id given here,
+    /// `{"RequestDone": {"id": 1, "result": ...}}`, or with `error` in the
+    /// place of `result`. With [`Request::Cancel`] a walk can be given up on
+    /// the way.
+    pub fn start(&self, request: Request) -> u64 {
+        let id = self.started.fetch_add(1, Ordering::Relaxed) + 1;
+        self.queue.expect();
+        self.send(Job {
+            request,
+            asker: Asker::Started(id),
+        });
+        id
+    }
+
+    fn send(&self, job: Job) {
+        let unsent = match &self.jobs {
+            Some(jobs) => jobs.send(job).err().map(|e| e.0),
+            None => Some(job),
+        };
+        if let Some(job) = unsent {
+            job.asker.answer(&self.queue, Err(Failure::Closed));
+        }
     }
 
     /// The next thing that happened, waiting up to `limit` for one.
@@ -230,32 +261,58 @@ async fn run<A: AuthProvider + 'static>(
     let _ = joined.send(Ok(()));
     // false once the connection has ended, while the session still answers
     let mut live = true;
+    let mut long = Long::default();
     loop {
+        let due = long.due();
         tokio::select! {
             job = jobs.recv() => {
-                let Some(Job { request, reply }) = job else {
+                let Some(Job { request, asker }) = job else {
                     // the program let go without leaving
+                    long.cancel(&mut client, queue, None);
                     let _ = leave(&mut client, memory).await;
                     return;
                 };
-                if matches!(request, Request::Disconnect) {
-                    let left = leave(&mut client, memory).await;
-                    queue.end(None);
-                    jobs.close();
-                    let _ = reply.send(left.map(|()| Value::Null));
-                    return;
+                match request {
+                    Request::Disconnect => {
+                        long.cancel(&mut client, queue, None);
+                        let left = leave(&mut client, memory).await;
+                        queue.end(None);
+                        jobs.close();
+                        // what was asked after this is not done
+                        while let Ok(job) = jobs.try_recv() {
+                            job.asker.answer(queue, Err(Failure::Closed));
+                        }
+                        asker.answer(queue, left.map(|()| Value::Null));
+                        return;
+                    }
+                    Request::Cancel { id } => {
+                        let canceled = long.cancel(&mut client, queue, id);
+                        asker.answer(queue, Ok(canceled.into()));
+                    }
+                    request => {
+                        let rest = long.start(&mut client, queue, live, asker, request);
+                        if let Some((asker, request)) = rest {
+                            let answer =
+                                perform(&mut client, memory.as_ref(), &media, request).await;
+                            asker.answer(queue, answer);
+                        }
+                    }
                 }
-                let _ = reply.send(perform(&mut client, memory.as_ref(), &media, request).await);
+            }
+            () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                long.step(&mut client, queue);
             }
             event = client.next_event(), if live => match event {
                 // the observer has queued it
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     live = false;
+                    long.lost(queue);
                     queue.end(None);
                 }
                 Err(e) => {
                     live = false;
+                    long.lost(queue);
                     queue.end(Some(Failure::from(e).to_json()));
                 }
             },
@@ -320,14 +377,6 @@ async fn perform<A: AuthProvider>(
                 None => client.find_path(to, &options),
             };
             json(&found.map_err(|e| action(ActionError::Path(e)))?)
-        }
-        Request::WalkPath { path, limit } => {
-            client.walk_path(path, seconds(limit)?).await?;
-            Ok(Value::Null)
-        }
-        Request::GoTo { to, options, limit } => {
-            client.go_to(to, &options, seconds(limit)?).await?;
-            Ok(Value::Null)
         }
         Request::SetLook { pitch, yaw } => {
             client.set_look(pitch, yaw);
@@ -514,7 +563,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn joined(server: &Fake) -> Worker {
-        Worker::start(login(server), || StubAuth).unwrap()
+        Worker::login_with(login(server), || StubAuth).unwrap()
     }
 
     /// The next event for which `wanted` holds.
@@ -583,7 +632,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refused_login_says_why() {
         let server = Fake::refusing();
-        let refused = Worker::start(login(&server), || StubAuth);
+        let refused = Worker::login_with(login(&server), || StubAuth);
         assert!(
             matches!(
                 refused,

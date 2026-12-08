@@ -69,6 +69,68 @@ const WALK_STEP: f32 = 0.09;
 /// How long the server has to move a stack into the hotbar.
 const MOVE_WAIT: Duration = Duration::from_secs(3);
 
+/// A walk along a path, taken a step at a time, for a program that has other
+/// things to do while it walks. [`Client::walk_path`] does all of it.
+///
+/// Whenever [`due`](Self::due) comes, call [`step`](Self::step), and keep
+/// reading the client's events in between.
+#[derive(Debug)]
+pub struct PathWalk {
+    follower: PathFollower,
+    next: Instant,
+    end: Instant,
+}
+
+impl PathWalk {
+    /// Walks `path`, as [`Client::find_path`] gives it, taking at most
+    /// `limit`.
+    pub fn new(path: Vec<V3s16>, limit: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            follower: PathFollower::new(path),
+            next: now,
+            end: now + limit,
+        }
+    }
+
+    /// When the next step is to be taken.
+    pub fn due(&self) -> Instant {
+        self.next
+    }
+
+    fn overdue(&self) -> bool {
+        Instant::now() > self.end
+    }
+
+    /// Takes a step. `None` while there is more to walk.
+    pub fn step<A: AuthProvider>(
+        &mut self,
+        client: &mut Client<A>,
+    ) -> Option<Result<(), ClientError>> {
+        if self.overdue() {
+            return Some(Err(ActionError::Stuck.into()));
+        }
+        // a late step is not made up for with a burst of them
+        self.next = (self.next + Duration::from_secs_f32(WALK_STEP)).max(Instant::now());
+        let Some(position) = client.session.player().position() else {
+            return Some(Err(ActionError::Walk(WalkError::NoPosition).into()));
+        };
+        let walked = match self.follower.next_input(position, WALK_STEP) {
+            Follow::Walk(input) => client.walk(input, WALK_STEP),
+            Follow::Arrived => return Some(Self::stop(client)),
+            Follow::Stuck => return Some(Err(ActionError::Stuck.into())),
+        };
+        walked.err().map(|e| Err(ActionError::Walk(e).into()))
+    }
+
+    /// Stands still, as at the end of a walk: for one given up on the way.
+    pub fn stop<A: AuthProvider>(client: &mut Client<A>) -> Result<(), ClientError> {
+        client
+            .walk(WalkInput::default(), WALK_STEP)
+            .map_err(|e| ActionError::Walk(e).into())
+    }
+}
+
 impl<A: AuthProvider> Client<A> {
     /// Walks the player along `path` (from
     /// [`find_path`](Self::find_path)) with [`PathFollower`], stepping the
@@ -82,35 +144,20 @@ impl<A: AuthProvider> Client<A> {
         limit: Duration,
     ) -> Result<(), ClientError> {
         self.hold_waiting_events();
-        let mut follower = PathFollower::new(path);
-        let step = Duration::from_secs_f32(WALK_STEP);
-        let end = Instant::now() + limit;
-        let mut next = Instant::now();
+        let mut walk = PathWalk::new(path, limit);
         loop {
-            if Instant::now() > end {
+            if walk.overdue() {
                 return Err(ActionError::Stuck.into());
             }
-            if let Ok(read) = timeout_at(next, self.read_event()).await {
+            if let Ok(read) = timeout_at(walk.due(), self.read_event()).await {
                 let Some(event) = read? else {
                     return Err(ClientError::NoAnswer);
                 };
                 self.held.push_back(event);
                 continue;
             }
-            next += step;
-            let position = self
-                .session
-                .player()
-                .position()
-                .ok_or(ActionError::Walk(WalkError::NoPosition))?;
-            match follower.next_input(position, WALK_STEP) {
-                Follow::Walk(input) => self.walk(input, WALK_STEP).map_err(ActionError::Walk)?,
-                Follow::Arrived => {
-                    self.walk(WalkInput::default(), WALK_STEP)
-                        .map_err(ActionError::Walk)?;
-                    return Ok(());
-                }
-                Follow::Stuck => return Err(ActionError::Stuck.into()),
+            if let Some(done) = walk.step(self) {
+                return done;
             }
         }
     }

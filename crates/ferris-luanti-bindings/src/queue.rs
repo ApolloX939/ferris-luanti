@@ -11,6 +11,9 @@ use serde_json::Value;
 /// does not read them does not fill the memory.
 pub const MAX_QUEUED_EVENTS: usize = 100_000;
 
+/// The event that says what a started request came to.
+pub(crate) const REQUEST_DONE: &str = "RequestDone";
+
 /// What waiting for an event came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Next {
@@ -31,6 +34,8 @@ struct Waiting {
     ignored: HashSet<String>,
     ended: Option<Option<Value>>,
     dropped: u64,
+    /// How many started requests have not said what they came to.
+    owed: u64,
 }
 
 pub(crate) struct Queue {
@@ -73,15 +78,30 @@ impl Queue {
         }
     }
 
+    /// A request was started: the end waits for what it comes to.
+    pub(crate) fn expect(&self) {
+        locked(&self.waiting).owed += 1;
+    }
+
     pub(crate) fn push(&self, event: Value) {
         let was_empty = {
             let mut waiting = locked(&self.waiting);
+            if kind(&event) == Some(REQUEST_DONE) {
+                waiting.owed = waiting.owed.saturating_sub(1);
+            }
             if kind(&event).is_some_and(|k| waiting.ignored.contains(k)) {
                 return;
             }
             if waiting.events.len() >= self.limit {
-                waiting.events.pop_front();
-                waiting.dropped += 1;
+                // what a started request came to is told nowhere else
+                let oldest = waiting
+                    .events
+                    .iter()
+                    .position(|e| kind(e) != Some(REQUEST_DONE));
+                if let Some(oldest) = oldest {
+                    waiting.events.remove(oldest);
+                    waiting.dropped += 1;
+                }
             }
             let was_empty = waiting.events.is_empty();
             waiting.events.push_back(event);
@@ -129,11 +149,12 @@ impl Queue {
         let (mut waiting, _) = self
             .wake
             .wait_timeout_while(locked(&self.waiting), limit, |w| {
-                w.events.is_empty() && w.ended.is_none()
+                w.events.is_empty() && (w.ended.is_none() || w.owed > 0)
             })
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match waiting.events.pop_front() {
             Some(event) => Next::Event(event),
+            None if waiting.owed > 0 => Next::Timeout,
             None => waiting.ended.clone().map_or(Next::Timeout, Next::Ended),
         }
     }
@@ -247,5 +268,28 @@ mod tests {
         assert_eq!(told.load(Ordering::SeqCst), 1, "only for an empty queue");
         queue.end(None);
         assert_eq!(told.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn what_a_started_request_came_to_is_not_dropped() {
+        let queue = Queue::new(2);
+        queue.push(json!({"RequestDone": {"id": 1}}));
+        queue.push(json!("first"));
+        queue.push(json!("second"));
+        assert_eq!(queue.dropped(), 1);
+        let kept = queue.wait(Duration::ZERO);
+        assert_eq!(kept, Next::Event(json!({"RequestDone": {"id": 1}})));
+        assert_eq!(queue.wait(Duration::ZERO), Next::Event(json!("second")));
+    }
+
+    #[test]
+    fn the_end_waits_for_what_was_started() {
+        let queue = Queue::new(2);
+        queue.expect();
+        queue.end(None);
+        assert_eq!(queue.wait(Duration::ZERO), Next::Timeout);
+        queue.push(json!({"RequestDone": {"id": 1}}));
+        assert!(matches!(queue.wait(Duration::ZERO), Next::Event(_)));
+        assert_eq!(queue.wait(Duration::ZERO), Next::Ended(None));
     }
 }

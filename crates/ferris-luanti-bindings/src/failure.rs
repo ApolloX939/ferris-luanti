@@ -19,6 +19,8 @@ pub enum Failure {
     Storage(String),
     /// The client has left: nothing more can be asked of it.
     Closed,
+    /// The program, or a request that replaced it, gave the request up.
+    Canceled,
 }
 
 impl Failure {
@@ -38,6 +40,7 @@ impl fmt::Display for Failure {
             Self::Invalid(why) => write!(f, "that request cannot be done: {why}"),
             Self::Storage(why) => write!(f, "long-term memory failed: {why}"),
             Self::Closed => f.write_str("the client has left"),
+            Self::Canceled => f.write_str("the request was canceled"),
         }
     }
 }

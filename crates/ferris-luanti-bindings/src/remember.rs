@@ -164,7 +164,7 @@ mod tests {
         let mut memory = MemorySettings::new(url, "fake");
         memory.save_changes_every = save_changes_every;
         login.memory = Some(memory);
-        Worker::start(login, || StubAuth).unwrap()
+        Worker::login_with(login, || StubAuth).unwrap()
     }
 
     fn seen(server: &Fake, worker: &Worker) {
@@ -255,7 +255,7 @@ mod tests {
         let server = Fake::start();
         let mut login = login(&server);
         login.memory = Some(MemorySettings::new("nonsense:x", "fake"));
-        let failed = Worker::start(login, || StubAuth).unwrap_err();
+        let failed = Worker::login_with(login, || StubAuth).unwrap_err();
         assert!(matches!(failed, Failure::Storage(_)), "{failed}");
     }
 

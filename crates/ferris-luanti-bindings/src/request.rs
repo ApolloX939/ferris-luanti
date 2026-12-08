@@ -397,6 +397,14 @@ pub enum Request {
         /// The file's name.
         name: String,
     },
+    /// Gives up a request that takes a while: a walk, or a command waiting
+    /// for its answer. The answer is how many were given up.
+    Cancel {
+        /// The id [`Worker::start`](crate::Worker::start) gave; without one,
+        /// all of them are given up.
+        #[serde(default)]
+        id: Option<u64>,
+    },
     /// Where the session is: joined, denied and so on.
     State,
     /// The player: position, look, health and the rest.

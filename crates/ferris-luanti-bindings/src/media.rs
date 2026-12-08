@@ -97,7 +97,7 @@ mod tests {
         let server = Fake::with_media("a.png", SHA1);
         let mut login = login(&server);
         login.media_cache = Some(folder.clone());
-        let worker = Worker::start(login, || StubAuth).unwrap();
+        let worker = Worker::login_with(login, || StubAuth).unwrap();
         let read = |request| ask(&worker, request).unwrap();
 
         assert_eq!(read(json!("MediaNames")), json!(["a.png"]));
