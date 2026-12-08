@@ -146,7 +146,8 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 - **done, 2026-12-07** Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
   - `ferris-luanti-bindings`: a client on its own thread, one request type for what a program does and reads (forms, long-term memory and cached media included) and a queue of events that drops the oldest past 100,000. Forgotten blocks are only named unless the login asks for their contents
   - Walks and commands run beside other requests and can be canceled. A new walk replaces the one under way; a second command waits its turn
-- Python wheels (partly from alternate source)
+- **done, 2026-12-08** Python wheels (partly from alternate source)
+  - The `ferris_luanti` package: a blocking `Client` and an asyncio `AsyncClient`, a method for each request, types, two example bots. CI tests it on Windows, macOS and Linux; a release attaches wheels for Windows and Linux x86_64, and uploads them to PyPI only if the repository turns that on
 - Go: helper process and Go package
 
 ### 13. Seeing what the bot sees

@@ -40,6 +40,40 @@ jobs:
       - name: Tests with all features
         run: cargo test --workspace --all-features
 
+  # The Python package, built as a wheel and tested as installed: on the oldest
+  # Python it supports, and on a new one.
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11"]
+        include:
+          - os: ubuntu-latest
+            python: "3.14"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/ferris-luanti-python
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and install the wheel
+        run: |
+          python -m pip install "maturin>=1.9.4,<2" pytest mypy
+          maturin build --out dist
+          python -m pip install dist/*.whl
+      - name: Tests
+        run: python -m pytest -q
+      - name: Types
+        run: MYPYPATH=python python -m mypy --strict python/ferris_luanti examples
+
   # The storage tests against a real PostgreSQL (the others use SQLite).
   postgres:
     runs-on: ubuntu-latest

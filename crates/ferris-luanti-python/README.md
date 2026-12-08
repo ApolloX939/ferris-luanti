@@ -5,7 +5,9 @@ Python. It joins a server, and lets a script chat, walk, dig, place, use
 inventories and answer forms, while reading what the server sends. It works
 with Luanti servers from 5.10.0 on, and needs Python 3.11 or newer.
 
-> Not on PyPI yet: build it as below.
+> Not on PyPI yet. Releases on GitHub carry wheels for Windows and Linux
+> (x86_64), to install with `pip install` and the file; elsewhere, build it as
+> below.
 
 ```python
 import ferris_luanti
