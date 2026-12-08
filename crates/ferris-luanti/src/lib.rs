@@ -97,7 +97,7 @@ pub use ferris_luanti_proto as proto;
 pub use ferris_luanti_session::client::{self, Client, ClientError};
 pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaPolicy, Session};
 pub use ferris_luanti_session::{
-    command, media_cache, net, path, physics, player, reconnect, srp, world,
+    command, media_cache, net, path, physics, player, reconnect, srp, transport, world,
 };
 /// Long-term memory (the `storage` feature).
 #[cfg(feature = "storage")]
