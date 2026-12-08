@@ -121,9 +121,9 @@ In the order to do it. "(from alternate source)" means the code or design is cop
 Check that the protocol works on each: join, move, dig, place and answer its forms. No helpers for a game or its mods.
 
 - Check against Mineclonia
+  - **done, 2026-12-07** On its test server (`docker/mineclonia-test`), a new player joins, walks, places cobble, digs it and collects it, answers a sign's form, and fills and empties a chest. The server needs LuaJIT turned off or it crashes
 - Check against Skyblock: Zero
-  - **done, 2026-12-01** Test server (`docker/skyblock-test`); a client joins and is given the game's inventory form
-  - Left: moving, digging, placing and answering forms there
+  - **done, 2026-12-07** On its test server (`docker/skyblock-test`), a new player punches the Core, places a bridge off it, walks it and digs it up, and answers the inventory form and the questbook
 - Check against Minetest Game
   - **done, 2026-12-06** A test server with a generated world (`generated` in `docker/luanti-test`: Luanti's default map generator, a fixed seed, survival). On it, a path over hills is found and walked, the sea drowns and a path keeps out of it, lava in a cave burns and a path keeps out of it, a trunk, dirt and coal are dug with their tools and collected, and a way over hills that only long-term memory knows is found and walked
 

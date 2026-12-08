@@ -1,0 +1,32 @@
+# A throwaway Luanti 5.18.0 server running Mineclonia, for Ferris Luanti's
+# tests against it (see README.md). Like the others it listens on 127.0.0.1
+# only and keeps its world in memory, so it starts fresh every time.
+name: ferris-luanti-mineclonia-test
+
+services:
+    mineclonia:
+        image: ghcr.io/luanti-org/luanti:5.18.0
+        entrypoint:
+            - sh
+            - -c
+            - |
+                set -e
+                mkdir -p ~/.minetest /tmp/world
+                ln -s /games ~/.minetest/games
+                cp /world.mt /tmp/world/world.mt
+                cp -r /worldmods /tmp/world/worldmods
+                exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --logfile /tmp/debug.txt
+        ports:
+            - "127.0.0.1:30012:30000/udp"
+        volumes:
+            - ./minetest.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./world.mt:/world.mt:ro
+            - ./worldmods:/worldmods:ro
+        tmpfs:
+            - /tmp:uid=30000,gid=30000
+            - /var/lib/minetest:uid=30000,gid=30000
+        restart: "no"
+        logging:
+            options:
+                max-size: 2m

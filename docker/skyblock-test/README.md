@@ -17,7 +17,7 @@ The tests last passed with commit `9ec6759`.
 ## Use
 
 ```sh
-docker compose up -d     # start; the game takes about 20 seconds to load
+docker compose up -d     # start; the game takes half a minute or so to load
 docker compose logs -f   # watch it
 docker compose down      # stop
 ```
