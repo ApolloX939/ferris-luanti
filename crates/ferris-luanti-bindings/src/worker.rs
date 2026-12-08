@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
-use crate::{Failure, Login, Request, events};
+use crate::{Failure, Login, Request, events, form};
 
 /// What a request comes to.
 type Answer = Result<Value, Failure>;
@@ -378,6 +378,45 @@ async fn perform<A: AuthProvider>(client: &mut Client<A>, request: Request) -> A
             client.respawn().await?;
             Ok(Value::Null)
         }
+        Request::OpenForm { formspec } => {
+            Ok(form::describe(&client.session().open_form(&formspec)))
+        }
+        Request::AnswerForm {
+            formname,
+            formspec,
+            steps,
+        } => {
+            let answers = form::answers(client.session().open_form(&formspec), &steps)?;
+            for answer in &answers {
+                client.send_form_fields(&formname, answer).await?;
+            }
+            json(&answers)
+        }
+        Request::AnswerNodeForm {
+            pos,
+            formname,
+            steps,
+        } => {
+            let node = client.session().node_formspec(pos);
+            let node = node.ok_or_else(|| Failure::Invalid("that node has no form".into()))?;
+            let answers = form::answers(node, &steps)?;
+            for answer in &answers {
+                client.send_node_fields(pos, &formname, answer).await?;
+            }
+            json(&answers)
+        }
+        Request::SendFormFields { formname, answer } => {
+            client.send_form_fields(&formname, &answer).await?;
+            Ok(Value::Null)
+        }
+        Request::SendNodeFields {
+            pos,
+            formname,
+            answer,
+        } => {
+            client.send_node_fields(pos, &formname, &answer).await?;
+            Ok(Value::Null)
+        }
         Request::State => json(&client.session().state()),
         Request::Player => json(client.session().player()),
         // handled by the loop, which has to end
@@ -730,5 +769,88 @@ mod tests {
         ask(&worker, json!("Respawn")).unwrap();
         // TOSERVER_INVENTORY_FIELDS
         server.gets(0x3c);
+    }
+
+    const TO_FORM: u8 = 0x3c;
+    const TO_NODE: u8 = 0x3b;
+
+    /// Whether the client's next form answer holds all of these.
+    fn answered(server: &Fake, command: u8, texts: &[&str]) -> bool {
+        let payload = server.gets(command);
+        let sent = String::from_utf8_lossy(&payload);
+        texts.iter().all(|t| sent.contains(t))
+    }
+
+    const FORM: &str = "field[name;Name;]checkbox[0,0;sure;Sure;false]                        button_exit[0,1;2,1;done;Done]";
+
+    #[test]
+    fn a_form_is_read_and_answered_in_steps() {
+        let server = Fake::start();
+        let worker = joined(&server);
+        let read = ask(&worker, json!({"OpenForm": {"formspec": FORM}})).unwrap();
+        assert_eq!(read["inputs"], json!(["name", "sure"]));
+        assert_eq!(read["buttons"], json!(["done"]));
+        assert!(read["formspec"].is_object(), "{read}");
+
+        // a step that cannot be done sends nothing at all
+        let wrong = json!({"AnswerForm": {"formname": "x:y", "formspec": FORM, "steps": [
+            {"SetChecked": {"name": "sure", "checked": true}},
+            {"Press": {"button": "nope"}},
+        ]}});
+        let failed = ask(&worker, wrong).unwrap_err();
+        assert!(matches!(&failed, Failure::Invalid(why) if why.contains("nope")));
+
+        let right = json!({"AnswerForm": {"formname": "x:y", "formspec": FORM, "steps": [
+            {"SetText": {"name": "name", "text": "Ferris"}},
+            {"Press": {"button": "done"}},
+        ]}});
+        let sent = ask(&worker, right).unwrap();
+        assert_eq!(sent[0]["fields"]["name"], "Ferris");
+        assert_eq!(sent.as_array().unwrap().len(), 1);
+        assert!(answered(&server, TO_FORM, &["x:y", "Ferris", "done"]));
+    }
+
+    #[test]
+    fn a_nodes_own_form_is_answered() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let pos = json!({"x": 1, "y": 7, "z": 3});
+        let steps = json!([
+            {"SetText": {"name": "note", "text": "hello"}},
+            {"Press": {"button": "ok"}},
+        ]);
+        ask(
+            &worker,
+            json!({"AnswerNodeForm": {"pos": pos, "steps": steps}}),
+        )
+        .unwrap();
+        assert!(answered(&server, TO_NODE, &["note", "hello"]));
+
+        let bare = json!({"x": 2, "y": 7, "z": 3});
+        let none = ask(
+            &worker,
+            json!({"AnswerNodeForm": {"pos": bare, "steps": []}}),
+        );
+        assert!(matches!(none, Err(Failure::Invalid(_))), "{none:?}");
+    }
+
+    #[test]
+    fn fields_can_be_sent_as_they_are() {
+        let server = Fake::start();
+        let worker = standing(&server);
+        let answer = json!({"fields": {"key": "value"}});
+        ask(
+            &worker,
+            json!({"SendFormFields": {"formname": "a:b", "answer": answer}}),
+        )
+        .unwrap();
+        assert!(answered(&server, TO_FORM, &["a:b", "key", "value"]));
+        let pos = json!({"x": 1, "y": 7, "z": 3});
+        ask(
+            &worker,
+            json!({"SendNodeFields": {"pos": pos, "answer": answer}}),
+        )
+        .unwrap();
+        assert!(answered(&server, TO_NODE, &["key", "value"]));
     }
 }

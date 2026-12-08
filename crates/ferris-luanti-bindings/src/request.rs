@@ -3,11 +3,14 @@
 use ferris_luanti::command::ReplyTiming;
 use ferris_luanti::path::PathOptions;
 use ferris_luanti::physics::WalkInput;
+use ferris_luanti::proto::formspec::Submission;
 use ferris_luanti::proto::inventory::InventoryAction;
 use ferris_luanti::proto::message::{InteractAction, PointedThing};
 use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::Keys;
 use serde::{Deserialize, Serialize};
+
+use crate::FormStep;
 
 /// Something to do or to read. In JSON, `"State"` or
 /// `{"SendChat": {"text": "hi"}}`. Positions are nodes, and times seconds.
@@ -219,6 +222,48 @@ pub enum Request {
     },
     /// Comes back after dying.
     Respawn,
+    /// Reads a form the server showed: its elements and what can be done.
+    OpenForm {
+        /// The formspec text.
+        formspec: String,
+    },
+    /// Answers a form the server showed, as a player would. The answers sent
+    /// are the result.
+    AnswerForm {
+        /// What the server called the form.
+        formname: String,
+        /// Its text.
+        formspec: String,
+        /// What to do to it, in order.
+        steps: Vec<FormStep>,
+    },
+    /// Answers the form of a node, such as a chest or a machine.
+    AnswerNodeForm {
+        /// The node.
+        pos: V3s16,
+        /// What the game calls the form; usually nothing.
+        #[serde(default)]
+        formname: String,
+        /// What to do to it, in order.
+        steps: Vec<FormStep>,
+    },
+    /// Sends the fields of a form as they are.
+    SendFormFields {
+        /// What the server called the form.
+        formname: String,
+        /// The fields.
+        answer: Submission,
+    },
+    /// Sends fields to a node as they are.
+    SendNodeFields {
+        /// The node.
+        pos: V3s16,
+        /// What the game calls the form; usually nothing.
+        #[serde(default)]
+        formname: String,
+        /// The fields.
+        answer: Submission,
+    },
     /// Where the session is: joined, denied and so on.
     State,
     /// The player: position, look, health and the rest.

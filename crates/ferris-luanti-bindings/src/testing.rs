@@ -9,6 +9,7 @@ use ferris_luanti::proto::compress::zstd_compress;
 use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
 use ferris_luanti::proto::map::{MapBlock, Node};
 use ferris_luanti::proto::message::{ToClient, ToServer};
+use ferris_luanti::proto::nodemeta::NodeMetadata;
 use ferris_luanti::proto::wire::{V3f, V3s16};
 use ferris_luanti::session::{AuthError, AuthProvider, Mechanism};
 use tokio::net::UdpSocket;
@@ -162,6 +163,13 @@ impl Fake {
                 }
             }
         }
+        // one of them with a form of its own, such as a chest has
+        let mut metadata = NodeMetadata::default();
+        metadata.fields.insert(
+            "formspec".into(),
+            b"field[note;Note;]button[0,0;1,1;ok;OK]".to_vec(),
+        );
+        block.set_metadata(V3s16 { x: 1, y: 7, z: 3 }, metadata);
         self.send(&ToClient::BlockData {
             pos: V3s16::default(),
             data: block.encode_network(),
