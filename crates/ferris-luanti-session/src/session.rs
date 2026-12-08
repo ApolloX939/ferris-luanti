@@ -122,6 +122,7 @@ pub trait AuthProvider {
 /// Whether the caller wants to log in to an existing account, register a
 /// new one, or either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AuthIntent {
     /// Use whatever the server offers.
     #[default]
@@ -145,6 +146,8 @@ pub enum AuthIntent {
 /// server's, so a program that sends in sustained bursts should lower them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct ChatLimits {
     /// The most messages that can be sent back to back
     /// (`CLIENT_CHAT_MESSAGE_LIMIT_PER_10S`, 10).
@@ -392,6 +395,7 @@ impl std::error::Error for WalkError {}
 /// (`handleCommand_ClientReady`, verified), so a program that does not draw
 /// anything can skip what it does not use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MediaPolicy {
     /// Every announced file, as Luanti's client does.
     #[default]
@@ -415,20 +419,32 @@ impl MediaPolicy {
 /// Session settings.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Config {
     /// Player name to join as.
     pub player_name: String,
     /// Language code sent in `Init2`; may be empty.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::language"))]
     pub language: String,
     /// Login or register.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::intent"))]
     pub intent: AuthIntent,
     /// Gives up with [`SessionError::JoinTimedOut`] if the join makes no
     /// progress for this long: no `Hello`, no authentication step, and no new
     /// definitions or media. Progress restarts the clock, so a slow but
     /// steady media download is fine. `None` waits forever.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "config_default::join_timeout",
+            with = "crate::seconds::option"
+        )
+    )]
     pub join_timeout: Option<Duration>,
     /// Where to look for announced media before requesting it, and where to
     /// store what arrives. `None` requests everything.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub media_cache: Option<Arc<dyn MediaCache>>,
     /// Whether to fetch media from the server's remote (HTTP) media servers
     /// when it announces any, as Luanti's client does, and fall back to the
@@ -438,8 +454,10 @@ pub struct Config {
     /// When on, the session holds back its `REQUEST_MEDIA` until the caller
     /// has run the downloads: see [`Session::take_remote_media_job`]. The
     /// [`Client`](crate::client::Client) does this itself.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::remote_media"))]
     pub remote_media: bool,
     /// Which announced media to get. Defaults to [`MediaPolicy::All`].
+    #[cfg_attr(feature = "serde", serde(default = "config_default::media"))]
     pub media: MediaPolicy,
     /// Whether [`Event::MediaReceived`] carries the file contents. Off by
     /// default: a big server's media is hundreds of megabytes, and queueing
@@ -447,14 +465,20 @@ pub struct Config {
     /// With it off, a downloaded file is checked and stored in the
     /// [`media_cache`](Self::media_cache) (if any) and then dropped; read it
     /// from the cache by hash when needed.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::deliver_media"))]
     pub deliver_media: bool,
     /// Parse every definition when it arrives and fail the join if any is
     /// malformed, as Luanti's client does. Off by default: definitions are
     /// indexed, and an entry's contents are checked only when it is asked
     /// for. Turning it on costs time and a full parse of tens of thousands of
     /// entries on a big server.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default = "config_default::validate_definitions")
+    )]
     pub validate_definitions: bool,
     /// How fast chat may be sent. See [`ChatLimits`].
+    #[cfg_attr(feature = "serde", serde(default = "config_default::chat"))]
     pub chat: ChatLimits,
     /// Whether to keep the world the server sends in [`Session::world`]: the
     /// map, the objects (players, mobs, items) and the player list. On by
@@ -462,6 +486,7 @@ pub struct Config {
     /// when too many go unacknowledged) but not decoded or stored, which
     /// saves the decompression and about 16 KB per block for a program that
     /// never looks at the map.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::track_map"))]
     pub track_map: bool,
     /// How many blocks beyond the player's view range ([`view_range`](Self::view_range)
     /// plus the one the server adds) a block may be before it is forgotten and
@@ -470,6 +495,7 @@ pub struct Config {
     /// player moves to another block. Defaults to 2, enough that a player
     /// walking back and forth along the edge does not make the server resend
     /// blocks. Only applies with [`track_map`](Self::track_map).
+    #[cfg_attr(feature = "serde", serde(default = "config_default::block_margin"))]
     pub block_margin: Option<u8>,
     /// How many blocks around the player to ask the server for map data,
     /// 0 to 255 (a block is 16 nodes). The server **sends only the blocks
@@ -479,13 +505,44 @@ pub struct Config {
     /// 4, and is 0 when [`track_map`](Self::track_map) is off. Change it
     /// later with [`Session::set_view_range`]. Only blocks in view are sent
     /// (see [`Session::set_look`]).
+    #[cfg_attr(feature = "serde", serde(default = "config_default::view_range"))]
     pub view_range: u8,
     /// The formspec language version reported in `CLIENT_READY`: the newest
     /// the program can read, as a server shapes its forms by it. Defaults to
     /// [`FORMSPEC_API_VERSION`], what Luanti 5.18.0's own client reports.
     /// Some mods refuse an old one: `i3` wants 6 or newer and shows a form
     /// that kicks otherwise.
+    #[cfg_attr(feature = "serde", serde(default = "config_default::formspec_version"))]
     pub formspec_version: u16,
+}
+
+/// What a setting left out of the JSON is: as [`Config::new`] has it.
+#[cfg(feature = "serde")]
+mod config_default {
+    use super::{AuthIntent, ChatLimits, Config, Duration, MediaPolicy};
+
+    macro_rules! as_new {
+        ($($field:ident: $type:ty),*) => {
+            $(pub(super) fn $field() -> $type {
+                Config::new(String::new()).$field
+            })*
+        };
+    }
+
+    as_new!(
+        language: String,
+        intent: AuthIntent,
+        join_timeout: Option<Duration>,
+        remote_media: bool,
+        media: MediaPolicy,
+        deliver_media: bool,
+        validate_definitions: bool,
+        chat: ChatLimits,
+        track_map: bool,
+        block_margin: Option<u8>,
+        view_range: u8,
+        formspec_version: u16
+    );
 }
 
 impl Config {

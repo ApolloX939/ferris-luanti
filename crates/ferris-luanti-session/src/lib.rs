@@ -13,6 +13,8 @@ pub mod path;
 pub mod physics;
 pub mod player;
 pub mod reconnect;
+#[cfg(feature = "serde")]
+mod seconds;
 pub mod session;
 pub mod srp;
 pub mod transport;

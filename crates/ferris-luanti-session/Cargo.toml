@@ -17,6 +17,7 @@ getrandom.workspace = true
 num-bigint.workspace = true
 sha1.workspace = true
 reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
@@ -25,8 +26,12 @@ default = ["http-media"]
 # Download media from the server's remote media servers over HTTP, as Luanti's
 # own client does. Without it every file comes over the Luanti protocol.
 http-media = ["dep:reqwest"]
+# `Serialize` and `Deserialize` for what a program passes to the session and
+# gets from it
+serde = ["dep:serde", "ferris-luanti-proto/serde"]
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "test-util", "io-util"] }
 
 [lints]
