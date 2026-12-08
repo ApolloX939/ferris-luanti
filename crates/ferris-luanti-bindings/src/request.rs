@@ -389,6 +389,14 @@ pub enum Request {
         /// The item.
         name: String,
     },
+    /// The names of the media files that have arrived.
+    MediaNames,
+    /// A media file that has arrived: its SHA-1 and, with a media cache set
+    /// at login, the path it is at.
+    Media {
+        /// The file's name.
+        name: String,
+    },
     /// Where the session is: joined, denied and so on.
     State,
     /// The player: position, look, health and the rest.

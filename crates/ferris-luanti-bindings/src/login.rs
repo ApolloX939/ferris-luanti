@@ -1,6 +1,7 @@
 //! How to join.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use ferris_luanti::Config;
 use ferris_luanti::reconnect::Reconnect;
@@ -25,6 +26,10 @@ pub struct Login {
     /// nothing.
     #[serde(default)]
     pub memory: Option<MemorySettings>,
+    /// A folder to keep the server's media files in, so that they are only
+    /// downloaded once. Several clients may share one.
+    #[serde(default)]
+    pub media_cache: Option<PathBuf>,
     /// Whether the `BlocksForgotten` event carries the blocks' contents, not
     /// only their positions.
     #[serde(default)]
@@ -40,6 +45,7 @@ impl Login {
             config,
             reconnect: None,
             memory: None,
+            media_cache: None,
             forgotten_block_contents: false,
         }
     }
@@ -52,6 +58,7 @@ impl fmt::Debug for Login {
             .field("config", &self.config)
             .field("reconnect", &self.reconnect)
             .field("memory", &self.memory)
+            .field("media_cache", &self.media_cache)
             .field("forgotten_block_contents", &self.forgotten_block_contents)
             .finish_non_exhaustive()
     }

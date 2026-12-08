@@ -5,6 +5,7 @@ mod events;
 mod failure;
 mod form;
 mod login;
+mod media;
 mod queue;
 mod reads;
 mod remember;

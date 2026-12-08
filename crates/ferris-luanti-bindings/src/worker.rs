@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::media::Media;
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
 use crate::remember::{self, Remembering};
 use crate::{Failure, Login, Request, events, form, reads};
@@ -150,14 +151,15 @@ async fn join<A: AuthProvider + 'static>(
     login: Login,
     auth: impl FnMut() -> A + Send + 'static,
     queue: &Arc<Queue>,
-) -> Result<(Client<A>, Option<Remembering>), Failure> {
+) -> Result<(Client<A>, Option<Remembering>, Media), Failure> {
+    let media = Media::open(login.media_cache.as_deref())?;
     // before the server hears of us, so a bad database stops it all
     let memory = match &login.memory {
         Some(settings) => Some(Remembering::open(settings).await?),
         None => None,
     };
-    match connect(login, auth, queue, memory.as_ref()).await {
-        Ok(client) => Ok((client, memory)),
+    match connect(login, auth, queue, memory.as_ref(), media.clone()).await {
+        Ok(client) => Ok((client, memory, media)),
         Err(e) => {
             if let Some(memory) = memory {
                 // why the join failed matters more
@@ -169,16 +171,21 @@ async fn join<A: AuthProvider + 'static>(
 }
 
 async fn connect<A: AuthProvider + 'static>(
-    login: Login,
+    mut login: Login,
     mut auth: impl FnMut() -> A + Send + 'static,
     queue: &Arc<Queue>,
     memory: Option<&Remembering>,
+    media: Media,
 ) -> Result<Client<A>, Failure> {
+    if let Some(cache) = media.cache() {
+        login.config.media_cache = Some(Arc::new(cache));
+    }
     let mut client = Client::connect(&login.server, login.config, auth()).await?;
     let events = Arc::clone(queue);
     let contents = login.forgotten_block_contents;
     let mut record = memory.map(Remembering::observer::<A>);
     client.set_observer(move |session, event| {
+        media.note(event);
         if let Some(record) = &mut record {
             record(session, event);
         }
@@ -213,7 +220,7 @@ async fn run<A: AuthProvider + 'static>(
     queue: &Arc<Queue>,
     joined: mpsc::Sender<Result<(), Failure>>,
 ) {
-    let (mut client, memory) = match join(login, auth, queue).await {
+    let (mut client, memory, media) = match join(login, auth, queue).await {
         Ok(joined) => joined,
         Err(e) => {
             let _ = joined.send(Err(e));
@@ -238,7 +245,7 @@ async fn run<A: AuthProvider + 'static>(
                     let _ = reply.send(left.map(|()| Value::Null));
                     return;
                 }
-                let _ = reply.send(perform(&mut client, memory.as_ref(), request).await);
+                let _ = reply.send(perform(&mut client, memory.as_ref(), &media, request).await);
             }
             event = client.next_event(), if live => match event {
                 // the observer has queued it
@@ -272,6 +279,7 @@ fn action(error: ActionError) -> Failure {
 async fn perform<A: AuthProvider>(
     client: &mut Client<A>,
     memory: Option<&Remembering>,
+    media: &Media,
     request: Request,
 ) -> Answer {
     match request {
@@ -478,6 +486,7 @@ async fn perform<A: AuthProvider>(
         | Request::FindRememberedItems { .. }) => {
             remember::needed(memory)?.read(client, request).await
         }
+        request @ (Request::MediaNames | Request::Media { .. }) => media.read(request),
         // handled by the loop, which has to end
         Request::Disconnect => Err(Failure::Closed),
         other => reads::read(client, other),

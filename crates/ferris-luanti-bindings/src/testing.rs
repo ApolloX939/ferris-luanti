@@ -53,7 +53,7 @@ async fn receive(server: &mut UdpTransport) -> Option<Vec<u8>> {
 }
 
 /// The server's side of a join, its payloads laid out as in PROTOCOL.md.
-async fn join(server: &mut UdpTransport) {
+async fn join(server: &mut UdpTransport, media: Option<(&str, [u8; 20])>) {
     receive(server).await; // Init
     let mut hello = vec![0x00, 0x02, 29, 0, 0, 0, 54];
     hello.extend(2u32.to_be_bytes());
@@ -70,11 +70,20 @@ async fn join(server: &mut UdpTransport) {
     accept.extend(2u32.to_be_bytes());
     server.send(0, &accept, true).await.unwrap();
     receive(server).await; // Init2
-    // no items, no nodes, and an announcement of no files
+    // no items, no nodes, and an announcement of one file or none: the
+    // names, then their hashes and the remote servers
+    let mut names = u32::from(media.is_some()).to_be_bytes().to_vec();
+    let mut hashes = Vec::new();
+    if let Some((name, sha1)) = media {
+        names.extend(u16::try_from(name.len()).unwrap().to_be_bytes());
+        names.extend(name.bytes());
+        hashes.extend(sha1);
+    }
+    hashes.extend([0, 0]);
     let bodies: [(u8, &[u8], &[u8]); 3] = [
         (0x3d, &[0, 0, 0, 0, 0], &[]),
         (0x3a, &[1, 0, 0, 0, 0, 0, 0], &[]),
-        (0x3c, &[0, 0, 0, 0], &[0, 0]),
+        (0x3c, &names, &hashes),
     ];
     for (command, body, after) in bodies {
         let packed = zstd_compress(body);
@@ -89,15 +98,20 @@ async fn join(server: &mut UdpTransport) {
 impl Fake {
     /// A server that lets one client join.
     pub(crate) fn start() -> Self {
-        Self::run(true)
+        Self::run(true, None)
+    }
+
+    /// [`start`](Self::start), with one media file to announce.
+    pub(crate) fn with_media(name: &'static str, sha1: [u8; 20]) -> Self {
+        Self::run(true, Some((name, sha1)))
     }
 
     /// A server that refuses the client.
     pub(crate) fn refusing() -> Self {
-        Self::run(false)
+        Self::run(false, None)
     }
 
-    fn run(accepting: bool) -> Self {
+    fn run(accepting: bool, media: Option<(&'static str, [u8; 20])>) -> Self {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let addr = socket.local_addr().unwrap().to_string();
@@ -115,7 +129,7 @@ impl Fake {
                 socket.connect(client).await.unwrap();
                 let mut server = UdpTransport::from_socket(socket);
                 if accepting {
-                    join(&mut server).await;
+                    join(&mut server, media).await;
                 } else {
                     receive(&mut server).await;
                     // access denied, for a wrong password
