@@ -9,8 +9,13 @@ use std::time::Duration;
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::message::{AuthMethods, ChatKind, DenyReason, ToClient};
 use ferris_luanti_proto::wire::{V3f, V3s16};
-use ferris_luanti_session::reconnect::ReconnectCause;
-use ferris_luanti_session::session::{AuthIntent, Config, Event, MediaPolicy, MediaSource};
+use ferris_luanti_session::command::ReplyTiming;
+use ferris_luanti_session::path::PathOptions;
+use ferris_luanti_session::physics::WalkInput;
+use ferris_luanti_session::reconnect::{Reconnect, ReconnectCause};
+use ferris_luanti_session::session::{AuthIntent, Config, Event, Keys, MediaPolicy, MediaSource};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 fn config(value: Value) -> Result<Config, String> {
@@ -147,4 +152,49 @@ fn events_come_back_as_they_were() {
             "{json}"
         );
     }
+}
+
+/// A setting left out is as the default has it, an unknown one is refused,
+/// and all of them come back as written.
+fn settings_with_defaults<T>(partial: Value, expected: &T)
+where
+    T: Serialize + DeserializeOwned + Default + PartialEq + std::fmt::Debug,
+{
+    assert_eq!(&serde_json::from_value::<T>(partial).unwrap(), expected);
+    assert_eq!(
+        serde_json::from_value::<T>(json!({})).unwrap(),
+        T::default()
+    );
+    let unknown = serde_json::from_value::<T>(json!({"nonsense": 1}));
+    assert!(unknown.unwrap_err().to_string().contains("nonsense"));
+    let written = serde_json::to_value(expected).unwrap();
+    assert_eq!(&serde_json::from_value::<T>(written).unwrap(), expected);
+}
+
+#[test]
+fn the_other_settings_need_only_what_differs() {
+    let mut reconnect = Reconnect::new();
+    reconnect.kicked = true;
+    reconnect.delay = Duration::from_millis(2500);
+    settings_with_defaults(json!({"kicked": true, "delay": 2.5}), &reconnect);
+
+    let mut timing = ReplyTiming::default();
+    timing.quiet = Duration::from_millis(500);
+    timing.limit = Duration::from_secs(20);
+    settings_with_defaults(json!({"quiet": 0.5, "limit": 20}), &timing);
+
+    settings_with_defaults(
+        json!({"max_drop": 1}),
+        &PathOptions::default().with_max_drop(1),
+    );
+    settings_with_defaults(
+        json!({"heading": 90.0, "speed": 1.0, "jump": true}),
+        &WalkInput::new(90.0, 1.0).with_jump(true),
+    );
+
+    let keys = Keys {
+        sneak: true,
+        ..Keys::default()
+    };
+    settings_with_defaults(json!({"sneak": true}), &keys);
 }

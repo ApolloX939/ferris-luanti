@@ -34,6 +34,8 @@ use crate::physics::{Hazard, Solids, WalkInput};
 /// How the search may move and how long it may take.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct PathOptions {
     /// The most nodes the search looks at before it gives up with
     /// [`PathError::TooFar`].

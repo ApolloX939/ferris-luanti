@@ -353,6 +353,8 @@ impl Default for Params {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct WalkInput {
     /// The direction to walk, in degrees as Luanti measures yaw: 0 is
     /// toward +z and 90 toward -x.

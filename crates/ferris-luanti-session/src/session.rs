@@ -307,6 +307,8 @@ impl From<WireError> for DigError {
 /// does something else when sneaking).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Keys {
     /// Forward.
     pub up: bool,

@@ -20,11 +20,15 @@ const ALLOWED_COLOR: &str = "#7F7";
 /// How long to wait for a server's answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct ReplyTiming {
     /// The replies are taken to be complete once this long passes after one
     /// with no further one.
+    #[cfg_attr(feature = "serde", serde(with = "crate::seconds"))]
     pub quiet: Duration,
     /// The longest to wait in all, and for the first reply.
+    #[cfg_attr(feature = "serde", serde(with = "crate::seconds"))]
     pub limit: Duration,
 }
 

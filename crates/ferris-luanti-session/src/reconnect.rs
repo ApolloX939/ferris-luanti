@@ -42,6 +42,8 @@ const BAN_PREFIXES: [&str; 3] = ["Your IP is banned.", "Banned: ", "Kicked: Bann
 /// are never retried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Reconnect {
     /// The server asked the client to reconnect (the `reconnect` flag of a
     /// denial or kick).
@@ -62,6 +64,7 @@ pub struct Reconnect {
     /// How many times to try again. 0 turns reconnecting off.
     pub attempts: u32,
     /// How long to wait before each try.
+    #[cfg_attr(feature = "serde", serde(with = "crate::seconds"))]
     pub delay: Duration,
     /// More text that marks a refusal as a ban, matched anywhere in the
     /// server's message, for ban mods other than `xban2`.
