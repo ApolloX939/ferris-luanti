@@ -24,6 +24,7 @@
         "aravillager",
         "ARGB",
         "asuna",
+        "asyncio",
         "Autojump",
         "axistools",
         "backface",
@@ -339,6 +340,7 @@
         "pumpkid",
         "pumpking",
         "pwdfield",
+        "questbook",
         "ragdoll",
         "randungeon",
         "rayray",
@@ -485,5 +487,12 @@
         "zombified",
         "zstd",
         "ztrader"
+    ],
+    "python-envs.pythonProjects": [
+        {
+            "path": "crates/ferris-luanti-python/python",
+            "envManager": "ms-python.python:venv",
+            "packageManager": "ms-python.python:pip"
+        }
     ]
 }
