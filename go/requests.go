@@ -471,6 +471,41 @@ func (c *Client) Media(ctx context.Context, name string) (*Media, error) {
 	return ask[*Media](ctx, c, "Media", with{"name": name})
 }
 
+// ScreenshotOptions says what kind of picture [Client.Screenshot] takes. The
+// zero value is a 960 by 600 picture in the first person, lit as the server
+// says, with the player's screen drawn over the world.
+type ScreenshotOptions struct {
+	// ThirdPerson sees the player from behind.
+	ThirdPerson bool
+	// FullBright draws everything as bright as its texture.
+	FullBright bool
+	// HideHUD leaves out the crosshair, hotbar, the server's elements, chat
+	// and the held item.
+	HideHUD bool
+	// Width and Height in pixels; 0 for the default.
+	Width, Height int
+}
+
+// Screenshot saves a picture of what the client sees as a PNG file. The login
+// must have a MediaCache folder, where the textures and models are read from.
+// A relative path is from the program's working directory.
+func (c *Client) Screenshot(ctx context.Context, path string, options ScreenshotOptions) error {
+	fields := with{"path": path, "hud": !options.HideHUD}
+	if options.ThirdPerson {
+		fields["view"] = "ThirdPerson"
+	}
+	if options.FullBright {
+		fields["light"] = "Full"
+	}
+	if options.Width != 0 {
+		fields["width"] = options.Width
+	}
+	if options.Height != 0 {
+		fields["height"] = options.Height
+	}
+	return c.do(ctx, "Screenshot", fields)
+}
+
 // CancelAll gives up every walk and command under way, and says how many there
 // were. To give up just one, cancel its context.
 func (c *Client) CancelAll(ctx context.Context) (int, error) {

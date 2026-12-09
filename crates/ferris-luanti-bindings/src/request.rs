@@ -1,5 +1,7 @@
 //! What a program can ask of the client.
 
+use std::path::PathBuf;
+
 use ferris_luanti::command::ReplyTiming;
 use ferris_luanti::path::PathOptions;
 use ferris_luanti::physics::WalkInput;
@@ -7,10 +9,23 @@ use ferris_luanti::proto::formspec::Submission;
 use ferris_luanti::proto::inventory::{InventoryAction, InventoryLocation};
 use ferris_luanti::proto::message::{InteractAction, PointedThing};
 use ferris_luanti::proto::wire::{V3f, V3s16};
+use ferris_luanti::screenshot::{Light, Options, View};
 use ferris_luanti::session::Keys;
 use serde::{Deserialize, Serialize};
 
 use crate::FormStep;
+
+fn shown() -> bool {
+    Options::default().hud
+}
+
+fn width() -> u32 {
+    Options::default().width
+}
+
+fn height() -> u32 {
+    Options::default().height
+}
 
 /// Something to do or to read. In JSON, `"State"` or
 /// `{"SendChat": {"text": "hi"}}`. Positions are nodes, and times seconds.
@@ -396,6 +411,29 @@ pub enum Request {
     Media {
         /// The file's name.
         name: String,
+    },
+    /// Saves a picture of what the client sees as a PNG file. The login must
+    /// have a `media_cache` folder, where the textures and models are read
+    /// from.
+    Screenshot {
+        /// The file to write; one that is there is replaced.
+        path: PathBuf,
+        /// First or third person.
+        #[serde(default)]
+        view: View,
+        /// Lit as the server says, or fully.
+        #[serde(default)]
+        light: Light,
+        /// Whether the player's screen is drawn over the world: crosshair,
+        /// hotbar, the server's elements, chat and the held item.
+        #[serde(default = "shown")]
+        hud: bool,
+        /// Pixels across.
+        #[serde(default = "width")]
+        width: u32,
+        /// Pixels down.
+        #[serde(default = "height")]
+        height: u32,
     },
     /// Gives up a request that takes a while: a walk, or a command waiting
     /// for its answer. The answer is how many were given up.

@@ -1511,6 +1511,11 @@ impl<A: AuthProvider> Session<A> {
         self.daylight.day_night_ratio(now)
     }
 
+    /// The name the player joins with, [`Config::player_name`].
+    pub fn player_name(&self) -> &str {
+        &self.config.player_name
+    }
+
     /// What the server has put on the player's screen.
     pub fn hud(&self) -> &crate::hud::Hud {
         &self.hud

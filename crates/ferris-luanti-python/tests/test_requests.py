@@ -104,6 +104,21 @@ CALLS = [
     ("remembered_inventory", (A,), {}, {"RememberedInventory": {"pos": AT}}),
     ("find_remembered_items", ("a:b",), {}, {"FindRememberedItems": {"name": "a:b"}}),
     ("media_names", (), {}, "MediaNames"),
+    ("screenshot", ("view.png",), {}, {"Screenshot": {"path": "view.png"}}),
+    (
+        "screenshot",
+        ("view.png",),
+        {"view": "ThirdPerson", "light": "Full", "hud": False, "width": 64},
+        {
+            "Screenshot": {
+                "path": "view.png",
+                "view": "ThirdPerson",
+                "light": "Full",
+                "hud": False,
+                "width": 64,
+            }
+        },
+    ),
     ("media", ("a.png",), {}, {"Media": {"name": "a.png"}}),
     ("player", (), {}, "Player"),
     ("state", (), {}, "State"),

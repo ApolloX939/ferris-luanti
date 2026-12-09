@@ -335,8 +335,10 @@ name = "ferris-luanti"
 version = "0.1.0"
 dependencies = [
  "ferris-luanti-proto",
+ "ferris-luanti-render",
  "ferris-luanti-session",
  "ferris-luanti-storage",
+ "serde",
  "serde_json",
  "tokio",
 ]

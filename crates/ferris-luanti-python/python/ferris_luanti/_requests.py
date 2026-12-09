@@ -16,6 +16,7 @@ the library's.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable, Sequence, Union
 
 #: Where something is: ``(x, y, z)`` or ``{"x": .., "y": .., "z": ..}``.
@@ -535,6 +536,29 @@ class Requests:
     def media(self, name: str) -> "dict[str, Any] | None":
         """A media file's SHA-1 and its path in the cache folder."""
         return self._ask({"Media": {"name": name}})
+
+    # screenshots
+
+    def screenshot(
+        self,
+        path: "str | os.PathLike[str]",
+        *,
+        view: "str | None" = None,
+        light: "str | None" = None,
+        hud: "bool | None" = None,
+        width: "int | None" = None,
+        height: "int | None" = None,
+    ) -> None:
+        """Saves a picture of what the client sees as a PNG file. The login
+        must have a ``media_cache`` folder, where the textures and models are
+        read from. ``view`` is ``"FirstPerson"`` (the default) or
+        ``"ThirdPerson"``, ``light`` is ``"Server"`` (the default) or
+        ``"Full"``, ``hud=False`` leaves out the player's screen, and the size
+        is 960 by 600 pixels unless said otherwise."""
+        options = _given(
+            view=view, light=light, hud=hud, width=width, height=height
+        )
+        return self._ask({"Screenshot": {"path": os.fspath(path), **options}})
 
     # long requests
 

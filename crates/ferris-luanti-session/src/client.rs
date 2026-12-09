@@ -496,6 +496,12 @@ impl<A: AuthProvider> Client<A> {
             .animation_progress(id, track, self.start.elapsed())
     }
 
+    /// The lines of chat Luanti would still have on the screen:
+    /// [`Hud::chat`](crate::hud::Hud::chat).
+    pub fn recent_chat(&self) -> impl Iterator<Item = &str> {
+        self.session.hud().chat(self.start.elapsed())
+    }
+
     /// The transport.
     pub fn transport(&self) -> &UdpTransport {
         &self.transport
