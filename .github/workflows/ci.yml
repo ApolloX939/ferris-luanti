@@ -74,6 +74,57 @@ jobs:
       - name: Types
         run: MYPYPATH=python python -m mypy --strict python/ferris_luanti examples
 
+  # The Go package, with the helper built as a release builds it: static on
+  # Linux, and on Windows without needing the C runtime installed.
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            helper: ferris-luanti-ipc
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            helper: ferris-luanti-ipc.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            helper: ferris-luanti-ipc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: C compiler for the static build
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build the helper
+        run: cargo build --release --locked -p ferris-luanti-ipc --target ${{ matrix.target }}
+      - name: Format and vet
+        if: runner.os == 'Linux'
+        working-directory: go
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::not formatted: $unformatted"
+            exit 1
+          fi
+          go vet ./...
+      - name: Tests
+        working-directory: go
+        env:
+          FERRIS_LUANTI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/release/${{ matrix.helper }}
+        run: go test ${{ runner.os == 'Linux' && '-race' || '' }} ./...
+
   # The storage tests against a real PostgreSQL (the others use SQLite).
   postgres:
     runs-on: ubuntu-latest

@@ -1,5 +1,6 @@
-# When a release is published on GitHub: check the tag, run the checks, and
-# attach the Python wheels to the release.
+# When a release is published on GitHub: check the tag, run the checks, attach
+# the Python wheels and the Go package's helper to the release, and add the tag
+# by which Go knows the version.
 #
 # Publishing to crates.io or PyPI is off unless the repository turns it on (the
 # variable PUBLISH_CRATES or PUBLISH_PYPI set to true), so that a release never
@@ -94,9 +95,57 @@ jobs:
           path: crates/ferris-luanti-python/dist/*.whl
           if-no-files-found: error
 
-  # Only once every wheel has been built and tested.
-  attach-wheels:
-    needs: wheels
+  # The program the Go package runs: one file that needs nothing installed.
+  helper:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            built: ferris-luanti-ipc
+            attached: ferris-luanti-ipc-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            built: ferris-luanti-ipc.exe
+            attached: ferris-luanti-ipc-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: C compiler for the static build
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build the helper
+        shell: bash
+        run: |
+          cargo build --release --locked -p ferris-luanti-ipc --target ${{ matrix.target }}
+          mkdir dist
+          cp target/${{ matrix.target }}/release/${{ matrix.built }} dist/${{ matrix.attached }}
+      - name: Test it with the Go package
+        working-directory: go
+        env:
+          FERRIS_LUANTI_HELPER: ${{ github.workspace }}/dist/${{ matrix.attached }}
+        run: go test ./...
+      - uses: actions/upload-artifact@v7
+        with:
+          name: helper-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Only once everything attached has been built and tested.
+  attach:
+    needs: [wheels, helper]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -107,11 +156,37 @@ jobs:
           pattern: wheel-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: helper-*
+          path: dist
+          merge-multiple: true
       - name: Attach them to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  # The Go package is in go/, so Go only sees a version tagged go/v... on the
+  # same commit. After the helper is there to download.
+  go-tag:
+    needs: attach
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the commit for Go
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          ref="tags/go/v${TAG#v}"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" >/dev/null 2>&1; then
+            echo "$ref is already there"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA"
+          fi
 
   # Off unless the repository variable PUBLISH_PYPI is "true". Needs the secret
   # PYPI_API_TOKEN (a PyPI token that may publish the project).

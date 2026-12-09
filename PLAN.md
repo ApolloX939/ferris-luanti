@@ -148,7 +148,8 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - Walks and commands run beside other requests and can be canceled. A new walk replaces the one under way; a second command waits its turn
 - **done, 2026-12-08** Python wheels (partly from alternate source)
   - The `ferris_luanti` package: a blocking `Client` and an asyncio `AsyncClient`, a method for each request, types, two example bots. CI tests it on Windows, macOS and Linux; a release attaches wheels for Windows and Linux x86_64, and uploads them to PyPI only if the repository turns that on
-- Go: helper process and Go package
+- **done, 2026-12-08** Go: helper process and Go package
+  - `ferris-luanti-ipc`, one for each bot, and the Go package in `go/` (Go 1.27): a typed method for each request and typed events and answers, checked against what Rust writes and reads. The parts of a form and unhandled protocol messages stay JSON. A release attaches the helper for Windows and Linux x86_64 and adds the `go/v...` tag
 
 ### 13. Seeing what the bot sees
 
