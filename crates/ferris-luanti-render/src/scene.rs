@@ -11,6 +11,7 @@ use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod flat;
+mod item;
 mod light;
 mod liquid;
 mod mesh;
@@ -23,6 +24,7 @@ use crate::camera::Camera;
 use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
+pub use item::Item;
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
@@ -63,6 +65,36 @@ pub enum Frame {
     Tall(u16, u16),
     /// The top left of this many frames across and down.
     Sheet(u8, u8),
+}
+
+impl Frame {
+    /// The first frame of a picture animated this way.
+    fn of(animation: TileAnimation) -> Self {
+        match animation {
+            TileAnimation::None => Self::Whole,
+            TileAnimation::VerticalFrames {
+                aspect_w, aspect_h, ..
+            } => Self::Tall(aspect_w, aspect_h),
+            TileAnimation::Sheet2d {
+                frames_w, frames_h, ..
+            } => Self::Sheet(frames_w, frames_h),
+        }
+    }
+
+    /// The width and height of this frame of a picture so large.
+    fn size(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Whole => (width, height),
+            Self::Tall(w, h) => {
+                let frame = u64::from(width) * u64::from(h) / u64::from(w.max(1));
+                (width, frame.clamp(1, u64::from(height.max(1))) as u32)
+            }
+            Self::Sheet(w, h) => (
+                (width / u32::from(w.max(1))).max(1),
+                (height / u32::from(h.max(1))).max(1),
+            ),
+        }
+    }
 }
 
 /// Faces and the textures they show.
@@ -225,18 +257,9 @@ struct Builder<'m, 'a> {
 
 impl Builder<'_, '_> {
     fn texture(&mut self, tile: &TileDef) -> usize {
-        let frame = match tile.animation {
-            TileAnimation::None => Frame::Whole,
-            TileAnimation::VerticalFrames {
-                aspect_w, aspect_h, ..
-            } => Frame::Tall(aspect_w, aspect_h),
-            TileAnimation::Sheet2d {
-                frames_w, frames_h, ..
-            } => Frame::Sheet(frames_w, frames_h),
-        };
         self.named_texture(Texture {
             name: tile.name.clone(),
-            frame,
+            frame: Frame::of(tile.animation),
         })
     }
 
@@ -329,15 +352,37 @@ impl Builder<'_, '_> {
     ) {
         let own = features.color;
         let color = (!features.palette_name.is_empty())
-            .then(|| {
-                self.palettes
-                    .entry(features.palette_name.clone())
-                    .or_insert_with(|| palette(&features.palette_name, media))
-                    .as_ref()
-                    .map(|colors| colors[usize::from(node.param2)])
-            })
+            .then(|| self.palette(&features.palette_name, media))
             .flatten()
-            .unwrap_or([own.r, own.g, own.b, own.a]);
+            .map_or([own.r, own.g, own.b, own.a], |colors| {
+                colors[usize::from(node.param2)]
+            });
+        self.node_colored(at, node, features, color, definition, media);
+    }
+
+    /// The colors of a palette, read once.
+    fn palette(
+        &mut self,
+        name: &str,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Option<&Vec<Rgba>> {
+        self.palettes
+            .entry(name.to_string())
+            .or_insert_with(|| palette(name, media))
+            .as_ref()
+    }
+
+    /// The faces of the node at `at`, its tiles without a color of their own
+    /// tinted `color`.
+    fn node_colored(
+        &mut self,
+        at: [i32; 3],
+        node: Node,
+        features: Arc<ContentFeatures>,
+        color: Rgba,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
         let here = Here {
             at,
             node,
@@ -376,11 +421,12 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The faces of one node by itself, around the origin, in its own colors
-    /// without any light or shade.
+    /// The faces of one node by itself, around the origin, without any light
+    /// or shade, in `color` or else its own colors.
     fn lone_node(
         &mut self,
         node: Node,
+        color: Option<Rgba>,
         definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
         media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Vec<Face> {
@@ -404,7 +450,12 @@ impl Builder<'_, '_> {
             palettes: std::mem::take(&mut self.palettes),
         };
         let before = alone.mesh.faces.len();
-        alone.node([0; 3], node, features, definition, media);
+        match color {
+            Some(color) => {
+                alone.node_colored([0; 3], node, features, color, definition, media);
+            }
+            None => alone.node([0; 3], node, features, definition, media),
+        }
         let faces = alone.mesh.faces.split_off(before);
         self.mesh = alone.mesh;
         self.textures = alone.textures;
@@ -461,16 +512,26 @@ pub fn of_blocks(
     light: Light,
 ) -> Mesh {
     let camera = Camera::at(V3f::default());
-    of_world(blocks, &[], &camera, definition, media, light)
+    of_world(
+        blocks,
+        &[],
+        &camera,
+        definition,
+        &mut |_| None,
+        media,
+        light,
+    )
 }
 
 /// The faces of the nodes in `blocks` and of `objects`, as [`of_blocks`]
-/// makes them. `camera` is where they are seen from, which sprites turn to.
+/// makes them. `camera` is where they are seen from, which sprites turn to,
+/// and `items` says what an item's name stands for.
 pub fn of_world(
     blocks: &[(V3s16, &MapBlock)],
     objects: &[Object<'_>],
     camera: &Camera,
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    items: &mut dyn FnMut(&str) -> Option<Item>,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     light: Light,
 ) -> Mesh {
@@ -503,7 +564,7 @@ pub fn of_world(
             built.node(at, *node, features, &mut definition, media);
         }
     }
-    built.objects(objects, camera, &mut definition, media);
+    built.objects(objects, camera, &mut definition, items, media);
     built.mesh
 }
 

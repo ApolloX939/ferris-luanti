@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ferris_luanti_proto::content::{AlphaMode, ContentFeatures};
+use ferris_luanti_proto::inventory::ItemStack;
 use ferris_luanti_proto::map::Node;
 use ferris_luanti_proto::object::{Attachment, BoneOverride, ObjectProperties, Sprite};
 use ferris_luanti_proto::wire::V3f;
 
-use super::{Builder, CORNER_UV, Face, Frame, SIDES, Texture};
+use super::{Builder, CORNER_UV, Face, Frame, Item, SIDES, Texture};
 use crate::camera::Camera;
 use crate::canvas::Vertex;
 use crate::model::{self, Model, Placing, Playing, Pose, unit};
@@ -212,6 +213,7 @@ impl Builder<'_, '_> {
         objects: &[Object<'_>],
         camera: &Camera,
         definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        items: &mut dyn FnMut(&str) -> Option<Item>,
         media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) {
         for (i, object) in objects.iter().enumerate() {
@@ -238,8 +240,7 @@ impl Builder<'_, '_> {
                 "cube" => self.object_cube(&placed),
                 "upright_sprite" => self.upright_sprite(&placed),
                 "node" => self.object_node(&placed, definition, media),
-                // not drawn yet
-                "item" | "wielditem" => {}
+                "item" | "wielditem" => self.object_item(&placed, definition, items, media),
                 _ => self.sprite(&placed, camera),
             }
         }
@@ -350,9 +351,30 @@ impl Builder<'_, '_> {
             param1,
             param2,
         };
-        let faces = self.lone_node(node, definition, media);
+        let faces = self.lone_node(node, None, definition, media);
         let own = placed.placing.scaled(three(properties.visual_size));
         self.carried(placed, &own, UNITS, faces);
+    }
+
+    fn object_item(
+        &mut self,
+        placed: &Placed<'_, '_>,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        items: &mut dyn FnMut(&str) -> Option<Item>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        let properties = placed.object.properties;
+        // older games name the item by the first texture
+        let stack = if properties.wield_item.is_empty() {
+            let name = properties.textures.first().cloned().unwrap_or_default();
+            ItemStack::new(name, 1)
+        } else {
+            ItemStack::parse(properties.wield_item.as_bytes()).unwrap_or_default()
+        };
+        let held = properties.visual == "wielditem";
+        let faces = self.item(&stack, held, definition, items, media);
+        let own = placed.placing.scaled(scale(properties));
+        self.carried(placed, &own, 1.0, faces);
     }
 
     /// Adds faces made around the origin, which are a part of an object:
@@ -527,6 +549,7 @@ mod tests {
             objects,
             &camera,
             definition,
+            &mut |_| None,
             &mut media,
             light,
         )
