@@ -9,33 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"sync"
 	"time"
 )
-
-// Options say where to join, as whom, and which helper program to run.
-type Options struct {
-	// Helper is the path of the ferris-luanti-ipc program. Empty looks for it
-	// on the PATH.
-	Helper string
-	// Server is the server's "host:port".
-	Server string
-	// Name is the player's name.
-	Name string
-	// Password is the account's password; the account is registered if the
-	// name is free.
-	Password string
-	// Stderr is where the helper's complaints go; nil is os.Stderr.
-	Stderr io.Writer
-}
-
-type loginMessage struct {
-	Server   string         `json:"server"`
-	Password string         `json:"password"`
-	Config   map[string]any `json:"config"`
-}
 
 // Client is one bot on a server. Its methods may be used from several
 // goroutines at once.
@@ -63,11 +40,7 @@ func Login(ctx context.Context, options Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	login := loginMessage{
-		Server:   options.Server,
-		Password: options.Password,
-		Config:   map[string]any{"player_name": options.Name},
-	}
+	login := options.login()
 	_, err = helper.ask(ctx, func(id uint64) any {
 		return map[string]any{"login": map[string]any{"id": id, "login": login}}
 	})

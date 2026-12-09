@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ferris_luanti::Config;
 use ferris_luanti::command::{CommandFailure, CommandInfo, CommandReply};
 use ferris_luanti::player::Player;
 use ferris_luanti::proto::content::{
@@ -18,7 +19,7 @@ use ferris_luanti::proto::map::{MapBlock, Node};
 use ferris_luanti::proto::message::{AuthMethods, ChatKind, DenyReason, Movement, ToClient};
 use ferris_luanti::proto::object::{ObjectProperties, PhysicsOverride};
 use ferris_luanti::proto::wire::{Color, V3f, V3s16};
-use ferris_luanti::reconnect::ReconnectCause;
+use ferris_luanti::reconnect::{Reconnect, ReconnectCause};
 use ferris_luanti::session::{Event, MediaSource};
 use ferris_luanti::world::ActiveObject;
 use serde::Serialize;
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::testing::{Fake, StubAuth};
 use crate::worker::tests::{ask, event, holding, joined, login};
-use crate::{MemorySettings, Request, Worker, events};
+use crate::{Login, MemorySettings, Request, Worker, events};
 
 type Samples = BTreeMap<String, Vec<Value>>;
 
@@ -589,4 +590,50 @@ fn every_request_go_sends_is_understood_and_none_is_missing() {
             "no Go method for {variant}"
         );
     }
+}
+
+/// `go/testdata/logins.json` is what the Go package sends to log in.
+#[test]
+fn every_login_go_sends_is_understood_and_no_setting_is_missing() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../go/testdata/logins.json");
+    let text = std::fs::read_to_string(file).unwrap();
+    let sent: Vec<Value> = serde_json::from_str(&text).unwrap();
+    for login in &sent {
+        let read: Result<Login, _> = serde_json::from_value(login.clone());
+        assert!(read.is_ok(), "{login}: {read:?}");
+    }
+    // one of them sets everything there is
+    let has_all = |part: &str, names: Vec<String>| {
+        let all = sent.iter().any(|login| {
+            let at = login.pointer(part).and_then(Value::as_object);
+            at.is_some_and(|at| names.iter().all(|name| at.contains_key(name)))
+        });
+        assert!(all, "no login sets all of {part:?}: {names:?}");
+    };
+    // the fields of a struct, from its source
+    let fields = |source: &str, name: &str| -> Vec<String> {
+        let body = source
+            .split(&format!("pub struct {name} {{"))
+            .nth(1)
+            .unwrap();
+        let body = body.split("\n}").next().unwrap();
+        let fields: Vec<String> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("    pub "))
+            .map(|line| line.split(':').next().unwrap().to_string())
+            .collect();
+        assert!(!fields.is_empty(), "{name}");
+        fields
+    };
+    let login = include_str!("login.rs");
+    has_all("", fields(login, "Login"));
+    has_all("/memory", fields(login, "MemorySettings"));
+    let keys = |value: Value| value.as_object().unwrap().keys().cloned().collect();
+    let config = serde_json::to_value(Config::new("bot")).unwrap();
+    has_all("/config/chat", keys(config["chat"].clone()));
+    has_all("/config", keys(config));
+    has_all(
+        "/reconnect",
+        keys(serde_json::to_value(Reconnect::new()).unwrap()),
+    );
 }

@@ -1,0 +1,5 @@
+[
+  {"server":"host:30000","password":"secret","config":{"player_name":"bot"}},
+  {"server":"host:30000","password":"secret","config":{"player_name":"bot","language":"de","intent":"LoginOnly","join_timeout":90,"remote_media":false,"media":{"Only":["a.png"]},"deliver_media":true,"validate_definitions":true,"chat":{"burst":5,"per_second":0.8,"max_queue":9},"track_map":false,"block_margin":2,"view_range":3,"formspec_version":6},"reconnect":{"server_request":true,"timed_out":true,"unexplained":true,"shutdown":true,"crash":true,"kicked":true,"server_full":true,"attempts":7,"delay":2.5,"ban_phrases":["banned"]},"memory":{"url":"sqlite:memory.db","name":"home","save_changes_every":1},"media_cache":"media","forgotten_block_contents":true},
+  {"server":"host:30000","password":"secret","config":{"player_name":"bot","join_timeout":null,"media":"None","chat":{"max_queue":null},"block_margin":null},"reconnect":{}}
+]
