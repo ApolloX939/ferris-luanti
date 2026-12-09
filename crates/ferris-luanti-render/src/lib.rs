@@ -1,6 +1,6 @@
 //! Pictures of what a [ferris-luanti](https://github.com/ApolloX939/ferris-luanti)
-//! client sees, drawn on the processor: no graphics card, and the same picture
-//! on every machine.
+//! client sees, drawn on the processor, with no graphics card.
 
 pub mod camera;
+pub mod canvas;
 pub mod image;
