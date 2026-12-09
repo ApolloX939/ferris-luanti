@@ -2,8 +2,10 @@
 //! (`content_cao.cpp`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use ferris_luanti_proto::content::AlphaMode;
+use ferris_luanti_proto::content::{AlphaMode, ContentFeatures};
+use ferris_luanti_proto::map::Node;
 use ferris_luanti_proto::object::{Attachment, BoneOverride, ObjectProperties, Sprite};
 use ferris_luanti_proto::wire::V3f;
 
@@ -209,7 +211,7 @@ impl Builder<'_, '_> {
         &mut self,
         objects: &[Object<'_>],
         camera: &Camera,
-        models: &mut Models,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
         media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) {
         for (i, object) in objects.iter().enumerate() {
@@ -217,7 +219,7 @@ impl Builder<'_, '_> {
             if !properties.is_visible || hidden(objects, i, 0) {
                 continue;
             }
-            let placing = Self::placing(objects, i, models, media, 0);
+            let placing = Self::placing(objects, i, &mut self.models, media, 0);
             let at = placing.moved.map(|v| v / UNITS);
             let light = self.object_light(properties, at);
             let placed = Placed {
@@ -227,14 +229,17 @@ impl Builder<'_, '_> {
             };
             match properties.visual.as_str() {
                 "mesh" => {
-                    if let Some(model) = model(models, &properties.mesh, media) {
+                    let mut models = std::mem::take(&mut self.models);
+                    if let Some(model) = model(&mut models, &properties.mesh, media) {
                         self.object_model(&placed, model);
                     }
+                    self.models = models;
                 }
                 "cube" => self.object_cube(&placed),
                 "upright_sprite" => self.upright_sprite(&placed),
+                "node" => self.object_node(&placed, definition, media),
                 // not drawn yet
-                "node" | "item" | "wielditem" => {}
+                "item" | "wielditem" => {}
                 _ => self.sprite(&placed, camera),
             }
         }
@@ -332,6 +337,59 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn object_node(
+        &mut self,
+        placed: &Placed<'_, '_>,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        let properties = placed.object.properties;
+        let (content, param1, param2) = properties.node;
+        let node = Node {
+            content,
+            param1,
+            param2,
+        };
+        let faces = self.lone_node(node, definition, media);
+        let own = placed.placing.scaled(three(properties.visual_size));
+        self.carried(placed, &own, UNITS, faces);
+    }
+
+    /// Adds faces made around the origin, which are a part of an object:
+    /// `own` puts them in the world after they are made `size` times as large,
+    /// and the object's light falls on them.
+    fn carried(&mut self, placed: &Placed<'_, '_>, own: &Placing, size: f32, faces: Vec<Face>) {
+        let properties = placed.object.properties;
+        let Some(left) = self.model_faces.checked_sub(faces.len()) else {
+            return;
+        };
+        self.model_faces = left;
+        for mut face in faces {
+            let [a, b, c, _] = face.corners.map(|c| three(c.position));
+            let (one, two): ([f32; 3], [f32; 3]) = (
+                std::array::from_fn(|i| b[i] - a[i]),
+                std::array::from_fn(|i| c[i] - a[i]),
+            );
+            let normal = own.direction([
+                one[1] * two[2] - one[2] * two[1],
+                one[2] * two[0] - one[0] * two[2],
+                one[0] * two[1] - one[1] * two[0],
+            ]);
+            let light = self.lighter.object_color(
+                placed.light,
+                properties.glow,
+                properties.shaded,
+                unit(normal),
+            );
+            for corner in &mut face.corners {
+                let [x, y, z] = placed.point(own, three(corner.position).map(|v| v * size));
+                corner.position = V3f { x, y, z };
+                corner.color = std::array::from_fn(|i| corner.color[i] * light[i]);
+            }
+            self.mesh.faces.push(face);
+        }
+    }
+
     fn object_cube(&mut self, placed: &Placed<'_, '_>) {
         let properties = placed.object.properties;
         let own = placed.placing.scaled(three(properties.visual_size));
@@ -426,7 +484,7 @@ mod tests {
     use ferris_luanti_proto::object::{BoneProperty, TrackId};
 
     use super::super::testing::{corners, faces};
-    use super::super::tests::at;
+    use super::super::tests::{STONE, at, definition};
     use super::super::{Face, Light, Mesh, of_world};
     use super::*;
     use crate::camera::Camera;
@@ -464,12 +522,11 @@ mod tests {
             ..Node::new(CONTENT_AIR)
         });
         let camera = Camera::at(v(0.0, 0.0, -5.0));
-        let lookup = |_| None;
         of_world(
             &[(at(0, 0, 0), &block)],
             objects,
             &camera,
-            lookup,
+            definition,
             &mut media,
             light,
         )
@@ -756,5 +813,37 @@ mod tests {
         // a glow below none takes no notice of the map
         properties.glow = -1;
         assert_eq!(bright(&properties, 0x00), 1.0);
+    }
+
+    fn falling(content: u16) -> ObjectProperties {
+        ObjectProperties {
+            visual: "node".into(),
+            node: (content, 0, 0),
+            ..ObjectProperties::default()
+        }
+    }
+
+    #[test]
+    fn a_falling_node_is_drawn_as_its_node() {
+        let mut properties = falling(STONE);
+        properties.visual_size = v(2.0, 2.0, 2.0);
+        let mesh = mesh_of(&[object(&properties, v(2.0, 3.0, 4.0))]);
+        assert_eq!(mesh.faces.len(), 6);
+        assert!(has(&mesh, [3.0, 4.0, 5.0]) && has(&mesh, [1.0, 2.0, 3.0]));
+        assert_eq!(faces(&mesh, "stone_").count(), 6);
+    }
+
+    #[test]
+    fn a_falling_node_turns_and_is_shaded_as_it_stands() {
+        let properties = falling(STONE);
+        let mut one = object(&properties, v(0.0, 0.0, 0.0));
+        one.rotation = v(0.0, 90.0, 0.0);
+        let mesh = mesh_of(&[one]);
+        let east = faces(&mesh, "stone_east").next().unwrap();
+        // what faced +x now faces +z, and is shaded for that
+        assert!(corners(east).iter().all(|c| (c[2] - 0.5).abs() < 0.001));
+        assert!((east.corners[0].color[0] - 0.836_66).abs() < 0.001);
+        let top = faces(&mesh, "stone_top").next().unwrap();
+        assert_eq!(top.corners[0].color, [1.0; 3]);
     }
 }

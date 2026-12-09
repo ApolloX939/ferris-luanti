@@ -162,11 +162,21 @@ fn palette(name: &str, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option
 /// The map blocks, looked up node by node.
 struct Map<'a> {
     blocks: HashMap<V3s16, &'a MapBlock>,
+    /// A node to be drawn on its own: it is at the origin with air around it,
+    /// and the blocks are not looked at.
+    alone: Option<Node>,
 }
 
 impl Map<'_> {
     /// The node at a node position, if its block is there.
     fn node(&self, p: [i32; 3]) -> Option<Node> {
+        if let Some(node) = self.alone {
+            return Some(if p == [0; 3] {
+                node
+            } else {
+                Node::new(CONTENT_AIR)
+            });
+        }
         let [x, y, z] = p.map(|c| i16::try_from(c.div_euclid(16)));
         let block = self.blocks.get(&V3s16 {
             x: x.ok()?,
@@ -208,6 +218,9 @@ struct Builder<'m, 'a> {
     lighter: Lighter,
     /// How many more faces models may make.
     model_faces: usize,
+    models: objects::Models,
+    /// The palettes read so far, by name.
+    palettes: HashMap<String, Option<Vec<Rgba>>>,
 }
 
 impl Builder<'_, '_> {
@@ -305,6 +318,101 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The faces of the node at `at`.
+    fn node(
+        &mut self,
+        at: [i32; 3],
+        node: Node,
+        features: Arc<ContentFeatures>,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        let own = features.color;
+        let color = (!features.palette_name.is_empty())
+            .then(|| {
+                self.palettes
+                    .entry(features.palette_name.clone())
+                    .or_insert_with(|| palette(&features.palette_name, media))
+                    .as_ref()
+                    .map(|colors| colors[usize::from(node.param2)])
+            })
+            .flatten()
+            .unwrap_or([own.r, own.g, own.b, own.a]);
+        let here = Here {
+            at,
+            node,
+            features,
+            color,
+        };
+        let map = self.map;
+        match here.features.draw_type {
+            DrawType::Normal => self.cube(&here, map, definition),
+            DrawType::Nodebox => self.node_box(&here, map, definition),
+            DrawType::Allfaces | DrawType::AllfacesOptional => self.all_faces(&here),
+            // connected glass is off in Luanti unless a player turns it on
+            DrawType::Glasslike | DrawType::GlasslikeFramedOptional => self.glass(&here, map),
+            DrawType::Liquid => self.still_liquid(&here, map, definition),
+            DrawType::FlowingLiquid => self.flowing_liquid(&here, map, definition),
+            DrawType::GlasslikeFramed => self.framed_glass(&here, map),
+            DrawType::Fencelike => self.fence(&here, map, definition),
+            DrawType::Plantlike => self.plantlike(&here),
+            DrawType::PlantlikeRooted => {
+                self.cube(&here, map, definition);
+                self.rooted(&here);
+            }
+            DrawType::Torchlike => self.torch(&here),
+            DrawType::Signlike => self.sign(&here),
+            DrawType::Firelike => self.fire(&here, map),
+            DrawType::Raillike => self.rail(&here, map, definition),
+            DrawType::Mesh => {
+                // the models are set aside while one of them is being drawn
+                let mut models = std::mem::take(&mut self.models);
+                if let Some(model) = objects::model(&mut models, &here.features.mesh, media) {
+                    self.model(&here, model);
+                }
+                self.models = models;
+            }
+            _ => {}
+        }
+    }
+
+    /// The faces of one node by itself, around the origin, in its own colors
+    /// without any light or shade.
+    fn lone_node(
+        &mut self,
+        node: Node,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Vec<Face> {
+        if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
+            return Vec::new();
+        }
+        let Some(features) = definition(node.content) else {
+            return Vec::new();
+        };
+        let map = Map {
+            blocks: HashMap::new(),
+            alone: Some(node),
+        };
+        let mut alone = Builder {
+            mesh: std::mem::take(&mut self.mesh),
+            textures: std::mem::take(&mut self.textures),
+            map: &map,
+            lighter: Lighter::unshaded(),
+            model_faces: self.model_faces,
+            models: std::mem::take(&mut self.models),
+            palettes: std::mem::take(&mut self.palettes),
+        };
+        let before = alone.mesh.faces.len();
+        alone.node([0; 3], node, features, definition, media);
+        let faces = alone.mesh.faces.split_off(before);
+        self.mesh = alone.mesh;
+        self.textures = alone.textures;
+        self.models = alone.models;
+        self.palettes = alone.palettes;
+        faces
+    }
+
     /// A solid cube, leaving out the sides that cannot be seen.
     fn cube(
         &mut self,
@@ -368,6 +476,7 @@ pub fn of_world(
 ) -> Mesh {
     let map = Map {
         blocks: blocks.iter().copied().collect(),
+        alone: None,
     };
     let mut built = Builder {
         mesh: Mesh::default(),
@@ -375,9 +484,9 @@ pub fn of_world(
         map: &map,
         lighter: Lighter::new(light, blocks, &mut definition),
         model_faces: mesh::MAX_MODEL_FACES,
+        models: objects::Models::new(),
+        palettes: HashMap::new(),
     };
-    let mut models = objects::Models::new();
-    let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
         for (index, node) in block.nodes().iter().enumerate() {
             if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
@@ -386,62 +495,15 @@ pub fn of_world(
             let Some(features) = definition(node.content) else {
                 continue;
             };
-            let color = (!features.palette_name.is_empty())
-                .then(|| {
-                    palettes
-                        .entry(features.palette_name.clone())
-                        .or_insert_with(|| palette(&features.palette_name, media))
-                        .as_ref()
-                        .map(|colors| colors[usize::from(node.param2)])
-                })
-                .flatten()
-                .unwrap_or([
-                    features.color.r,
-                    features.color.g,
-                    features.color.b,
-                    features.color.a,
-                ]);
-            let here = Here {
-                at: [
-                    i32::from(position.x) * 16 + (index % 16) as i32,
-                    i32::from(position.y) * 16 + (index / 16 % 16) as i32,
-                    i32::from(position.z) * 16 + (index / 256) as i32,
-                ],
-                node: *node,
-                features,
-                color,
-            };
-            match here.features.draw_type {
-                DrawType::Normal => built.cube(&here, &map, &mut definition),
-                DrawType::Nodebox => built.node_box(&here, &map, &mut definition),
-                DrawType::Allfaces | DrawType::AllfacesOptional => built.all_faces(&here),
-                // connected glass is off in Luanti unless a player turns it on
-                DrawType::Glasslike | DrawType::GlasslikeFramedOptional => {
-                    built.glass(&here, &map);
-                }
-                DrawType::Liquid => built.still_liquid(&here, &map, &mut definition),
-                DrawType::FlowingLiquid => built.flowing_liquid(&here, &map, &mut definition),
-                DrawType::GlasslikeFramed => built.framed_glass(&here, &map),
-                DrawType::Fencelike => built.fence(&here, &map, &mut definition),
-                DrawType::Plantlike => built.plantlike(&here),
-                DrawType::PlantlikeRooted => {
-                    built.cube(&here, &map, &mut definition);
-                    built.rooted(&here);
-                }
-                DrawType::Torchlike => built.torch(&here),
-                DrawType::Signlike => built.sign(&here),
-                DrawType::Firelike => built.fire(&here, &map),
-                DrawType::Raillike => built.rail(&here, &map, &mut definition),
-                DrawType::Mesh => {
-                    if let Some(model) = objects::model(&mut models, &here.features.mesh, media) {
-                        built.model(&here, model);
-                    }
-                }
-                _ => {}
-            }
+            let at = [
+                i32::from(position.x) * 16 + (index % 16) as i32,
+                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
+                i32::from(position.z) * 16 + (index / 256) as i32,
+            ];
+            built.node(at, *node, features, &mut definition, media);
         }
     }
-    built.objects(objects, camera, &mut models, media);
+    built.objects(objects, camera, &mut definition, media);
     built.mesh
 }
 

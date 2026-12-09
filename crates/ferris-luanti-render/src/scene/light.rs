@@ -166,6 +166,8 @@ pub(super) struct Lighter {
     kinds: HashMap<u16, Kind>,
     /// The node whose corners were last worked out, and what they were.
     frame: Option<([i32; 3], Frame)>,
+    /// Whether faces are darkened for the way they point.
+    shades: bool,
 }
 
 /// The brightness Luanti's client gives each light level unless the server
@@ -229,6 +231,18 @@ impl Lighter {
             server,
             kinds,
             frame: None,
+            shades: true,
+        }
+    }
+
+    /// Gives faces nothing but their tile's color, for a node that will be lit
+    /// as the object it is.
+    pub(super) fn unshaded() -> Self {
+        Self {
+            server: None,
+            kinds: HashMap::new(),
+            frame: None,
+            shades: false,
         }
     }
 
@@ -439,7 +453,7 @@ impl Lighter {
     ) -> [f32; 3] {
         let shade = match lit.normal(corner) {
             // a light source is the same on every side
-            Some(normal) if source == 0 => shading(normal),
+            Some(normal) if self.shades && source == 0 => shading(normal),
             _ => 1.0,
         };
         let tint: [f32; 3] = std::array::from_fn(|c| f32::from(tile[c]) / 255.0 * shade);
