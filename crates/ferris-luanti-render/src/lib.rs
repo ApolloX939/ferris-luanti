@@ -3,6 +3,8 @@
 
 pub mod camera;
 pub mod canvas;
+mod color;
 pub mod image;
 pub mod picture;
 pub mod scene;
+pub mod texture;

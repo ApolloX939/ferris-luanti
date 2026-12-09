@@ -4,10 +4,12 @@ use crate::camera::Camera;
 use crate::canvas::Canvas;
 use crate::image::{Image, Rgba};
 use crate::scene::Mesh;
+use crate::texture;
 
 /// Draws `mesh` as `camera` sees it, over the color `sky`. `media` gives the
-/// file of a texture name; a texture it does not give, or that cannot be
-/// read, is drawn as a magenta and black checker.
+/// file of an image name, from which the textures are made
+/// ([`texture::make`]); an image it does not give, or that cannot be read, is
+/// drawn as a magenta and black checker.
 pub fn take(
     mesh: &Mesh,
     camera: &Camera,
@@ -19,11 +21,7 @@ pub fn take(
     let textures: Vec<Image> = mesh
         .textures
         .iter()
-        .map(|name| {
-            media(name)
-                .and_then(|file| Image::from_png(&file).ok())
-                .unwrap_or_else(missing)
-        })
+        .map(|name| texture::make(name, &mut media).unwrap_or_else(texture::missing))
         .collect();
     let mut canvas = Canvas::new(camera, width, height, sky);
     for face in &mesh.faces {
@@ -35,14 +33,6 @@ pub fn take(
         canvas.triangle([a, c, d], texture, face.backface_culling);
     }
     canvas.into_image()
-}
-
-/// What stands in for a texture there is no file of.
-fn missing() -> Image {
-    let mut image = Image::new(2, 2, [255, 0, 255, 255]);
-    image.set_pixel(1, 0, [0, 0, 0, 255]);
-    image.set_pixel(0, 1, [0, 0, 0, 255]);
-    image
 }
 
 #[cfg(test)]
