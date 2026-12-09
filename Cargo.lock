@@ -368,6 +368,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferris-luanti-render"
+version = "0.1.0"
+dependencies = [
+ "ferris-luanti-proto",
+]
+
+[[package]]
 name = "ferris-luanti-session"
 version = "0.1.0"
 dependencies = [

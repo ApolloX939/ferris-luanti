@@ -1,0 +1,17 @@
+[package]
+name = "ferris-luanti-render"
+description = "Pictures of what a ferris-luanti client sees, drawn on the processor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+ferris-luanti-proto.workspace = true
+
+[lints]
+workspace = true
