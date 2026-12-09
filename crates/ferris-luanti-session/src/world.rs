@@ -257,13 +257,13 @@ fn rotate(r: &[[f32; 3]; 3], v: V3f) -> V3f {
 
 /// How an object's own rotation (pitch, yaw, roll in degrees, as in
 /// `ActiveObject::rotation`) turns things: `setPitchYawRollRad` in Luanti's
-/// `util/numeric.cpp`. The rows are what its matrix's elements 0, 4, 8; 1, 5,
+/// `util/numeric.cpp`, which client and server give the angles negated. The rows are what its matrix's elements 0, 4, 8; 1, 5,
 /// 9 and 2, 6, 10 make.
 fn pitch_yaw_roll(rotation: V3f) -> [[f32; 3]; 3] {
     let (a1, a2, a3) = (
-        f64::from(rotation.z.to_radians()),
-        f64::from(rotation.x.to_radians()),
-        f64::from(rotation.y.to_radians()),
+        f64::from(-rotation.z.to_radians()),
+        f64::from(-rotation.x.to_radians()),
+        f64::from(-rotation.y.to_radians()),
     );
     let (c1, s1, c2, s2, c3, s3) = (a1.cos(), a1.sin(), a2.cos(), a2.sin(), a3.cos(), a3.sin());
     let m = |v: f64| v as f32;
@@ -701,13 +701,21 @@ mod tests {
         assert!(near(w.position_of(2).unwrap(), 10.0, 6.0, 1.0));
         // unattached objects are where they say
         assert!(near(w.position_of(1).unwrap(), 10.0, 5.0, 0.0));
-        // a quarter turn about the vertical axis sends +z to +x
+        // yaw 90 faces -x, and what is in front goes with it
         w.object_mut(1).unwrap().rotation.y = 90.0;
         assert!(
-            near(w.position_of(2).unwrap(), 11.0, 6.0, 0.0),
+            near(w.position_of(2).unwrap(), 9.0, 6.0, 0.0),
             "{:?}",
             w.position_of(2)
         );
+        // pitch and roll are turned the same way round as yaw
+        w.object_mut(1).unwrap().rotation = V3f {
+            x: 90.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let at = w.position_of(2).unwrap();
+        assert!(near(at, 10.0, 6.0, -1.0), "{at:?}");
     }
 
     #[test]
