@@ -185,6 +185,10 @@ func call(t *testing.T, c *Client) {
 	got(c.FindRememberedItems(ctx, "a:b"))
 	got(c.MediaNames(ctx))
 	got(c.Media(ctx, "a.png"))
+	check(c.Screenshot(ctx, "view.png", ScreenshotOptions{}))
+	check(c.Screenshot(ctx, "view.png", ScreenshotOptions{
+		ThirdPerson: true, FullBright: true, HideHUD: true, Width: 64, Height: 48,
+	}))
 	got(c.CancelAll(ctx))
 }
 

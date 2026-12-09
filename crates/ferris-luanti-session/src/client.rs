@@ -31,6 +31,7 @@ pub mod actions;
 pub mod commands;
 
 use ferris_luanti_proto::message::DenyReason;
+use ferris_luanti_proto::object::TrackId;
 use tokio::net::ToSocketAddrs;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -476,6 +477,29 @@ impl<A: AuthProvider> Client<A> {
     /// The handshake session.
     pub fn session(&self) -> &Session<A> {
         &self.session
+    }
+
+    /// The time of day now: [`Session::time_of_day`].
+    pub fn time_of_day(&self) -> Option<u16> {
+        self.session.time_of_day(self.start.elapsed())
+    }
+
+    /// How bright sunlight is now, 0 to 1000: [`Session::day_night_ratio`].
+    pub fn day_night_ratio(&self) -> u16 {
+        self.session.day_night_ratio(self.start.elapsed())
+    }
+
+    /// How many frames an object's animation has gone by since it was set:
+    /// [`Session::animation_progress`].
+    pub fn animation_progress(&self, id: u16, track: &TrackId) -> Option<f32> {
+        self.session
+            .animation_progress(id, track, self.start.elapsed())
+    }
+
+    /// The lines of chat Luanti would still have on the screen:
+    /// [`Hud::chat`](crate::hud::Hud::chat).
+    pub fn recent_chat(&self) -> impl Iterator<Item = &str> {
+        self.session.hud().chat(self.start.elapsed())
     }
 
     /// The transport.

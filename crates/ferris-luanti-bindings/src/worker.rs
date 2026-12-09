@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ferris_luanti::client::actions::ActionError;
+use ferris_luanti::screenshot::Options;
 use ferris_luanti::session::{AuthProvider, Event};
 use ferris_luanti::srp::SrpLogin;
 use ferris_luanti::{Client, ClientError};
@@ -560,6 +561,19 @@ async fn perform<A: AuthProvider>(
             remember::needed(memory)?.read(client, request).await
         }
         request @ (Request::MediaNames | Request::Media { .. }) => media.read(request),
+        Request::Screenshot {
+            path,
+            view,
+            light,
+            hud,
+            width,
+            height,
+        } => {
+            let mut options = Options::default();
+            (options.view, options.light, options.hud) = (view, light, hud);
+            (options.width, options.height) = (width, height);
+            media.screenshot(client, &path, &options)
+        }
         // handled by the loop, which has to end
         Request::Disconnect => Err(Failure::Closed),
         other => reads::read(client, other),

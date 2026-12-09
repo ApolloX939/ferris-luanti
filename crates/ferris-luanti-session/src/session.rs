@@ -38,7 +38,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::daylight::Daylight;
 use crate::physics::{self, Body, Params, WalkInput};
+use crate::playback::Playback;
 use crate::reconnect::ReconnectCause;
 use ferris_luanti_proto::content::ToolCapabilities;
 use ferris_luanti_proto::content::{ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions};
@@ -47,11 +49,11 @@ use ferris_luanti_proto::formspec::{Form, Formspec, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
 use ferris_luanti_proto::map::{MapBlock, Node, block_pos_of};
 use ferris_luanti_proto::message::{
-    AuthMethods, BS, ChatKind, DenyReason, InteractAction, LATEST_PROTOCOL_VERSION,
+    AuthMethods, BS, ChatKind, DenyReason, InteractAction, LATEST_PROTOCOL_VERSION, Lighting,
     MediaAnnouncement, PROTOCOL_VERSION_MIN, PlayerListKind, PlayerPos, PointedThing,
     SERIALIZATION_VERSION, ToClient, ToServer,
 };
-use ferris_luanti_proto::object::{ObjectCommand, ObjectInit};
+use ferris_luanti_proto::object::{ObjectCommand, ObjectInit, TrackId};
 use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
 
 use crate::media_cache::{MediaCache, sha1_of};
@@ -997,6 +999,12 @@ pub struct Session<A> {
     join_deadline: Option<Duration>,
     chat: ChatState,
     world: World,
+    daylight: Daylight,
+    hud: crate::hud::Hud,
+    /// How far the camera is from the eyes, in nodes: in the first-person
+    /// view and in the third-person one.
+    eye_offsets: [V3f; 2],
+    playback: Playback,
     /// Blocks received and not yet acknowledged to the server.
     block_acks: Vec<V3s16>,
     player: Player,
@@ -1090,6 +1098,10 @@ impl<A: AuthProvider> Session<A> {
             content: Content::default(),
             join_deadline: None,
             world: World::new(),
+            daylight: Daylight::default(),
+            hud: crate::hud::Hud::default(),
+            eye_offsets: [V3f::default(); 2],
+            playback: Playback::default(),
             block_acks: Vec::new(),
             inventory: Inventory::new(),
             detached: BTreeMap::new(),
@@ -1484,6 +1496,61 @@ impl<A: AuthProvider> Session<A> {
     /// it: the server's answer does, so wait for the next event.
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
+    }
+
+    /// The time of day at `now`, from 0 (midnight) through 12000 (noon) to
+    /// 23999, or `None` until the server has said.
+    pub fn time_of_day(&self, now: Duration) -> Option<u16> {
+        self.daylight.time_of_day(now)
+    }
+
+    /// How bright sunlight is at `now`, from 0 to 1000, as Luanti's client
+    /// works it out: from the time of day, unless a mod has fixed it. It is
+    /// 1000, daylight, until the server has said anything.
+    pub fn day_night_ratio(&self, now: Duration) -> u16 {
+        self.daylight.day_night_ratio(now)
+    }
+
+    /// The name the player joins with, [`Config::player_name`].
+    pub fn player_name(&self) -> &str {
+        &self.config.player_name
+    }
+
+    /// What the server has put on the player's screen.
+    pub fn hud(&self) -> &crate::hud::Hud {
+        &self.hud
+    }
+
+    /// Where the player sees from, in nodes: its eyes, moved by the offset
+    /// the server has set for the first-person view, or with `third_person`
+    /// by the one for the third-person view, which the camera then moves back
+    /// from. `None` before the server has placed the player.
+    pub fn camera_position(&self, third_person: bool) -> Option<V3f> {
+        let feet = self.player.position()?;
+        let offset = self.eye_offsets[usize::from(third_person)];
+        let (sin, cos) = self.player.yaw().to_radians().sin_cos();
+        Some(V3f {
+            x: feet.x + offset.x * cos - offset.z * sin,
+            y: feet.y + self.eye_height() + offset.y,
+            z: feet.z + offset.x * sin + offset.z * cos,
+        })
+    }
+
+    /// How the server wants the view lit, [`Lighting::default`] until it
+    /// says.
+    pub fn lighting(&self) -> &Lighting {
+        &self.daylight.lighting
+    }
+
+    /// How many frames an object's animation has gone by at `now` since it
+    /// was set: more than none, or less when it plays backwards. `None` if
+    /// the object has no such track playing. Where that leaves it depends on
+    /// the frame it started at ([`Animation::current_frame`]) and on how
+    /// long its mesh is.
+    ///
+    /// [`Animation::current_frame`]: ferris_luanti_proto::object::Animation::current_frame
+    pub fn animation_progress(&self, id: u16, track: &TrackId, now: Duration) -> Option<f32> {
+        self.playback.gone(id, track, now)
     }
 
     /// How many hotbar slots there are: the size the server set
@@ -2477,7 +2544,7 @@ impl<A: AuthProvider> Session<A> {
             return Ok(());
         }
         let before = self.progress();
-        let result = self.dispatch(payload);
+        let result = self.dispatch(payload, now);
         if std::mem::take(&mut self.logged_in)
             && self
                 .server_protocol
@@ -2491,7 +2558,7 @@ impl<A: AuthProvider> Session<A> {
         result
     }
 
-    fn dispatch(&mut self, payload: &[u8]) -> Result<(), SessionError> {
+    fn dispatch(&mut self, payload: &[u8], now: Duration) -> Result<(), SessionError> {
         // before the hello, nothing depends on the version
         let protocol = self.server_protocol.unwrap_or(LATEST_PROTOCOL_VERSION);
         let message = ToClient::decode_for(payload, protocol)?;
@@ -2499,6 +2566,8 @@ impl<A: AuthProvider> Session<A> {
             // kept for [`Session::walk`]; the message still goes on as usual
             self.player.set_movement(*movement);
         }
+        // kept for screenshots and the like; also passed on as usual
+        self.daylight.follow(&message, now);
         match (self.state, message) {
             (
                 _,
@@ -2566,6 +2635,7 @@ impl<A: AuthProvider> Session<A> {
                     timestamp,
                 },
             ) => {
+                self.hud.hear(kind, &sender, &message, now);
                 self.events.push_back(Event::Chat {
                     kind,
                     sender,
@@ -2595,6 +2665,14 @@ impl<A: AuthProvider> Session<A> {
                     position,
                     pitch,
                     yaw,
+                });
+                Ok(())
+            }
+            (State::Joining | State::Ready, ToClient::EyeOffset { first, third, .. }) => {
+                self.eye_offsets = [first, third].map(|offset| V3f {
+                    x: offset.x / BS,
+                    y: offset.y / BS,
+                    z: offset.z / BS,
                 });
                 Ok(())
             }
@@ -2647,7 +2725,21 @@ impl<A: AuthProvider> Session<A> {
                     .push_back(Event::DetachedInventoryChanged { name });
                 Ok(())
             }
+            (
+                State::Joining | State::Ready,
+                message @ (ToClient::HudAdd { .. }
+                | ToClient::HudRemove { .. }
+                | ToClient::HudChange { .. }
+                | ToClient::HudSetFlags { .. }),
+            ) => {
+                self.hud.handle(&message);
+                Ok(())
+            }
             (State::Joining | State::Ready, ToClient::HudSetParam { param, value }) => {
+                self.hud.handle(&ToClient::HudSetParam {
+                    param,
+                    value: value.clone(),
+                });
                 // only the hotbar size is used: four bytes, a big-endian
                 // number from 1 to 32 (`handleCommand_HudSetParam`)
                 if param == ferris_luanti_proto::message::HUD_PARAM_HOTBAR_ITEMCOUNT
@@ -2747,6 +2839,7 @@ impl<A: AuthProvider> Session<A> {
             (State::Joining | State::Ready, ToClient::ActiveObjectRemoveAdd { removed, added }) => {
                 if self.config.track_map {
                     for id in removed {
+                        self.playback.forget(id);
                         if self.world.remove_object(id) {
                             self.events.push_back(Event::ObjectRemoved { id });
                         }
@@ -2758,6 +2851,7 @@ impl<A: AuthProvider> Session<A> {
                             Ok(init) => (ActiveObject::from_init(added.id, &init), init.messages),
                             Err(_) => (ActiveObject::unknown(added.id), Vec::new()),
                         };
+                        self.playback.forget(added.id);
                         // messages that come with the object may place it
                         for m in &messages {
                             match ObjectCommand::decode(m) {
@@ -2765,6 +2859,7 @@ impl<A: AuthProvider> Session<A> {
                                     object.apply_position(&update)
                                 }
                                 Ok(command) => {
+                                    self.playback.follow(added.id, &command, now);
                                     object.apply(command);
                                 }
                                 Err(_) => {}
@@ -2793,6 +2888,7 @@ impl<A: AuthProvider> Session<A> {
                                 }
                             }
                             Ok(command) => {
+                                self.playback.follow(m.id, &command, now);
                                 if self.world.apply_to_object(m.id, command) {
                                     self.events.push_back(Event::ObjectChanged { id: m.id });
                                 }
@@ -3858,6 +3954,66 @@ mod tests {
 
     fn command_of(o: &Outgoing) -> u16 {
         u16::from_be_bytes([o.payload[0], o.payload[1]])
+    }
+
+    #[test]
+    fn the_time_of_day_runs_on_at_the_servers_speed() {
+        let mut s = ready();
+        assert_eq!(s.time_of_day(ms(10)), None);
+        // nothing known yet: daylight, as Luanti's client starts out
+        assert_eq!(s.day_night_ratio(ms(10)), 1000);
+
+        // 72 game seconds a second is 20 of the day's 24000 steps a second
+        let message = ToClient::TimeOfDay {
+            time: 23_900,
+            speed: 72.0,
+        };
+        feed(&mut s, &message.encode().unwrap());
+        assert_eq!(s.time_of_day(ms(10)), Some(23_900));
+        assert_eq!(s.time_of_day(ms(2_010)), Some(23_940));
+        assert_eq!(s.time_of_day(ms(10_010)), Some(100));
+    }
+
+    #[test]
+    fn sunlight_follows_the_time_of_day_until_the_server_overrides_it() {
+        let mut s = ready();
+        for (time, ratio) in [(0, 175), (5_250, 425), (12_000, 1000), (19_000, 300)] {
+            let message = ToClient::TimeOfDay { time, speed: 0.0 };
+            feed(&mut s, &message.encode().unwrap());
+            assert_eq!(s.day_night_ratio(ms(60_000)), ratio, "at {time}");
+        }
+
+        let half = ToClient::DayNightOverride {
+            enabled: true,
+            ratio: 0x8000,
+        };
+        feed(&mut s, &half.encode().unwrap());
+        assert_eq!(s.day_night_ratio(ms(60_000)), 500);
+
+        let off = ToClient::DayNightOverride {
+            enabled: false,
+            ratio: 0,
+        };
+        feed(&mut s, &off.encode().unwrap());
+        assert_eq!(s.day_night_ratio(ms(60_000)), 300);
+    }
+
+    #[test]
+    fn the_lighting_the_server_sets_is_kept_and_passed_on() {
+        let mut s = ready();
+        assert_eq!(*s.lighting(), Lighting::default());
+        while s.poll_event().is_some() {}
+
+        let lighting = Lighting {
+            ambient_occlusion_gamma: 2.5,
+            ..Lighting::default()
+        };
+        feed(&mut s, &ToClient::Lighting(lighting).encode().unwrap());
+        assert_eq!(*s.lighting(), lighting);
+        assert_eq!(
+            s.poll_event(),
+            Some(Event::Message(ToClient::Lighting(lighting)))
+        );
     }
 
     #[test]
@@ -5692,6 +5848,85 @@ EndInventory
     }
 
     #[test]
+    fn the_servers_hud_is_kept() {
+        use ferris_luanti_proto::hud::{HUD_FLAG_CROSSHAIR, HudChange, HudElement, HudKind};
+        let mut s = ready();
+        events(&mut s);
+        let element = HudElement {
+            kind: HudKind::Statbar,
+            text: "heart.png".into(),
+            number: 20,
+            ..HudElement::default()
+        };
+        for message in [
+            ToClient::HudAdd { id: 1, element },
+            ToClient::HudChange {
+                id: 1,
+                change: HudChange::Number(14),
+            },
+            ToClient::HudSetFlags {
+                flags: 0,
+                mask: HUD_FLAG_CROSSHAIR,
+            },
+            ToClient::HudSetParam {
+                param: 2,
+                value: b"slots.png".to_vec(),
+            },
+        ] {
+            feed(&mut s, &message.encode().unwrap());
+        }
+        let hud = s.hud();
+        assert_eq!(hud.elements()[&1].number, 14);
+        assert!(!hud.shows(HUD_FLAG_CROSSHAIR));
+        assert_eq!(hud.hotbar_image(), "slots.png");
+        feed(&mut s, &ToClient::HudRemove { id: 1 }.encode().unwrap());
+        assert!(s.hud().elements().is_empty());
+        let said = ToClient::ChatMessage {
+            kind: ChatKind::Raw,
+            sender: String::new(),
+            message: "<ada> hi".into(),
+            timestamp: 0,
+        };
+        feed(&mut s, &said.encode().unwrap());
+        // `feed` stamps what it gives with some early time
+        assert_eq!(
+            s.hud().chat(Duration::ZERO).collect::<Vec<_>>(),
+            ["<ada> hi"]
+        );
+    }
+
+    #[test]
+    fn the_camera_is_at_the_eyes_moved_by_the_servers_offsets() {
+        let mut s = ready();
+        assert_eq!(s.camera_position(false), None);
+        let v = |x, y, z| V3f { x, y, z };
+        let placed = ToClient::MovePlayer {
+            position: v(100.0, 20.0, 30.0),
+            pitch: 0.0,
+            yaw: 90.0,
+        };
+        feed(&mut s, &placed.encode().unwrap());
+        let close = |a: Option<V3f>, b: V3f| {
+            let a = a.unwrap();
+            (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4 && (a.z - b.z).abs() < 1e-4
+        };
+        // the feet are at 10, 2, 3 nodes
+        let eyes = v(10.0, 2.0 + s.eye_height(), 3.0);
+        assert!(close(s.camera_position(false), eyes));
+        let moved = ToClient::EyeOffset {
+            first: v(10.0, 5.0, 0.0),
+            third: v(0.0, 0.0, 20.0),
+            third_front: v(0.0, 0.0, 0.0),
+        };
+        feed(&mut s, &moved.encode().unwrap());
+        // facing 90 degrees, to the right is +z and ahead is -x
+        let first = v(eyes.x, eyes.y + 0.5, eyes.z + 1.0);
+        assert!(close(s.camera_position(false), first), "{first:?}");
+        let third = v(eyes.x - 2.0, eyes.y, eyes.z);
+        assert!(close(s.camera_position(true), third), "{third:?}");
+    }
+
+    #[test]
     fn detached_inventories_are_kept_updated_and_removed() {
         let mut s = ready();
         events(&mut s);
@@ -6366,6 +6601,63 @@ Item a:b",
     ) {
         let m = ToClient::ActiveObjectRemoveAdd { removed, added };
         feed(s, &m.encode().unwrap());
+    }
+
+    #[test]
+    fn animations_play_on_from_when_they_were_set() {
+        use ferris_luanti_proto::object::{Animation, ObjectCommand, TrackId};
+        let mut s = ready();
+        let walk = Animation {
+            frame_range: ferris_luanti_proto::wire::V2f { x: 0.0, y: 80.0 },
+            fps: 15.0,
+            blend: 0.0,
+            looping: true,
+            priority: 0,
+            current_frame: None,
+        };
+        let track = TrackId::Number(0);
+        let set = ObjectCommand::SetAnimation {
+            track: track.clone(),
+            animation: walk,
+        };
+        let mut init = ObjectInit::decode(&object_init("mobs:cow", false, 3, 0.0).init).unwrap();
+        init.messages = vec![set.encode()];
+        let added = ferris_luanti_proto::message::AddedObject {
+            id: 3,
+            kind: 101,
+            init: init.encode().unwrap(),
+        };
+        // `feed` is at 10 ms
+        add_and_remove(&mut s, vec![added], vec![]);
+        let at = |s: &Session<FakeAuth>, millis| s.animation_progress(3, &track, ms(millis));
+        assert_eq!(at(&s, 10), Some(0.0));
+        assert_eq!(at(&s, 2010), Some(30.0));
+        assert_eq!(s.animation_progress(4, &track, ms(10)), None);
+
+        let slower = ObjectCommand::SetAnimationSpeed {
+            track: track.clone(),
+            fps: -4.0,
+        };
+        let m = ferris_luanti_proto::message::ObjectMessage {
+            id: 3,
+            data: slower.encode(),
+        };
+        let m = ToClient::ActiveObjectMessages(vec![m]).encode().unwrap();
+        s.handle_payload(&m, ms(1010)).unwrap();
+        // 15 frames in the first second, then 4 back each second
+        assert_eq!(at(&s, 3010), Some(7.0));
+
+        tell(
+            &mut s,
+            3,
+            ObjectCommand::StopAnimation {
+                track: track.clone(),
+            },
+        );
+        assert_eq!(at(&s, 3010), None);
+        tell(&mut s, 3, set);
+        add_and_remove(&mut s, vec![], vec![3]);
+        assert_eq!(at(&s, 3010), None);
     }
 
     #[test]

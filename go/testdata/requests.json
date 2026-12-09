@@ -78,6 +78,8 @@
   {"FindRememberedItems":{"name":"a:b"}},
   "MediaNames",
   {"Media":{"name":"a.png"}},
+  {"Screenshot":{"hud":true,"path":"view.png"}},
+  {"Screenshot":{"height":48,"hud":false,"light":"Full","path":"view.png","view":"ThirdPerson","width":64}},
   {"Cancel":{}},
   "Disconnect"
 ]

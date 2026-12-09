@@ -84,6 +84,11 @@
 //! inventories in SQLite or PostgreSQL, recorded as they arrive
 //! (`storage::recorder::Recorder`) and read back (`storage::memory::Memory`).
 //!
+//! # Screenshots
+//!
+//! The `screenshot` feature, off by default, adds `screenshot`: a PNG of what
+//! the client sees, in the first or third person.
+//!
 //! # JSON
 //!
 //! The `serde` feature, off by default, adds `Serialize` and `Deserialize` to
@@ -113,6 +118,9 @@ pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaP
 pub use ferris_luanti_session::{
     command, media_cache, net, path, physics, player, reconnect, srp, transport, world,
 };
+/// Pictures of what the client sees (the `screenshot` feature).
+#[cfg(feature = "screenshot")]
+pub mod screenshot;
 /// Long-term memory (the `storage` feature).
 #[cfg(feature = "storage")]
 pub use ferris_luanti_storage as storage;
