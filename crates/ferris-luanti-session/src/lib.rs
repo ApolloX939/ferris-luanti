@@ -12,6 +12,7 @@ pub mod media_cache;
 pub mod net;
 pub mod path;
 pub mod physics;
+mod playback;
 pub mod player;
 pub mod reconnect;
 #[cfg(feature = "serde")]

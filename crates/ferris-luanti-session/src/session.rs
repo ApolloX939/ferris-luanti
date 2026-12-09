@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use crate::daylight::Daylight;
 use crate::physics::{self, Body, Params, WalkInput};
+use crate::playback::Playback;
 use crate::reconnect::ReconnectCause;
 use ferris_luanti_proto::content::ToolCapabilities;
 use ferris_luanti_proto::content::{ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions};
@@ -52,7 +53,7 @@ use ferris_luanti_proto::message::{
     MediaAnnouncement, PROTOCOL_VERSION_MIN, PlayerListKind, PlayerPos, PointedThing,
     SERIALIZATION_VERSION, ToClient, ToServer,
 };
-use ferris_luanti_proto::object::{ObjectCommand, ObjectInit};
+use ferris_luanti_proto::object::{ObjectCommand, ObjectInit, TrackId};
 use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
 
 use crate::media_cache::{MediaCache, sha1_of};
@@ -999,6 +1000,7 @@ pub struct Session<A> {
     chat: ChatState,
     world: World,
     daylight: Daylight,
+    playback: Playback,
     /// Blocks received and not yet acknowledged to the server.
     block_acks: Vec<V3s16>,
     player: Player,
@@ -1093,6 +1095,7 @@ impl<A: AuthProvider> Session<A> {
             join_deadline: None,
             world: World::new(),
             daylight: Daylight::default(),
+            playback: Playback::default(),
             block_acks: Vec::new(),
             inventory: Inventory::new(),
             detached: BTreeMap::new(),
@@ -1506,6 +1509,17 @@ impl<A: AuthProvider> Session<A> {
     /// says.
     pub fn lighting(&self) -> &Lighting {
         &self.daylight.lighting
+    }
+
+    /// How many frames an object's animation has gone by at `now` since it
+    /// was set: more than none, or less when it plays backwards. `None` if
+    /// the object has no such track playing. Where that leaves it depends on
+    /// the frame it started at ([`Animation::current_frame`]) and on how
+    /// long its mesh is.
+    ///
+    /// [`Animation::current_frame`]: ferris_luanti_proto::object::Animation::current_frame
+    pub fn animation_progress(&self, id: u16, track: &TrackId, now: Duration) -> Option<f32> {
+        self.playback.gone(id, track, now)
     }
 
     /// How many hotbar slots there are: the size the server set
@@ -2771,6 +2785,7 @@ impl<A: AuthProvider> Session<A> {
             (State::Joining | State::Ready, ToClient::ActiveObjectRemoveAdd { removed, added }) => {
                 if self.config.track_map {
                     for id in removed {
+                        self.playback.forget(id);
                         if self.world.remove_object(id) {
                             self.events.push_back(Event::ObjectRemoved { id });
                         }
@@ -2782,6 +2797,7 @@ impl<A: AuthProvider> Session<A> {
                             Ok(init) => (ActiveObject::from_init(added.id, &init), init.messages),
                             Err(_) => (ActiveObject::unknown(added.id), Vec::new()),
                         };
+                        self.playback.forget(added.id);
                         // messages that come with the object may place it
                         for m in &messages {
                             match ObjectCommand::decode(m) {
@@ -2789,6 +2805,7 @@ impl<A: AuthProvider> Session<A> {
                                     object.apply_position(&update)
                                 }
                                 Ok(command) => {
+                                    self.playback.follow(added.id, &command, now);
                                     object.apply(command);
                                 }
                                 Err(_) => {}
@@ -2817,6 +2834,7 @@ impl<A: AuthProvider> Session<A> {
                                 }
                             }
                             Ok(command) => {
+                                self.playback.follow(m.id, &command, now);
                                 if self.world.apply_to_object(m.id, command) {
                                     self.events.push_back(Event::ObjectChanged { id: m.id });
                                 }
@@ -6450,6 +6468,63 @@ Item a:b",
     ) {
         let m = ToClient::ActiveObjectRemoveAdd { removed, added };
         feed(s, &m.encode().unwrap());
+    }
+
+    #[test]
+    fn animations_play_on_from_when_they_were_set() {
+        use ferris_luanti_proto::object::{Animation, ObjectCommand, TrackId};
+        let mut s = ready();
+        let walk = Animation {
+            frame_range: ferris_luanti_proto::wire::V2f { x: 0.0, y: 80.0 },
+            fps: 15.0,
+            blend: 0.0,
+            looping: true,
+            priority: 0,
+            current_frame: None,
+        };
+        let track = TrackId::Number(0);
+        let set = ObjectCommand::SetAnimation {
+            track: track.clone(),
+            animation: walk,
+        };
+        let mut init = ObjectInit::decode(&object_init("mobs:cow", false, 3, 0.0).init).unwrap();
+        init.messages = vec![set.encode()];
+        let added = ferris_luanti_proto::message::AddedObject {
+            id: 3,
+            kind: 101,
+            init: init.encode().unwrap(),
+        };
+        // `feed` is at 10 ms
+        add_and_remove(&mut s, vec![added], vec![]);
+        let at = |s: &Session<FakeAuth>, millis| s.animation_progress(3, &track, ms(millis));
+        assert_eq!(at(&s, 10), Some(0.0));
+        assert_eq!(at(&s, 2010), Some(30.0));
+        assert_eq!(s.animation_progress(4, &track, ms(10)), None);
+
+        let slower = ObjectCommand::SetAnimationSpeed {
+            track: track.clone(),
+            fps: -4.0,
+        };
+        let m = ferris_luanti_proto::message::ObjectMessage {
+            id: 3,
+            data: slower.encode(),
+        };
+        let m = ToClient::ActiveObjectMessages(vec![m]).encode().unwrap();
+        s.handle_payload(&m, ms(1010)).unwrap();
+        // 15 frames in the first second, then 4 back each second
+        assert_eq!(at(&s, 3010), Some(7.0));
+
+        tell(
+            &mut s,
+            3,
+            ObjectCommand::StopAnimation {
+                track: track.clone(),
+            },
+        );
+        assert_eq!(at(&s, 3010), None);
+        tell(&mut s, 3, set);
+        add_and_remove(&mut s, vec![], vec![3]);
+        assert_eq!(at(&s, 3010), None);
     }
 
     #[test]
