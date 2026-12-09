@@ -141,9 +141,9 @@ mod tests {
     };
     use ferris_luanti_proto::wire::V3f;
 
-    use crate::scene::testing::{mesh, shaped, stone};
+    use crate::scene::Mesh;
+    use crate::scene::testing::{bounds, faces, mesh, shaped, stone};
     use crate::scene::tests::STONE;
-    use crate::scene::{Face, Mesh};
 
     const SHAPE: u16 = 10;
 
@@ -166,28 +166,6 @@ mod tests {
     /// defined as given.
     fn drawn(shape: ContentFeatures, nodes: &[([i16; 3], u16, u8)]) -> Mesh {
         mesh(nodes, &[(STONE, stone()), (SHAPE, shape)])
-    }
-
-    /// The least and greatest of each coordinate over faces showing a texture
-    /// that begins with `name`.
-    fn bounds(mesh: &Mesh, name: &str) -> ([f32; 3], [f32; 3]) {
-        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for face in faces(mesh, name) {
-            for c in face.corners {
-                let p = [c.position.x, c.position.y, c.position.z];
-                for a in 0..3 {
-                    low[a] = low[a].min(p[a]);
-                    high[a] = high[a].max(p[a]);
-                }
-            }
-        }
-        (low, high)
-    }
-
-    fn faces<'a>(mesh: &'a Mesh, name: &'a str) -> impl Iterator<Item = &'a Face> {
-        mesh.faces
-            .iter()
-            .filter(move |f| mesh.textures[f.texture].name.starts_with(name))
     }
 
     #[test]

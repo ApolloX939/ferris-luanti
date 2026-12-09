@@ -10,6 +10,7 @@ use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
+mod flat;
 mod shapes;
 #[cfg(test)]
 mod testing;
@@ -213,29 +214,42 @@ impl Builder {
         })
     }
 
-    /// Adds a face showing one of a node's tiles, and the overlay over it.
-    /// `corners` are from the node's middle.
+    /// Adds a face showing a tile of the node. `corners` are from the node's
+    /// middle.
+    fn face(
+        &mut self,
+        here: &Here,
+        tile: &TileDef,
+        backface_culling: bool,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+    ) {
+        if tile.name.is_empty() {
+            return;
+        }
+        let color = tile.color.map_or(here.color, |c| [c.r, c.g, c.b, c.a]);
+        let corners = std::array::from_fn(|i| {
+            let [x, y, z] = std::array::from_fn(|a| here.at[a] as f32 + corners[i][a]);
+            Vertex {
+                position: V3f { x, y, z },
+                uv: uv[i],
+                color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
+            }
+        });
+        let texture = self.texture(tile);
+        self.mesh.faces.push(Face {
+            corners,
+            texture,
+            backface_culling,
+        });
+    }
+
+    /// Adds a side showing one of the node's six tiles, and the overlay over
+    /// it.
     fn quad(&mut self, here: &Here, tile: usize, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4]) {
         let features = &here.features;
         for tile in [&features.tiles[tile], &features.overlay_tiles[tile]] {
-            if tile.name.is_empty() {
-                continue;
-            }
-            let color = tile.color.map_or(here.color, |c| [c.r, c.g, c.b, c.a]);
-            let corners = std::array::from_fn(|i| {
-                let [x, y, z] = std::array::from_fn(|a| here.at[a] as f32 + corners[i][a]);
-                Vertex {
-                    position: V3f { x, y, z },
-                    uv: uv[i],
-                    color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
-                }
-            });
-            let texture = self.texture(tile);
-            self.mesh.faces.push(Face {
-                corners,
-                texture,
-                backface_culling: tile.backface_culling,
-            });
+            self.face(here, tile, tile.backface_culling, corners, uv);
         }
     }
 
@@ -253,7 +267,9 @@ impl Builder {
             let hidden = next.content == here.node.content
                 || next.content == CONTENT_IGNORE
                 || (next.content != CONTENT_AIR
-                    && definition(next.content).is_some_and(|f| f.draw_type == DrawType::Normal));
+                    && definition(next.content).is_some_and(|f| {
+                        matches!(f.draw_type, DrawType::Normal | DrawType::PlantlikeRooted)
+                    }));
             if hidden {
                 continue;
             }
@@ -327,6 +343,15 @@ pub fn of_blocks(
                 DrawType::Glasslike | DrawType::GlasslikeFramedOptional => {
                     built.glass(&here, &map);
                 }
+                DrawType::Plantlike => built.plantlike(&here),
+                DrawType::PlantlikeRooted => {
+                    built.cube(&here, &map, &mut definition);
+                    built.rooted(&here);
+                }
+                DrawType::Torchlike => built.torch(&here),
+                DrawType::Signlike => built.sign(&here),
+                DrawType::Firelike => built.fire(&here, &map),
+                DrawType::Raillike => built.rail(&here, &map, &mut definition),
                 _ => {}
             }
         }
