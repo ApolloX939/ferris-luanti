@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::{MAX_TRIANGLES, Model, ModelVertex, Part, Placing, smooth_normals, unit};
+use super::skeleton::{Binding, Channel, Joint, JointKeys, Rest, Track, Trs, Weights, weigh};
+use super::{MAX_JOINTS, MAX_TRIANGLES, Model, ModelVertex, Part, Placing, smooth_normals, unit};
 
 /// The most corners a file may have.
 const MAX_VERTICES: usize = 3 * MAX_TRIANGLES;
@@ -36,10 +37,11 @@ impl<'a> Bytes<'a> {
     }
 
     /// Text up to a zero byte.
-    fn text(&mut self) -> Option<()> {
+    fn text(&mut self) -> Option<String> {
         let end = self.0.iter().position(|&b| b == 0)?;
+        let text = String::from_utf8_lossy(&self.0[..end]).into_owned();
         self.0 = &self.0[end + 1..];
-        Some(())
+        Some(text)
     }
 
     /// The next chunk: its name and what is in it.
@@ -65,6 +67,15 @@ struct Reader {
     triangles: usize,
     /// Whether anything in it can move: weights or key frames.
     moves: bool,
+    joints: Vec<Joint>,
+    /// Where the corners of the last mesh begin.
+    mesh: usize,
+    /// Which corner each bone weighs on, and how much.
+    weights: Vec<(usize, usize, f32)>,
+    /// Which corner of the file each corner of each part is.
+    sources: Vec<Vec<usize>>,
+    /// The one animation, if there are any keys.
+    track: Option<Track>,
 }
 
 impl Reader {
@@ -104,35 +115,91 @@ impl Reader {
         Some(())
     }
 
-    fn node(&mut self, mut bytes: Bytes<'_>, parent: &Placing, depth: usize) -> Option<()> {
-        if depth > MAX_DEPTH {
+    fn node(
+        &mut self,
+        mut bytes: Bytes<'_>,
+        parent: &Placing,
+        within: Option<usize>,
+        depth: usize,
+    ) -> Option<()> {
+        if depth > MAX_DEPTH || self.joints.len() >= MAX_JOINTS {
             return None;
         }
-        bytes.text()?;
+        let name = bytes.text()?;
         let moved = bytes.floats()?;
         let scale = bytes.floats()?;
-        let turn = bytes.floats()?;
-        let placing = parent.within(&Placing::of(moved, scale, turn));
+        // written w, x, y, z
+        let [w, x, y, z] = bytes.floats()?;
+        let turn = [x, y, z, w];
+        let rest = Trs { moved, turn, scale };
+        let placing = parent.within(&rest.placing());
+        let joint = self.joints.len();
+        self.joints.push(Joint {
+            name,
+            parent: within,
+            rest: Rest::Parts(rest),
+            inverse_bind: None,
+        });
         while !bytes.0.is_empty() {
             let (name, mut inside) = bytes.chunk()?;
             match &name {
-                b"NODE" => self.node(inside, &placing, depth + 1)?,
+                b"NODE" => self.node(inside, &placing, Some(joint), depth + 1)?,
                 b"MESH" => self.mesh(inside, &placing)?,
                 // vertex and weight pairs
                 b"BONE" => {
                     while !inside.0.is_empty() {
-                        inside.int()?;
+                        let corner = usize::try_from(inside.int()?).ok()?;
+                        let corner = self.mesh.checked_add(corner)?;
                         let [weight] = inside.floats()?;
-                        self.moves |= weight > 0.0;
+                        if corner >= self.vertices.len() || self.weights.len() >= MAX_VERTICES * 4 {
+                            return None;
+                        }
+                        if weight > 0.0 {
+                            self.weights.push((corner, joint, weight));
+                            self.moves = true;
+                        }
                     }
                 }
                 // flags, then frames if it has any
-                b"KEYS" => {
-                    inside.int()?;
-                    self.moves |= !inside.0.is_empty();
-                }
+                b"KEYS" => self.keys(inside, joint)?,
                 _ => {}
             }
+        }
+        Some(())
+    }
+
+    /// Key frames of a joint. Luanti heeds only a joint's first set.
+    fn keys(&mut self, mut bytes: Bytes<'_>, joint: usize) -> Option<()> {
+        let flags = bytes.int()?;
+        self.moves |= !bytes.0.is_empty();
+        let mut keys = JointKeys {
+            joint,
+            moved: Channel::default(),
+            turn: Channel::default(),
+            scale: Channel::default(),
+        };
+        while !bytes.0.is_empty() {
+            // counted from 1 in the file, from 0 in Luanti
+            let frame = (bytes.int()?.max(1) - 1) as f32;
+            let before = bytes.0.len();
+            if flags & 1 != 0 {
+                keys.moved.push(frame, bytes.floats()?);
+            }
+            if flags & 2 != 0 {
+                keys.scale.push(frame, bytes.floats()?);
+            }
+            if flags & 4 != 0 {
+                let [w, x, y, z] = bytes.floats()?;
+                keys.turn.push(frame, [x, y, z, w]);
+            }
+            // flags for nothing would leave frame numbers alone to be read
+            if bytes.0.len() == before {
+                break;
+            }
+        }
+        let track = self.track.get_or_insert_with(Track::default);
+        if track.joints.last().is_none_or(|last| last.joint != joint) {
+            track.joints.push(keys);
         }
         Some(())
     }
@@ -140,6 +207,7 @@ impl Reader {
     fn mesh(&mut self, mut bytes: Bytes<'_>, placing: &Placing) -> Option<()> {
         bytes.int()?;
         let first = self.vertices.len();
+        self.mesh = first;
         let mut faced = false;
         while !bytes.0.is_empty() {
             let (name, inside) = bytes.chunk()?;
@@ -203,8 +271,10 @@ impl Reader {
             texture,
             vertices: Vec::new(),
             triangles: Vec::new(),
+            binding: Default::default(),
         };
         let mut used = HashMap::new();
+        let mut sources = Vec::new();
         while !bytes.0.is_empty() {
             self.triangles += 1;
             if self.triangles > MAX_TRIANGLES {
@@ -219,6 +289,7 @@ impl Reader {
                 }
                 *corner = *used.entry(index).or_insert_with(|| {
                     part.vertices.push(vertex);
+                    sources.push(index);
                     part.vertices.len() - 1
                 });
             }
@@ -229,8 +300,28 @@ impl Reader {
         }
         if !part.triangles.is_empty() {
             self.parts.push(part);
+            self.sources.push(sources);
         }
         Some(())
+    }
+}
+
+impl Reader {
+    /// Gives each part's corners the bones that weigh on them.
+    fn bind(&mut self) {
+        if self.weights.is_empty() {
+            return;
+        }
+        let mut corners = vec![Weights::default(); self.vertices.len()];
+        for &(corner, joint, weight) in &self.weights {
+            weigh(&mut corners[corner], joint, weight);
+        }
+        for (part, sources) in self.parts.iter_mut().zip(&self.sources) {
+            let weights: Vec<Weights> = sources.iter().map(|&i| corners[i]).collect();
+            if weights.iter().flatten().any(|w| w.1 > 0.0) {
+                part.binding = Binding::Weighted(weights);
+            }
+        }
     }
 }
 
@@ -246,13 +337,16 @@ pub(super) fn load(bytes: &[u8]) -> Option<Model> {
         match &name {
             b"TEXS" => reader.textures(chunk)?,
             b"BRUS" => reader.brushes(chunk)?,
-            b"NODE" => reader.node(chunk, &Placing::NONE, 0)?,
+            b"NODE" => reader.node(chunk, &Placing::NONE, None, 0)?,
             _ => {}
         }
     }
+    reader.bind();
     (!reader.parts.is_empty()).then_some(Model {
         nodes_per_unit: if reader.moves { 0.1 } else { 1.0 },
         parts: reader.parts,
+        joints: reader.joints,
+        tracks: reader.track.into_iter().collect(),
     })
 }
 
@@ -260,6 +354,9 @@ pub(super) fn load(bytes: &[u8]) -> Option<Model> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use ferris_luanti_proto::object::TrackId;
+
+    use super::super::{MAX_JOINTS, Playing, Pose};
     use super::*;
 
     fn chunk(name: &str, body: &[u8]) -> Vec<u8> {
@@ -425,5 +522,78 @@ mod tests {
             deep = plain(&[deep]);
         }
         assert_eq!(load(&file(&[deep])), None);
+    }
+
+    fn named(name: &str, inside: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = name.as_bytes().to_vec();
+        body.push(0);
+        body.extend(floats(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]));
+        body.extend(inside.concat());
+        chunk("NODE", &body)
+    }
+
+    fn weights(vertices: &[i32]) -> Vec<u8> {
+        let body: Vec<u8> = vertices
+            .iter()
+            .flat_map(|&v| [ints(&[v]), floats(&[1.0])].concat())
+            .collect();
+        chunk("BONE", &body)
+    }
+
+    /// Keys of where a node is: a frame, counted from 1, and a height.
+    fn heights(keys: &[(i32, f32)]) -> Vec<u8> {
+        let mut body = ints(&[1]);
+        for &(frame, y) in keys {
+            body.extend(ints(&[frame]));
+            body.extend(floats(&[0.0, y, 0.0]));
+        }
+        chunk("KEYS", &body)
+    }
+
+    fn heights_at(model: &Model, frame: f32) -> Vec<f32> {
+        let playing = [Playing {
+            track: TrackId::Number(0),
+            frames: [0.0, 100.0],
+            looping: false,
+            start: frame,
+            gone: 0.0,
+        }];
+        let pose = Pose {
+            playing: &playing,
+            bones: None,
+        };
+        let parts = model.posed(&pose);
+        parts[0].vertices.iter().map(|v| v.position[1]).collect()
+    }
+
+    #[test]
+    fn bones_move_the_corners_they_weigh_on_by_their_key_frames() {
+        let bone = named(
+            "arm",
+            &[
+                weights(&[0, 2]),
+                heights(&[(1, 0.0), (11, 10.0)]),
+                // only the first set of keys counts
+                heights(&[(1, 50.0)]),
+            ],
+        );
+        let model = load(&file(&[plain(&[triangle(), bone])])).unwrap();
+        assert_eq!(model.joint("arm"), Some(1));
+        // the corners are at 0, 1 and 0; the second is on no bone
+        assert_eq!(heights_at(&model, 5.0), [5.0, 1.0, 5.0]);
+        assert_eq!(heights_at(&model, 99.0), [10.0, 1.0, 10.0]);
+    }
+
+    #[test]
+    fn a_weight_on_a_corner_that_is_not_there_breaks_the_file() {
+        let bone = named("arm", &[weights(&[3])]);
+        assert_eq!(load(&file(&[plain(&[triangle(), bone])])), None);
+    }
+
+    #[test]
+    fn too_many_joints_are_refused() {
+        let mut many = vec![triangle()];
+        many.extend(std::iter::repeat_n(plain(&[]), MAX_JOINTS));
+        assert_eq!(load(&file(&[plain(&many)])), None);
     }
 }

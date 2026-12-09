@@ -1,5 +1,9 @@
 //! 3D model files, read the way Luanti reads them.
 
+pub use skeleton::{Playing, Pose};
+
+use skeleton::{Binding, Joint, Track, Turn};
+
 /// A corner of a model's triangles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelVertex {
@@ -20,6 +24,8 @@ pub struct Part {
     pub vertices: Vec<ModelVertex>,
     /// The triangles, each three of `vertices`, clockwise from the front.
     pub triangles: Vec<[usize; 3]>,
+    /// What moves it when the model is posed.
+    binding: Binding,
 }
 
 /// A model read from a file.
@@ -29,10 +35,16 @@ pub struct Model {
     pub parts: Vec<Part>,
     /// How many nodes one of the file's units is, when the model is a node.
     pub nodes_per_unit: f32,
+    /// Its bones, each after the one it is in.
+    joints: Vec<Joint>,
+    /// Its animations.
+    tracks: Vec<Track>,
 }
 
 /// The most triangles a model may have; one of more is refused.
 pub const MAX_TRIANGLES: usize = 65_536;
+/// The most bones and other nodes a model may have.
+const MAX_JOINTS: usize = 4096;
 
 /// Reads a model file, which `name`'s ending says the kind of. `.obj`, `.b3d`, `.gltf`
 /// and `.glb` are read. `None` if it cannot be read.
@@ -74,8 +86,8 @@ fn smooth_normals(part: &mut Part) {
 }
 
 /// A turn and scale, then a move.
-#[derive(Clone, Copy)]
-struct Placing {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placing {
     rows: [[f32; 3]; 3],
     moved: [f32; 3],
 }
@@ -86,11 +98,11 @@ impl Placing {
         moved: [0.0; 3],
     };
 
-    /// A node's own placing. The rotation is w, x, y, z, and Luanti turns the
-    /// opposite way from the usual (`getMatrix_transposed`).
-    fn of(moved: [f32; 3], scale: [f32; 3], turn: [f32; 4]) -> Self {
+    /// A node's own placing. Luanti turns the opposite way from the usual
+    /// (`getMatrix_transposed`).
+    fn of(moved: [f32; 3], scale: [f32; 3], turn: Turn) -> Self {
         let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let [w, x, y, z] = turn.map(|v| if length > 0.0 { v / length } else { 0.0 });
+        let [x, y, z, w] = turn.map(|v| if length > 0.0 { v / length } else { 0.0 });
         let turned = [
             [
                 1.0 - 2.0 * (y * y + z * z),
@@ -124,6 +136,32 @@ impl Placing {
         std::array::from_fn(|i| turned[i] + self.moved[i])
     }
 
+    /// What undoes it; nothing at all if it cannot be undone, as when
+    /// something is scaled to no size.
+    fn inverse(&self) -> Self {
+        let [a, b, c] = self.rows;
+        let cross = |u: [f32; 3], v: [f32; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let columns = [cross(b, c), cross(c, a), cross(a, b)];
+        let size: f32 = (0..3).map(|i| a[i] * columns[0][i]).sum();
+        if size.abs() < 1e-12 {
+            return Self::NONE;
+        }
+        let turned = Self {
+            rows: std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r] / size)),
+            moved: [0.0; 3],
+        };
+        Self {
+            moved: turned.direction(self.moved).map(|v| -v),
+            ..turned
+        }
+    }
+
     /// `inner` placed within this one.
     fn within(&self, inner: &Self) -> Self {
         let columns: [[f32; 3]; 3] =
@@ -147,6 +185,7 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 mod b3d;
 mod gltf;
 mod obj;
+mod skeleton;
 
 #[cfg(test)]
 mod tests {

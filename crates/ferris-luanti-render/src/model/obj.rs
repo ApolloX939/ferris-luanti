@@ -138,11 +138,14 @@ pub(super) fn load(bytes: &[u8]) -> Option<Model> {
                 texture,
                 vertices: piece.vertices,
                 triangles: piece.triangles,
+                binding: Default::default(),
             }
         })
         .collect();
     (!parts.is_empty()).then_some(Model {
         parts,
         nodes_per_unit: 1.0,
+        joints: Vec::new(),
+        tracks: Vec::new(),
     })
 }

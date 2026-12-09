@@ -7,12 +7,15 @@ use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::Value;
 
-use super::{MAX_TRIANGLES, Model, ModelVertex, Part, Placing, smooth_normals, unit};
+use super::skeleton::{Binding, Channel, Joint, JointKeys, Rest, Track, Trs, Turn, Weights, weigh};
+use super::{MAX_JOINTS, MAX_TRIANGLES, Model, ModelVertex, Part, Placing, smooth_normals, unit};
 
 /// The most corners a file may have.
 const MAX_VERTICES: usize = 3 * MAX_TRIANGLES;
 /// A part has fewer corners than this.
 const PART_VERTICES: usize = 65_535;
+/// The most key frames a file may have, all told.
+const MAX_KEYS: usize = 1 << 20;
 /// What a buffer's data may be given as in the document itself.
 const DATA_URIS: [&str; 2] = [
     "data:application/octet-stream;base64,",
@@ -55,22 +58,63 @@ fn numbers<const N: usize>(value: &Value, default: [f32; N]) -> Option<[f32; N]>
     Some(out)
 }
 
-/// Where a node is within its parent.
-fn placing(node: &Value) -> Option<Placing> {
-    if node["matrix"].is_null() {
-        let moved = numbers(&node["translation"], [0.0; 3])?;
-        let scale = numbers(&node["scale"], [1.0; 3])?;
-        let [x, y, z, w] = numbers(&node["rotation"], [0.0, 0.0, 0.0, 1.0])?;
-        // `Placing::of` turns the other way round
-        Some(Placing::of(moved, scale, [w, -x, -y, -z]))
-    } else {
-        // by columns
-        let m = numbers(&node["matrix"], [0.0; 16])?;
-        Some(Placing {
-            rows: std::array::from_fn(|r| std::array::from_fn(|c| m[c * 4 + r])),
-            moved: [m[12], m[13], m[14]],
-        })
+/// A point or direction in Luanti's directions: z the other way.
+fn mirrored([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, -z]
+}
+
+/// A turn in Luanti's directions and way of writing it.
+fn turned([x, y, z, w]: Turn) -> Turn {
+    [x, y, -z, w]
+}
+
+/// A matrix given by columns, in Luanti's directions.
+fn matrix(m: [f32; 16]) -> Placing {
+    let sign = |i: usize| if i == 2 { -1.0 } else { 1.0 };
+    Placing {
+        rows: std::array::from_fn(|r| std::array::from_fn(|c| m[c * 4 + r] * sign(r) * sign(c))),
+        moved: mirrored([m[12], m[13], m[14]]),
     }
+}
+
+/// Puts keys into a channel, unless it has some already.
+fn fill<T: Copy>(
+    channel: &mut Channel<T>,
+    steps: bool,
+    times: &[f64],
+    values: &[T],
+    convert: impl Fn(T) -> T,
+) {
+    if !channel.frames.is_empty() {
+        return;
+    }
+    channel.steps = steps;
+    for (&time, &value) in times.iter().zip(values) {
+        channel.push(time as f32, convert(value));
+    }
+}
+
+/// Where a node is within its parent.
+fn rest(node: &Value) -> Option<Rest> {
+    Some(if node["matrix"].is_null() {
+        Rest::Parts(Trs {
+            moved: mirrored(numbers(&node["translation"], [0.0; 3])?),
+            turn: turned(numbers(&node["rotation"], [0.0, 0.0, 0.0, 1.0])?),
+            scale: numbers(&node["scale"], [1.0; 3])?,
+        })
+    } else {
+        Rest::Whole(matrix(numbers(&node["matrix"], [0.0; 16])?))
+    })
+}
+
+/// The nodes as joints, each after the one it is in.
+struct Joints {
+    joints: Vec<Joint>,
+    /// Which joint each node is, if it can be reached.
+    of_node: Vec<Option<usize>>,
+    /// The meshes, in the order Luanti comes to them: which, its node's joint
+    /// and where that is, and its skin.
+    meshes: Vec<(usize, usize, Placing, Option<usize>)>,
 }
 
 struct Document {
@@ -153,8 +197,15 @@ impl Document {
     /// have no more than `limit` of those groups.
     fn values(&self, which: &Value, width: usize, limit: usize) -> Option<(u64, Vec<f64>)> {
         let accessor = self.json["accessors"].get(index(which)?)?;
-        let shape = ["SCALAR", "VEC2", "VEC3"].get(width - 1)?;
-        if accessor["type"].as_str()? != *shape {
+        let shape = match width {
+            1 => "SCALAR",
+            2 => "VEC2",
+            3 => "VEC3",
+            4 => "VEC4",
+            16 => "MAT4",
+            _ => return None,
+        };
+        if accessor["type"].as_str()? != shape {
             return None;
         }
         let kind = accessor["componentType"].as_u64()?;
@@ -179,7 +230,7 @@ impl Document {
         Some((kind, values))
     }
 
-    /// The corners of a primitive, placed and mirrored.
+    /// The corners of a primitive, mirrored and placed.
     fn corners(&self, attributes: &Value, placing: &Placing) -> Option<Vec<ModelVertex>> {
         let (kind, positions) = self.values(&attributes["POSITION"], 3, PART_VERTICES - 1)?;
         if kind != F32 {
@@ -206,13 +257,12 @@ impl Document {
                 (uvs.len() == count * 2).then(|| uvs.iter().map(|v| v / whole).collect())?
             }
         };
-        let mirrored = |[x, y, z]: [f32; 3]| [x, y, -z];
         let (positions, _) = positions.as_chunks::<3>();
         let (normals, _) = normals.as_chunks::<3>();
         let (uvs, _) = uvs.as_chunks::<2>();
         let corner = |((position, normal), uv): ((&[f64; 3], &[f64; 3]), &[f64; 2])| ModelVertex {
-            position: mirrored(placing.point(position.map(|v| v as f32))),
-            normal: mirrored(unit(placing.direction(normal.map(|v| v as f32)))),
+            position: placing.point(mirrored(position.map(|v| v as f32))),
+            normal: unit(placing.direction(mirrored(normal.map(|v| v as f32)))),
             uv: uv.map(|v| v as f32),
         };
         Some(positions.iter().zip(normals).zip(uvs).map(corner).collect())
@@ -241,10 +291,12 @@ impl Document {
         rest.is_empty().then(|| triangles.to_vec())
     }
 
-    /// The meshes of the nodes that have them, each with where it is, in the
-    /// order Luanti comes to them.
-    fn meshes(&self) -> Option<Vec<(usize, Placing)>> {
+    /// The nodes as joints, going down from those that are in no other.
+    fn joints(&self) -> Option<Joints> {
         let nodes = self.json["nodes"].as_array()?;
+        if nodes.len() > MAX_JOINTS {
+            return None;
+        }
         let children = |node: &Value| -> Option<Vec<usize>> {
             match &node["children"] {
                 Value::Null => Some(Vec::new()),
@@ -260,33 +312,179 @@ impl Document {
                 }
             }
         }
-        let mut waiting: Vec<(usize, Placing)> = (0..nodes.len())
+        let mut waiting: Vec<(usize, Option<usize>, Placing)> = (0..nodes.len())
             .rev()
             .filter(|&i| !child[i])
-            .map(|i| (i, Placing::NONE))
+            .map(|i| (i, None, Placing::NONE))
             .collect();
-        let mut meshes = Vec::new();
-        while let Some((i, parent)) = waiting.pop() {
+        let mut out = Joints {
+            joints: Vec::new(),
+            of_node: vec![None; nodes.len()],
+            meshes: Vec::new(),
+        };
+        while let Some((i, parent, around)) = waiting.pop() {
             let node = &nodes[i];
-            let here = parent.within(&placing(node)?);
+            let rest = rest(node)?;
+            let here = around.within(&rest.placing());
+            let joint = out.joints.len();
+            out.of_node[i] = Some(joint);
+            out.joints.push(Joint {
+                name: node["name"].as_str().unwrap_or_default().to_string(),
+                parent,
+                rest,
+                inverse_bind: None,
+            });
             if !node["mesh"].is_null() {
-                // a skinned mesh is placed by its bones alone
-                let placed = if node["skin"].is_null() {
-                    here
-                } else {
-                    Placing::NONE
+                let skin = match &node["skin"] {
+                    Value::Null => None,
+                    which => Some(index(which)?),
                 };
-                meshes.push((index(&node["mesh"])?, placed));
+                out.meshes.push((index(&node["mesh"])?, joint, here, skin));
             }
-            waiting.extend(children(node)?.into_iter().rev().map(|i| (i, here)));
+            let children = children(node)?.into_iter().rev();
+            waiting.extend(children.map(|i| (i, Some(joint), here)));
         }
-        Some(meshes)
+        Some(out)
+    }
+
+    /// The joints of a skin, in its order.
+    fn skin(&self, which: usize, joints: &Joints) -> Option<Vec<usize>> {
+        let named = self.json["skins"].get(which)?["joints"].as_array()?;
+        if named.len() > MAX_JOINTS {
+            return None;
+        }
+        let joint = |node| *joints.of_node.get(index(node)?)?;
+        named.iter().map(joint).collect()
+    }
+
+    /// Tells the joints of every skin how it was bound to them.
+    fn bind(&self, joints: &mut Joints) -> Option<()> {
+        let Some(skins) = self.json["skins"].as_array() else {
+            return Some(());
+        };
+        if skins.len() > MAX_JOINTS {
+            return None;
+        }
+        for (which, skin) in skins.iter().enumerate() {
+            if skin["inverseBindMatrices"].is_null() {
+                continue;
+            }
+            let named = self.skin(which, joints)?;
+            let (kind, values) = self.values(&skin["inverseBindMatrices"], 16, MAX_JOINTS)?;
+            let (matrices, _) = values.as_chunks::<16>();
+            if kind != F32 || matrices.len() < named.len() {
+                return None;
+            }
+            for (joint, values) in named.into_iter().zip(matrices) {
+                joints.joints[joint].inverse_bind = Some(matrix(values.map(|v| v as f32)));
+            }
+        }
+        Some(())
+    }
+
+    /// The bones that weigh on each corner of a skinned primitive.
+    fn weights(&self, attributes: &Value, bones: &[usize], corners: usize) -> Option<Vec<Weights>> {
+        let mut weights = vec![Weights::default(); corners];
+        // four bones in each set; no more than a few sets count for anything
+        for set in 0..4 {
+            let joints = &attributes[format!("JOINTS_{set}")];
+            if joints.is_null() {
+                break;
+            }
+            let (kind, joints) = self.values(joints, 4, corners)?;
+            if kind != U8 && kind != U16 {
+                return None;
+            }
+            let (kind, strengths) =
+                self.values(&attributes[format!("WEIGHTS_{set}")], 4, corners)?;
+            let whole = match kind {
+                U8 => f64::from(u8::MAX),
+                U16 => f64::from(u16::MAX),
+                F32 => 1.0,
+                _ => return None,
+            };
+            if joints.len() != corners * 4 || strengths.len() != corners * 4 {
+                return None;
+            }
+            for (i, (&joint, &strength)) in joints.iter().zip(&strengths).enumerate() {
+                if strength > 0.0 {
+                    let bone = *bones.get(joint as usize)?;
+                    weigh(&mut weights[i / 4], bone, (strength / whole) as f32);
+                }
+            }
+        }
+        Some(weights)
+    }
+
+    /// An animation, whose frames are seconds.
+    fn track(&self, animation: &Value, joints: &Joints, left: &mut usize) -> Option<Track> {
+        let mut track = Track {
+            name: animation["name"].as_str().unwrap_or_default().to_string(),
+            joints: Vec::new(),
+        };
+        let mut of_joint = vec![None; joints.joints.len()];
+        for channel in animation["channels"].as_array()? {
+            let target = &channel["target"];
+            if target["node"].is_null() {
+                continue;
+            }
+            let node = index(&target["node"])?;
+            let Some(joint) = *joints.of_node.get(node)? else {
+                continue;
+            };
+            // a joint given as a matrix may not be animated
+            if matches!(joints.joints[joint].rest, Rest::Whole(_)) {
+                continue;
+            }
+            let sampler = animation["samplers"].get(index(&channel["sampler"])?)?;
+            let steps = match sampler["interpolation"].as_str() {
+                None | Some("LINEAR") => false,
+                Some("STEP") => true,
+                Some(_) => return None,
+            };
+            let width = match target["path"].as_str()? {
+                "translation" | "scale" => 3,
+                "rotation" => 4,
+                _ => return None,
+            };
+            let (kind, times) = self.values(&sampler["input"], 1, *left)?;
+            *left -= times.len();
+            let (value_kind, values) = self.values(&sampler["output"], width, times.len())?;
+            if kind != F32 || value_kind != F32 || values.len() != times.len() * width {
+                return None;
+            }
+            let at = *of_joint[joint].get_or_insert_with(|| {
+                track.joints.push(JointKeys {
+                    joint,
+                    ..JointKeys::default()
+                });
+                track.joints.len() - 1
+            });
+            let keys = &mut track.joints[at];
+            let values: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+            let (three, _) = values.as_chunks::<3>();
+            let (four, _) = values.as_chunks::<4>();
+            let path = target["path"].as_str()?;
+            match path {
+                "translation" => fill(&mut keys.moved, steps, &times, three, mirrored),
+                "scale" => fill(&mut keys.scale, steps, &times, three, |v| v),
+                _ => fill(&mut keys.turn, steps, &times, four, turned),
+            }
+        }
+        Some(track)
     }
 
     fn model(&self) -> Option<Model> {
         let mut parts: Vec<Part> = Vec::new();
         let (mut primitives, mut triangles, mut corners) = (0, 0, 0);
-        for (mesh, placing) in self.meshes()? {
+        let mut joints = self.joints()?;
+        self.bind(&mut joints)?;
+        for &(mesh, joint, placed, skin) in &joints.meshes {
+            // a skinned mesh is placed by its bones alone
+            let (placing, bones) = match skin {
+                None => (placed, None),
+                Some(skin) => (Placing::NONE, Some(self.skin(skin, &joints)?)),
+            };
             for primitive in self.json["meshes"].get(mesh)?["primitives"].as_array()? {
                 primitives += 1;
                 if primitives > MAX_TRIANGLES {
@@ -315,6 +513,15 @@ impl Document {
                     },
                     triangles: self.triangles(&primitive["indices"], vertices.len())?,
                     vertices,
+                    binding: Binding::Still,
+                };
+                let mut part = part;
+                part.binding = match &bones {
+                    None => Binding::Joint(joint),
+                    Some(_) if attributes["JOINTS_0"].is_null() => Binding::Still,
+                    Some(bones) => {
+                        Binding::Weighted(self.weights(attributes, bones, part.vertices.len())?)
+                    }
                 };
                 triangles += part.triangles.len();
                 corners += part.vertices.len();
@@ -324,6 +531,16 @@ impl Document {
                 parts.push(part);
             }
         }
+        let mut left = MAX_KEYS;
+        let tracks = match &self.json["animations"] {
+            Value::Null => Vec::new(),
+            given => given
+                .as_array()?
+                .iter()
+                .take(MAX_JOINTS)
+                .map(|animation| self.track(animation, &joints, &mut left))
+                .collect::<Option<_>>()?,
+        };
         // one part without normals has them all worked out again
         let faced = |p: &Part| p.vertices.first().is_none_or(|v| v.normal != [0.0; 3]);
         if !parts.iter().all(faced) {
@@ -333,6 +550,8 @@ impl Document {
             // unlike other still models, not scaled up by ten
             nodes_per_unit: 0.1,
             parts,
+            joints: joints.joints,
+            tracks,
         })
     }
 }
@@ -388,7 +607,9 @@ mod tests {
     use base64::prelude::BASE64_STANDARD;
     use serde_json::{Value, json};
 
-    use super::super::MAX_TRIANGLES;
+    use ferris_luanti_proto::object::TrackId;
+
+    use super::super::{MAX_JOINTS, MAX_TRIANGLES, Playing, Pose};
     use super::*;
 
     fn floats(values: &[f32]) -> Vec<u8> {
@@ -675,9 +896,138 @@ mod tests {
 
     #[test]
     fn a_model_of_too_many_triangles_is_refused() {
-        // one mesh drawn by very many nodes
+        // one mesh drawn by many nodes
         let mut many = document();
-        many["nodes"] = Value::Array(vec![json!({"mesh": 0}); MAX_TRIANGLES + 1]);
+        let primitive = many["meshes"][0]["primitives"][0].clone();
+        many["meshes"][0]["primitives"] = Value::Array(vec![primitive; 32]);
+        many["nodes"] = Value::Array(vec![json!({"mesh": 0}); MAX_TRIANGLES / 32 + 1]);
+        assert_eq!(read(many), None);
+    }
+
+    /// Adds values to the document: a view and an accessor of them. Returns
+    /// the accessor's number.
+    fn add(
+        document: &mut Value,
+        data: &mut Vec<u8>,
+        kind: u32,
+        shape: &str,
+        count: usize,
+        bytes: &[u8],
+    ) -> usize {
+        data.resize(data.len().next_multiple_of(4), 0);
+        let view = document["bufferViews"].as_array().unwrap().len();
+        let views = document["bufferViews"].as_array_mut().unwrap();
+        views.push(json!({"buffer": 0, "byteOffset": data.len(), "byteLength": bytes.len()}));
+        data.extend(bytes);
+        document["buffers"][0]["byteLength"] = json!(data.len());
+        let accessors = document["accessors"].as_array_mut().unwrap();
+        accessors.push(
+            json!({"bufferView": view, "componentType": kind, "type": shape, "count": count}),
+        );
+        accessors.len() - 1
+    }
+
+    /// An animation taking node `node` to `to` along `path` in two seconds.
+    fn animate(document: &mut Value, data: &mut Vec<u8>, node: usize, path: &str, to: [f32; 3]) {
+        let times = add(document, data, 5126, "SCALAR", 2, &floats(&[0.0, 2.0]));
+        let values = [[0.0; 3], to].concat();
+        let values = add(document, data, 5126, "VEC3", 2, &floats(&values));
+        document["animations"] = json!([{
+            "name": "go",
+            "samplers": [{"input": times, "output": values}],
+            "channels": [{"sampler": 0, "target": {"node": node, "path": path}}],
+        }]);
+    }
+
+    fn halfway(model: &Model) -> Vec<[f32; 3]> {
+        let playing = [Playing {
+            track: TrackId::Name("go".into()),
+            frames: [0.0, 100.0],
+            looping: false,
+            start: 1.0,
+            gone: 0.0,
+        }];
+        let pose = Pose {
+            playing: &playing,
+            bones: None,
+        };
+        let parts = model.posed(&pose);
+        parts[0].vertices.iter().map(|v| v.position).collect()
+    }
+
+    #[test]
+    fn a_node_that_is_animated_takes_its_mesh_with_it() {
+        let (mut moving, mut data) = (document(), data());
+        moving["nodes"][0]["name"] = json!("lid");
+        animate(&mut moving, &mut data, 0, "translation", [0.0, 0.0, 4.0]);
+        let model = load(&text(moving, &data)).unwrap();
+        assert_eq!(model.joint("lid"), Some(0));
+        // two seconds are two frames, and z is mirrored
+        assert!(near(halfway(&model)[1], [1.0, 0.0, -2.0]), "{model:?}");
+    }
+
+    #[test]
+    fn a_skinned_mesh_follows_the_joints_it_is_weighted_to() {
+        let (mut skinned, mut data) = (document(), data());
+        let joints = add(
+            &mut skinned,
+            &mut data,
+            5121,
+            "VEC4",
+            3,
+            &[0, 0, 0, 0].repeat(3),
+        );
+        // the first corner has no weight
+        let weights = [[0.0; 4], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]].concat();
+        let weights = add(&mut skinned, &mut data, 5126, "VEC4", 3, &floats(&weights));
+        // the joint is bound where it was one along z
+        let mut matrix = [0.0; 16];
+        for i in 0..4 {
+            matrix[i * 5] = 1.0;
+        }
+        matrix[14] = -1.0;
+        let bound = add(&mut skinned, &mut data, 5126, "MAT4", 1, &floats(&matrix));
+        let attributes = &mut skinned["meshes"][0]["primitives"][0]["attributes"];
+        attributes["JOINTS_0"] = json!(joints);
+        attributes["WEIGHTS_0"] = json!(weights);
+        skinned["skins"] = json!([{"joints": [1], "inverseBindMatrices": bound}]);
+        skinned["nodes"] = json!([
+            {"mesh": 0, "skin": 0},
+            {"name": "bone", "translation": [0, 0, 1]},
+        ]);
+        animate(&mut skinned, &mut data, 1, "translation", [0.0, 6.0, 0.0]);
+        let model = load(&text(skinned, &data)).unwrap();
+        let at = halfway(&model);
+        assert!(near(at[0], [0.0, 0.0, 0.0]), "{at:?}");
+        // from z = 1 bound, to y = 3: the corner goes with it, less that 1
+        assert!(near(at[1], [1.0, 3.0, 1.0]), "{at:?}");
+    }
+
+    #[test]
+    fn an_animation_luanti_cannot_play_breaks_the_file() {
+        let (mut moving, mut data) = (document(), data());
+        animate(&mut moving, &mut data, 0, "translation", [0.0; 3]);
+        for (at, value) in [
+            ("/animations/0/samplers/0", json!("CUBICSPLINE")),
+            ("/animations/0/channels/0/target", json!("weights")),
+        ] {
+            let mut broken = moving.clone();
+            let key = if at.ends_with("target") {
+                "path"
+            } else {
+                "interpolation"
+            };
+            broken.pointer_mut(at).unwrap()[key] = value;
+            assert_eq!(load(&text(broken, &data)), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn too_many_nodes_are_refused() {
+        let mut many = document();
+        let mut nodes = vec![json!({}); MAX_JOINTS];
+        nodes.push(json!({"mesh": 0}));
+        many["nodes"] = Value::Array(nodes);
         assert_eq!(read(many), None);
     }
 }
