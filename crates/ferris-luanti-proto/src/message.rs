@@ -18,7 +18,7 @@ use crate::compress::{MAX_DECOMPRESSED_SIZE, zlib_decompress, zstd_decompress};
 use crate::inventory::InventoryAction;
 use crate::map::{Node, block_over_limit};
 use crate::nodemeta::{MetaPositions, NodeMetadata, read_list, write_list};
-use crate::wire::{Reader, V3f, V3s16, WireError, Writer};
+use crate::wire::{Color, Reader, V3f, V3s16, WireError, Writer};
 
 /// Highest protocol version of Luanti 5.18.0 (`LATEST_PROTOCOL_VERSION`,
 /// verified).
@@ -129,6 +129,10 @@ pub mod command {
     pub const TOCLIENT_CSM_RESTRICTION_FLAGS: u16 = 0x2A;
     /// `TOCLIENT_MOVEMENT`
     pub const TOCLIENT_MOVEMENT: u16 = 0x45;
+    /// `TOCLIENT_OVERRIDE_DAY_NIGHT_RATIO`
+    pub const TOCLIENT_OVERRIDE_DAY_NIGHT_RATIO: u16 = 0x50;
+    /// `TOCLIENT_SET_LIGHTING`
+    pub const TOCLIENT_SET_LIGHTING: u16 = 0x63;
     /// `TOCLIENT_ACCESS_DENIED`
     pub const TOCLIENT_ACCESS_DENIED: u16 = 0x0A;
     /// `TOCLIENT_SRP_BYTES_S_B`
@@ -579,6 +583,168 @@ fn write_fields(w: &mut Writer, fields: &BTreeMap<String, String>) -> Result<(),
         w.long_string(value.as_bytes())?;
     }
     Ok(())
+}
+
+/// How a server wants a player's view lit (`TOCLIENT_SET_LIGHTING`,
+/// `Client::handleCommand_SetLighting`). The values are those of Luanti's
+/// `set_lighting`; the defaults are what a client uses until it is told.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Lighting {
+    /// How dark shadows are, 0 for none.
+    pub shadow_intensity: f32,
+    /// How strong colors are, 1 as they are.
+    pub saturation: f32,
+    /// How the view adapts to light and dark.
+    pub exposure: AutoExposure,
+    /// How strong light shafts are, 0 for none.
+    pub volumetric_light_strength: f32,
+    /// The color of shadows.
+    pub shadow_tint: Color,
+    /// How much bright light bleeds into its surroundings.
+    pub bloom_intensity: f32,
+    /// How much of that bleeding is applied.
+    pub bloom_strength_factor: f32,
+    /// How far it spreads.
+    pub bloom_radius: f32,
+    /// The direction shadows fall in, zero to follow the sun.
+    pub shadow_direction: V3f,
+    /// The brightness, 0 to 255, of each of the 16 map light levels, in
+    /// place of the client's own curve.
+    pub light_curve: Option<[u8; 16]>,
+    /// How much corners are darkened (ambient occlusion), 0 for not at all.
+    pub ambient_occlusion_gamma: f32,
+}
+
+/// How a view adapts to light and dark (`set_lighting`'s `exposure`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AutoExposure {
+    /// Lower bound of the luminance it adapts to.
+    pub luminance_min: f32,
+    /// Upper bound of the luminance it adapts to.
+    pub luminance_max: f32,
+    /// Bias of the exposure.
+    pub exposure_correction: f32,
+    /// Speed of adapting from dark to bright.
+    pub speed_dark_bright: f32,
+    /// Speed of adapting from bright to dark.
+    pub speed_bright_dark: f32,
+    /// How much the middle of the view counts.
+    pub center_weight_power: f32,
+}
+
+impl Default for AutoExposure {
+    fn default() -> Self {
+        Self {
+            luminance_min: -3.0,
+            luminance_max: -3.0,
+            exposure_correction: 0.0,
+            speed_dark_bright: 1000.0,
+            speed_bright_dark: 1000.0,
+            center_weight_power: 1.0,
+        }
+    }
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self {
+            shadow_intensity: 0.0,
+            saturation: 1.0,
+            exposure: AutoExposure::default(),
+            volumetric_light_strength: 0.0,
+            shadow_tint: Color {
+                a: 255,
+                r: 0,
+                g: 0,
+                b: 0,
+            },
+            bloom_intensity: 0.05,
+            bloom_strength_factor: 1.0,
+            bloom_radius: 1.0,
+            shadow_direction: V3f::default(),
+            light_curve: None,
+            ambient_occlusion_gamma: 1.8,
+        }
+    }
+}
+
+impl Lighting {
+    // Each version of the protocol added fields at the end, so a shorter
+    // message is an older server's and the rest keeps its default.
+    fn decode(r: &mut Reader) -> Result<Self, WireError> {
+        let mut lighting = Self {
+            shadow_intensity: r.f32()?,
+            ..Self::default()
+        };
+        if r.remaining() == 0 {
+            return Ok(lighting);
+        }
+        lighting.saturation = r.f32()?;
+        lighting.exposure = AutoExposure {
+            luminance_min: r.f32()?,
+            luminance_max: r.f32()?,
+            exposure_correction: r.f32()?,
+            speed_dark_bright: r.f32()?,
+            speed_bright_dark: r.f32()?,
+            center_weight_power: r.f32()?,
+        };
+        if r.remaining() == 0 {
+            return Ok(lighting);
+        }
+        lighting.volumetric_light_strength = r.f32()?;
+        if r.remaining() == 0 {
+            return Ok(lighting);
+        }
+        lighting.shadow_tint = r.color()?;
+        lighting.bloom_intensity = r.f32()?;
+        lighting.bloom_strength_factor = r.f32()?;
+        lighting.bloom_radius = r.f32()?;
+        if r.remaining() == 0 {
+            return Ok(lighting);
+        }
+        lighting.shadow_direction = r.v3f()?;
+        if r.remaining() == 0 {
+            return Ok(lighting);
+        }
+        if r.bool()? {
+            let mut curve = [0; 16];
+            for level in &mut curve {
+                *level = r.u8()?;
+            }
+            lighting.light_curve = Some(curve);
+        }
+        lighting.ambient_occlusion_gamma = r.f32()?;
+        Ok(lighting)
+    }
+
+    fn encode(&self, w: &mut Writer) {
+        w.f32(self.shadow_intensity);
+        w.f32(self.saturation);
+        let exposure = &self.exposure;
+        for value in [
+            exposure.luminance_min,
+            exposure.luminance_max,
+            exposure.exposure_correction,
+            exposure.speed_dark_bright,
+            exposure.speed_bright_dark,
+            exposure.center_weight_power,
+            self.volumetric_light_strength,
+        ] {
+            w.f32(value);
+        }
+        w.color(self.shadow_tint);
+        w.f32(self.bloom_intensity);
+        w.f32(self.bloom_strength_factor);
+        w.f32(self.bloom_radius);
+        w.v3f(self.shadow_direction);
+        w.bool(self.light_curve.is_some());
+        for level in self.light_curve.into_iter().flatten() {
+            w.u8(level);
+        }
+        w.f32(self.ambient_occlusion_gamma);
+    }
 }
 
 /// The server's movement physics (`TOCLIENT_MOVEMENT`), in the order the
@@ -1112,6 +1278,17 @@ pub enum ToClient {
         /// Game seconds per real second (`time_speed`).
         speed: f32,
     },
+    /// `TOCLIENT_OVERRIDE_DAY_NIGHT_RATIO`: `bool override, u16 ratio`
+    /// (`Server::SendOverrideDayNightRatio`): a mod sets how bright the
+    /// sunlight is, whatever the time of day.
+    DayNightOverride {
+        /// Whether the ratio replaces the one of the time of day.
+        enabled: bool,
+        /// The brightness of sunlight as a fraction of 65536: 0 is night.
+        ratio: u16,
+    },
+    /// `TOCLIENT_SET_LIGHTING`: how the server wants the player's view lit.
+    Lighting(Lighting),
     /// `TOCLIENT_CSM_RESTRICTION_FLAGS`: `u64 flags, u32 node range`
     /// (`Server::SendCSMRestrictionFlags`; the header comment lists only a
     /// `u32`, but both ends use a `u64` flag set and a `u32` range).
@@ -1431,6 +1608,11 @@ impl ToClient {
                 time: r.u16()?,
                 speed: r.f32()?,
             }),
+            command::TOCLIENT_OVERRIDE_DAY_NIGHT_RATIO => Ok(Self::DayNightOverride {
+                enabled: r.bool()?,
+                ratio: r.u16()?,
+            }),
+            command::TOCLIENT_SET_LIGHTING => Ok(Self::Lighting(Lighting::decode(&mut r)?)),
             command::TOCLIENT_CSM_RESTRICTION_FLAGS => Ok(Self::CsmRestrictionFlags {
                 flags: r.u64()?,
                 node_range: r.u32()?,
@@ -1533,6 +1715,8 @@ impl ToClient {
             Self::ChatMessage { .. } => command::TOCLIENT_CHAT_MESSAGE,
             Self::Movement(_) => command::TOCLIENT_MOVEMENT,
             Self::TimeOfDay { .. } => command::TOCLIENT_TIME_OF_DAY,
+            Self::DayNightOverride { .. } => command::TOCLIENT_OVERRIDE_DAY_NIGHT_RATIO,
+            Self::Lighting(_) => command::TOCLIENT_SET_LIGHTING,
             Self::CsmRestrictionFlags { .. } => command::TOCLIENT_CSM_RESTRICTION_FLAGS,
             Self::ShowFormspec { .. } => command::TOCLIENT_SHOW_FORMSPEC,
             Self::InventoryFormspec(_) => command::TOCLIENT_INVENTORY_FORMSPEC,
@@ -1699,6 +1883,11 @@ impl ToClient {
                     w.f32(f);
                 }
             }
+            Self::DayNightOverride { enabled, ratio } => {
+                w.bool(*enabled);
+                w.u16(*ratio);
+            }
+            Self::Lighting(lighting) => lighting.encode(&mut w),
             Self::TimeOfDay { time, speed } => {
                 w.u16(*time);
                 w.f32(*speed);
@@ -2459,11 +2648,85 @@ mod tests {
         assert_eq!(m.encode().unwrap(), LIVE_MOVEMENT);
     }
 
+    #[test]
+    fn decodes_the_day_night_override() {
+        // `do_override`, then the ratio as a fraction of 65535
+        let bytes = [0x00, 0x50, 0x01, 0x80, 0x00];
+        let message = ToClient::DayNightOverride {
+            enabled: true,
+            ratio: 0x8000,
+        };
+        assert_eq!(ToClient::decode(&bytes).unwrap(), message);
+        assert_eq!(message.encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn decodes_lighting_with_a_light_curve() {
+        let mut bytes = vec![0x00, 0x63];
+        // shadow intensity, saturation, six exposure values, volumetric light
+        for value in [0.5f32, 1.5, -2.0, -1.0, 0.25, 3.0, 4.0, 5.0, 0.125] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[10, 20, 30, 40]); // shadow tint, ARGB
+        // bloom (3) and the shadow direction (3)
+        for value in [0.75f32, 2.5, 6.0, 7.0, 8.0, 9.0] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.push(1);
+        let curve: [u8; 16] = std::array::from_fn(|i| i as u8 * 17);
+        bytes.extend_from_slice(&curve);
+        bytes.extend_from_slice(&1.25f32.to_be_bytes());
+
+        let message = ToClient::decode(&bytes).unwrap();
+        let ToClient::Lighting(lighting) = &message else {
+            panic!("{message:?}");
+        };
+        assert_eq!((lighting.shadow_intensity, lighting.saturation), (0.5, 1.5));
+        assert_eq!(lighting.exposure.center_weight_power, 5.0);
+        assert_eq!(lighting.volumetric_light_strength, 0.125);
+        assert_eq!(lighting.shadow_tint.b, 40);
+        assert_eq!(lighting.bloom_radius, 6.0);
+        assert_eq!(lighting.shadow_direction.z, 9.0);
+        assert_eq!(lighting.light_curve, Some(curve));
+        assert_eq!(lighting.ambient_occlusion_gamma, 1.25);
+        assert_eq!(message.encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn lighting_from_an_older_server_keeps_the_defaults() {
+        // before 5.7 only the shadow intensity was sent
+        let mut bytes = vec![0x00, 0x63];
+        bytes.extend_from_slice(&0.5f32.to_be_bytes());
+        let expected = Lighting {
+            shadow_intensity: 0.5,
+            ..Lighting::default()
+        };
+        assert_eq!(
+            ToClient::decode(&bytes).unwrap(),
+            ToClient::Lighting(expected)
+        );
+        assert_eq!(expected.saturation, 1.0);
+        assert_eq!(expected.ambient_occlusion_gamma, 1.8);
+        assert_eq!(expected.light_curve, None);
+    }
+
     /// A random message of any kind. `Other` uses a command Ferris Luanti does not
     /// model, since a modeled one would decode to its own variant.
     fn random_message(rng: &mut Rng) -> ToClient {
         let methods = |rng: &mut Rng| AuthMethods(rng.next() as u32);
-        match rng.below(34) {
+        match rng.below(36) {
+            34 => ToClient::DayNightOverride {
+                enabled: rng.below(2) == 1,
+                ratio: rng.next() as u16,
+            },
+            35 => ToClient::Lighting(Lighting {
+                shadow_intensity: rng.finite_f32(),
+                saturation: rng.finite_f32(),
+                bloom_radius: rng.finite_f32(),
+                light_curve: (rng.below(2) == 1).then(|| std::array::from_fn(|_| rng.next() as u8)),
+                ambient_occlusion_gamma: rng.finite_f32(),
+                ..Lighting::default()
+            }),
             0 => ToClient::Hello {
                 serialization_version: rng.next() as u8,
                 protocol_version: rng.next() as u16,
