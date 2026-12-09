@@ -343,6 +343,8 @@ pub fn of_blocks(
                 DrawType::Glasslike | DrawType::GlasslikeFramedOptional => {
                     built.glass(&here, &map);
                 }
+                DrawType::GlasslikeFramed => built.framed_glass(&here, &map),
+                DrawType::Fencelike => built.fence(&here, &map, &mut definition),
                 DrawType::Plantlike => built.plantlike(&here),
                 DrawType::PlantlikeRooted => {
                     built.cube(&here, &map, &mut definition);
