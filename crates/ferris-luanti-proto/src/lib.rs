@@ -7,6 +7,7 @@ pub mod formspec;
 pub mod inventory;
 pub mod map;
 pub mod message;
+pub mod nodebox;
 pub mod nodemeta;
 pub mod object;
 #[cfg(test)]

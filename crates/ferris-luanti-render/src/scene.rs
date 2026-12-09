@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferris_luanti_proto::content::{
-    CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, ParamType2, TileAnimation, TileDef,
+    CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, TileAnimation, TileDef,
 };
 use ferris_luanti_proto::map::MapBlock;
+use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 use crate::canvas::Vertex;
@@ -115,20 +116,6 @@ const FACEDIRS: [[(usize, u8); 6]; 24] = [
     [(1, 1), (0, 3), (4, 2), (5, 2), (2, 2), (3, 2)],
 ];
 
-/// Which way a node is turned (`MapNode::getFaceDir`).
-fn facedir(features: &ContentFeatures, param2: u8) -> usize {
-    /// The facedir of each wallmounted value.
-    const WALLMOUNTED: [usize; 8] = [20, 0, 17, 15, 8, 6, 21, 1];
-    match features.param_type_2 {
-        ParamType2::Facedir | ParamType2::ColoredFacedir => usize::from(param2 & 0x1f) % 24,
-        ParamType2::FourDir | ParamType2::ColoredFourDir => usize::from(param2 & 3),
-        ParamType2::Wallmounted | ParamType2::ColoredWallmounted => {
-            WALLMOUNTED[usize::from(param2 & 7)]
-        }
-        _ => 0,
-    }
-}
-
 /// A texture coordinate given quarter turns (`setupCuboidVertices`).
 fn turned([u, v]: [f32; 2], quarters: u8) -> [f32; 2] {
     match quarters {
@@ -222,7 +209,7 @@ pub fn of_blocks(
                 i32::from(position.y) * 16 + (index / 16 % 16) as i32,
                 i32::from(position.z) * 16 + (index / 256) as i32,
             ];
-            let turns = &FACEDIRS[facedir(&features, here.param2)];
+            let turns = &FACEDIRS[usize::from(face_dir(&features, *here))];
             // the node's own color, where a tile has none
             let own = (!features.palette_name.is_empty())
                 .then(|| {
@@ -284,6 +271,7 @@ pub fn of_blocks(
 pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use ferris_luanti_proto::content::ParamType2;
     use ferris_luanti_proto::map::Node;
     use ferris_luanti_proto::wire::Color;
 
