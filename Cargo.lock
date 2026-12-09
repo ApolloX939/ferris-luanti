@@ -389,8 +389,10 @@ dependencies = [
 name = "ferris-luanti-render"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "ferris-luanti-proto",
  "png",
+ "serde_json",
 ]
 
 [[package]]

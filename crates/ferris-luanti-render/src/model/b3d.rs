@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{MAX_TRIANGLES, Model, ModelVertex, Part, facing};
+use super::{MAX_TRIANGLES, Model, ModelVertex, Part, Placing, smooth_normals, unit};
 
 /// The most corners a file may have.
 const MAX_VERTICES: usize = 3 * MAX_TRIANGLES;
@@ -49,77 +49,6 @@ impl<'a> Bytes<'a> {
         let (inside, rest) = self.0.split_at_checked(size)?;
         self.0 = rest;
         Some((name, Bytes(inside)))
-    }
-}
-
-/// A turn and scale, then a move.
-#[derive(Clone, Copy)]
-struct Placing {
-    rows: [[f32; 3]; 3],
-    moved: [f32; 3],
-}
-
-impl Placing {
-    const NONE: Self = Self {
-        rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        moved: [0.0; 3],
-    };
-
-    /// A node's own placing. The rotation is w, x, y, z, and Luanti turns the
-    /// opposite way from the usual (`getMatrix_transposed`).
-    fn of(moved: [f32; 3], scale: [f32; 3], turn: [f32; 4]) -> Self {
-        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let [w, x, y, z] = turn.map(|v| if length > 0.0 { v / length } else { 0.0 });
-        let turned = [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y + z * w),
-                2.0 * (x * z - y * w),
-            ],
-            [
-                2.0 * (x * y - z * w),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (z * y + x * w),
-            ],
-            [
-                2.0 * (x * z + y * w),
-                2.0 * (z * y - x * w),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ];
-        Self {
-            rows: turned.map(|row| std::array::from_fn(|c| row[c] * scale[c])),
-            moved,
-        }
-    }
-
-    fn direction(&self, v: [f32; 3]) -> [f32; 3] {
-        self.rows
-            .map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
-    }
-
-    fn point(&self, v: [f32; 3]) -> [f32; 3] {
-        let turned = self.direction(v);
-        std::array::from_fn(|i| turned[i] + self.moved[i])
-    }
-
-    /// `inner` placed within this one.
-    fn within(&self, inner: &Self) -> Self {
-        let columns: [[f32; 3]; 3] =
-            std::array::from_fn(|c| self.direction(inner.rows.map(|row| row[c])));
-        Self {
-            rows: std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r])),
-            moved: self.point(inner.moved),
-        }
-    }
-}
-
-fn unit(v: [f32; 3]) -> [f32; 3] {
-    let length = v.iter().map(|v| v * v).sum::<f32>().sqrt();
-    if length > 0.0 {
-        v.map(|v| v / length)
-    } else {
-        v
     }
 }
 
@@ -296,17 +225,7 @@ impl Reader {
             part.triangles.push(triangle);
         }
         if !faced {
-            // each corner faces as the triangles round it do, taken together
-            let mut sums = vec![[0.0; 3]; part.vertices.len()];
-            for triangle in &part.triangles {
-                let normal = facing(triangle.map(|i| part.vertices[i].position));
-                for &i in triangle {
-                    sums[i] = std::array::from_fn(|a| sums[i][a] + normal[a]);
-                }
-            }
-            for (vertex, sum) in part.vertices.iter_mut().zip(sums) {
-                vertex.normal = unit(sum);
-            }
+            smooth_normals(&mut part);
         }
         if !part.triangles.is_empty() {
             self.parts.push(part);

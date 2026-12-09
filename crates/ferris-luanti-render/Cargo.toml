@@ -11,8 +11,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
 ferris-luanti-proto.workspace = true
 png.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

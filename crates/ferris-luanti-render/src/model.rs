@@ -34,12 +34,14 @@ pub struct Model {
 /// The most triangles a model may have; one of more is refused.
 pub const MAX_TRIANGLES: usize = 65_536;
 
-/// Reads a model file, which `name`'s ending says the kind of. `.obj` and `.b3d`
-/// are read so far. `None` if it cannot be read.
+/// Reads a model file, which `name`'s ending says the kind of. `.obj`, `.b3d`, `.gltf`
+/// and `.glb` are read. `None` if it cannot be read.
 pub fn load(name: &str, bytes: &[u8]) -> Option<Model> {
     let (_, ending) = name.rsplit_once('.')?;
     match ending.to_ascii_lowercase().as_str() {
         "b3d" => b3d::load(bytes),
+        "glb" => gltf::load_binary(bytes),
+        "gltf" => gltf::load(bytes),
         "obj" => obj::load(bytes),
         _ => None,
     }
@@ -54,15 +56,96 @@ fn facing([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
         one[2] * two[0] - one[0] * two[2],
         one[0] * two[1] - one[1] * two[0],
     ];
-    let length = cross.iter().map(|v| v * v).sum::<f32>().sqrt();
+    unit(cross)
+}
+
+/// Gives each corner the way the triangles round it face, taken together.
+fn smooth_normals(part: &mut Part) {
+    let mut sums = vec![[0.0; 3]; part.vertices.len()];
+    for triangle in &part.triangles {
+        let normal = facing(triangle.map(|i| part.vertices[i].position));
+        for &i in triangle {
+            sums[i] = std::array::from_fn(|a| sums[i][a] + normal[a]);
+        }
+    }
+    for (vertex, sum) in part.vertices.iter_mut().zip(sums) {
+        vertex.normal = unit(sum);
+    }
+}
+
+/// A turn and scale, then a move.
+#[derive(Clone, Copy)]
+struct Placing {
+    rows: [[f32; 3]; 3],
+    moved: [f32; 3],
+}
+
+impl Placing {
+    const NONE: Self = Self {
+        rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        moved: [0.0; 3],
+    };
+
+    /// A node's own placing. The rotation is w, x, y, z, and Luanti turns the
+    /// opposite way from the usual (`getMatrix_transposed`).
+    fn of(moved: [f32; 3], scale: [f32; 3], turn: [f32; 4]) -> Self {
+        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let [w, x, y, z] = turn.map(|v| if length > 0.0 { v / length } else { 0.0 });
+        let turned = [
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y + z * w),
+                2.0 * (x * z - y * w),
+            ],
+            [
+                2.0 * (x * y - z * w),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (z * y + x * w),
+            ],
+            [
+                2.0 * (x * z + y * w),
+                2.0 * (z * y - x * w),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
+        ];
+        Self {
+            rows: turned.map(|row| std::array::from_fn(|c| row[c] * scale[c])),
+            moved,
+        }
+    }
+
+    fn direction(&self, v: [f32; 3]) -> [f32; 3] {
+        self.rows
+            .map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+    }
+
+    fn point(&self, v: [f32; 3]) -> [f32; 3] {
+        let turned = self.direction(v);
+        std::array::from_fn(|i| turned[i] + self.moved[i])
+    }
+
+    /// `inner` placed within this one.
+    fn within(&self, inner: &Self) -> Self {
+        let columns: [[f32; 3]; 3] =
+            std::array::from_fn(|c| self.direction(inner.rows.map(|row| row[c])));
+        Self {
+            rows: std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r])),
+            moved: self.point(inner.moved),
+        }
+    }
+}
+
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let length = v.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length > 0.0 {
-        cross.map(|v| v / length)
+        v.map(|v| v / length)
     } else {
-        [0.0; 3]
+        v
     }
 }
 
 mod b3d;
+mod gltf;
 mod obj;
 
 #[cfg(test)]
