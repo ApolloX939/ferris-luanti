@@ -15,10 +15,14 @@ use ferris_luanti_proto::hud::{
 mod font;
 mod items;
 mod layer;
+mod world;
 
 use ferris_luanti_proto::content::ContentFeatures;
 use ferris_luanti_proto::inventory::Inventory;
 
+use ferris_luanti_proto::wire::V3f;
+
+use crate::camera::Camera;
 use crate::image::Image;
 use crate::scene::Item;
 use crate::texture;
@@ -47,6 +51,10 @@ pub struct Screen<'a> {
     /// Whether what is pointed at is an object, which turns the crosshair
     /// into a cross.
     pub pointing_at_object: bool,
+    /// Where the world is seen from, for waypoints and the compass.
+    pub camera: Camera,
+    /// Where the player is (its feet), for how far a waypoint is.
+    pub position: V3f,
     /// The player's inventory, for the hotbar and inventory elements.
     pub inventory: Option<&'a Inventory>,
     /// How many slots the hotbar has.
@@ -183,6 +191,9 @@ impl Context<'_, '_> {
             HudKind::Text => self.text_element(e, at),
             HudKind::Statbar => self.statbar(e, at),
             HudKind::Image => self.image_element(e, at),
+            HudKind::Waypoint => self.waypoint(e),
+            HudKind::ImageWaypoint => self.image_waypoint(e),
+            HudKind::Compass => self.compass(e, at),
             HudKind::Hotbar => self.hotbar(at, e.offset, e.dir, e.align),
             HudKind::Inventory => {
                 let list = self.screen.inventory.and_then(|i| i.list(&e.text));
@@ -363,6 +374,12 @@ mod tests {
             "red.png" => RED,
             "green.png" => GREEN,
             "wide.png" => RED,
+            "split.png" => {
+                // red on the left, green on the right
+                let mut image = Image::new(2, 1, RED);
+                image.set_pixel(1, 0, GREEN);
+                return Some(image.to_png());
+            }
             _ => return None,
         };
         let (w, h) = if name == "wide.png" { (4, 2) } else { (2, 2) };
@@ -375,6 +392,8 @@ mod tests {
             elements,
             flags: 0,
             pointing_at_object: false,
+            camera: Camera::at(V3f::default()),
+            position: V3f::default(),
             inventory: None,
             hotbar_slots: 8,
             selected: 0,
@@ -902,5 +921,145 @@ mod tests {
         assert_eq!(image.pixel(76 + 4, 244 + 48 - 5), Some([255, 201, 0, 255]));
         assert_eq!(image.pixel(76 + 44, 244 + 48 - 5), Some([0, 0, 0, 255]));
         assert_ne!(image.pixel(76 + 44, 244 + 48 - 9), Some([255; 4]));
+    }
+
+    // ---- the world's elements ----
+
+    fn waypoint(world: V3f, item: u32) -> HudElement {
+        HudElement {
+            kind: HudKind::Waypoint,
+            name: "I".into(),
+            text: "m".into(),
+            number: 0x0000_ff00,
+            item,
+            world_pos: world,
+            align: v2(1.0, 1.0),
+            ..HudElement::default()
+        }
+    }
+
+    #[test]
+    fn a_waypoint_is_a_name_where_the_place_is_seen() {
+        let ahead = V3f {
+            x: 0.0,
+            y: 0.0,
+            z: 10.0,
+        };
+        let map = elements(vec![waypoint(ahead, 1)]);
+        let image = drawn(&screen(&map), 400, 200);
+        // straight ahead is the middle, where the top bar of the I starts
+        // two pixels in
+        assert_eq!(image.pixel(202, 100), Some(GREEN));
+        assert_eq!(image.pixel(200, 100), Some(CLEAR));
+        // a precision of none leaves the distance out
+        assert_eq!(image.pixel(202, 116), Some(CLEAR));
+        // behind the eye it is not seen
+        let behind = V3f {
+            x: 0.0,
+            y: 0.0,
+            z: -10.0,
+        };
+        let map = elements(vec![waypoint(behind, 1)]);
+        assert_eq!(drawn(&screen(&map), 400, 200), Image::new(400, 200, CLEAR));
+    }
+
+    #[test]
+    fn a_waypoint_says_how_far_off_it_is() {
+        let ahead = V3f {
+            x: 3.0,
+            y: 0.0,
+            z: 4.0,
+        };
+        // the item is the precision plus one: 0 decimals' worth is 1
+        let map = elements(vec![waypoint(ahead, 0)]);
+        let image = drawn(&screen(&map), 400, 200);
+        // the line below the name has the distance, "5m"
+        let below = (290..360).any(|x| (116..132).any(|y| image.pixel(x, y) == Some(GREEN)));
+        assert!(below);
+        assert_eq!(world::distance_text(10.0, 12.345, "m"), "12.3m");
+        assert_eq!(world::distance_text(1.0, 5.0, "m"), "5m");
+    }
+
+    #[test]
+    fn an_image_waypoint_is_a_picture_where_the_place_is_seen() {
+        let element = HudElement {
+            kind: HudKind::ImageWaypoint,
+            text: "red.png".into(),
+            world_pos: V3f {
+                x: 0.0,
+                y: 0.0,
+                z: 10.0,
+            },
+            scale: v2(2.0, 2.0),
+            ..HudElement::default()
+        };
+        let map = elements(vec![element]);
+        let image = drawn(&screen(&map), 400, 200);
+        // centered on it: 4 pixels across
+        assert_eq!(image.pixel(198, 98), Some(RED));
+        assert_eq!(image.pixel(201, 101), Some(RED));
+        assert_eq!(image.pixel(202, 100), Some(CLEAR));
+    }
+
+    fn compass(dir: u32, number: u32, size: V2f) -> HudElement {
+        HudElement {
+            kind: HudKind::Compass,
+            text: "split.png".into(),
+            dir,
+            number,
+            size,
+            scale: v2(1.0, 1.0),
+            align: v2(1.0, 1.0),
+            ..HudElement::default()
+        }
+    }
+
+    #[test]
+    fn a_compass_can_turn_its_picture() {
+        let up = |dir| {
+            let map = elements(vec![compass(dir, 90, v2(8.0, 8.0))]);
+            drawn(&screen(&map), 20, 20)
+        };
+        // turned a quarter the way that is counterclockwise, the right half
+        // goes to the top and the left half to the bottom
+        let turned = up(0);
+        assert_eq!(turned.pixel(4, 1), Some(GREEN));
+        assert_eq!(turned.pixel(4, 6), Some(RED));
+        let back = up(1);
+        assert_eq!(back.pixel(4, 1), Some(RED));
+        assert_eq!(back.pixel(4, 6), Some(GREEN));
+    }
+
+    #[test]
+    fn a_compass_can_slide_its_picture() {
+        let map = elements(vec![compass(2, 180, v2(8.0, 4.0))]);
+        let image = drawn(&screen(&map), 20, 20);
+        // half a turn slides it half its width
+        assert_eq!(
+            row(&image, 0, 0, 8),
+            [GREEN, GREEN, GREEN, GREEN, RED, RED, RED, RED]
+        );
+        assert_eq!(image.pixel(8, 0), Some(CLEAR));
+        let map = elements(vec![compass(2, 0, v2(8.0, 4.0))]);
+        let image = drawn(&screen(&map), 20, 20);
+        assert_eq!(
+            row(&image, 0, 0, 8),
+            [RED, RED, RED, RED, GREEN, GREEN, GREEN, GREEN]
+        );
+    }
+
+    #[test]
+    fn the_compass_follows_the_way_the_camera_faces() {
+        let mut s_camera = Camera::at(V3f::default());
+        s_camera.yaw = 180.0;
+        let map = elements(vec![compass(2, 0, v2(8.0, 4.0))]);
+        let mut s = screen(&map);
+        s.camera = s_camera;
+        // facing the opposite way is half a turn from facing +z
+        let image = drawn(&s, 20, 20);
+        assert_eq!(
+            row(&image, 0, 0, 8),
+            [GREEN, GREEN, GREEN, GREEN, RED, RED, RED, RED]
+        );
     }
 }
