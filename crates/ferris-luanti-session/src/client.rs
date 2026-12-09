@@ -478,6 +478,16 @@ impl<A: AuthProvider> Client<A> {
         &self.session
     }
 
+    /// The time of day now: [`Session::time_of_day`].
+    pub fn time_of_day(&self) -> Option<u16> {
+        self.session.time_of_day(self.start.elapsed())
+    }
+
+    /// How bright sunlight is now, 0 to 1000: [`Session::day_night_ratio`].
+    pub fn day_night_ratio(&self) -> u16 {
+        self.session.day_night_ratio(self.start.elapsed())
+    }
+
     /// The transport.
     pub fn transport(&self) -> &UdpTransport {
         &self.transport

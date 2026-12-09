@@ -38,6 +38,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::daylight::Daylight;
 use crate::physics::{self, Body, Params, WalkInput};
 use crate::reconnect::ReconnectCause;
 use ferris_luanti_proto::content::ToolCapabilities;
@@ -47,7 +48,7 @@ use ferris_luanti_proto::formspec::{Form, Formspec, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
 use ferris_luanti_proto::map::{MapBlock, Node, block_pos_of};
 use ferris_luanti_proto::message::{
-    AuthMethods, BS, ChatKind, DenyReason, InteractAction, LATEST_PROTOCOL_VERSION,
+    AuthMethods, BS, ChatKind, DenyReason, InteractAction, LATEST_PROTOCOL_VERSION, Lighting,
     MediaAnnouncement, PROTOCOL_VERSION_MIN, PlayerListKind, PlayerPos, PointedThing,
     SERIALIZATION_VERSION, ToClient, ToServer,
 };
@@ -997,6 +998,7 @@ pub struct Session<A> {
     join_deadline: Option<Duration>,
     chat: ChatState,
     world: World,
+    daylight: Daylight,
     /// Blocks received and not yet acknowledged to the server.
     block_acks: Vec<V3s16>,
     player: Player,
@@ -1090,6 +1092,7 @@ impl<A: AuthProvider> Session<A> {
             content: Content::default(),
             join_deadline: None,
             world: World::new(),
+            daylight: Daylight::default(),
             block_acks: Vec::new(),
             inventory: Inventory::new(),
             detached: BTreeMap::new(),
@@ -1484,6 +1487,25 @@ impl<A: AuthProvider> Session<A> {
     /// it: the server's answer does, so wait for the next event.
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
+    }
+
+    /// The time of day at `now`, from 0 (midnight) through 12000 (noon) to
+    /// 23999, or `None` until the server has said.
+    pub fn time_of_day(&self, now: Duration) -> Option<u16> {
+        self.daylight.time_of_day(now)
+    }
+
+    /// How bright sunlight is at `now`, from 0 to 1000, as Luanti's client
+    /// works it out: from the time of day, unless a mod has fixed it. It is
+    /// 1000, daylight, until the server has said anything.
+    pub fn day_night_ratio(&self, now: Duration) -> u16 {
+        self.daylight.day_night_ratio(now)
+    }
+
+    /// How the server wants the view lit, [`Lighting::default`] until it
+    /// says.
+    pub fn lighting(&self) -> &Lighting {
+        &self.daylight.lighting
     }
 
     /// How many hotbar slots there are: the size the server set
@@ -2477,7 +2499,7 @@ impl<A: AuthProvider> Session<A> {
             return Ok(());
         }
         let before = self.progress();
-        let result = self.dispatch(payload);
+        let result = self.dispatch(payload, now);
         if std::mem::take(&mut self.logged_in)
             && self
                 .server_protocol
@@ -2491,7 +2513,7 @@ impl<A: AuthProvider> Session<A> {
         result
     }
 
-    fn dispatch(&mut self, payload: &[u8]) -> Result<(), SessionError> {
+    fn dispatch(&mut self, payload: &[u8], now: Duration) -> Result<(), SessionError> {
         // before the hello, nothing depends on the version
         let protocol = self.server_protocol.unwrap_or(LATEST_PROTOCOL_VERSION);
         let message = ToClient::decode_for(payload, protocol)?;
@@ -2499,6 +2521,8 @@ impl<A: AuthProvider> Session<A> {
             // kept for [`Session::walk`]; the message still goes on as usual
             self.player.set_movement(*movement);
         }
+        // kept for screenshots and the like; also passed on as usual
+        self.daylight.follow(&message, now);
         match (self.state, message) {
             (
                 _,
@@ -3858,6 +3882,66 @@ mod tests {
 
     fn command_of(o: &Outgoing) -> u16 {
         u16::from_be_bytes([o.payload[0], o.payload[1]])
+    }
+
+    #[test]
+    fn the_time_of_day_runs_on_at_the_servers_speed() {
+        let mut s = ready();
+        assert_eq!(s.time_of_day(ms(10)), None);
+        // nothing known yet: daylight, as Luanti's client starts out
+        assert_eq!(s.day_night_ratio(ms(10)), 1000);
+
+        // 72 game seconds a second is 20 of the day's 24000 steps a second
+        let message = ToClient::TimeOfDay {
+            time: 23_900,
+            speed: 72.0,
+        };
+        feed(&mut s, &message.encode().unwrap());
+        assert_eq!(s.time_of_day(ms(10)), Some(23_900));
+        assert_eq!(s.time_of_day(ms(2_010)), Some(23_940));
+        assert_eq!(s.time_of_day(ms(10_010)), Some(100));
+    }
+
+    #[test]
+    fn sunlight_follows_the_time_of_day_until_the_server_overrides_it() {
+        let mut s = ready();
+        for (time, ratio) in [(0, 175), (5_250, 425), (12_000, 1000), (19_000, 300)] {
+            let message = ToClient::TimeOfDay { time, speed: 0.0 };
+            feed(&mut s, &message.encode().unwrap());
+            assert_eq!(s.day_night_ratio(ms(60_000)), ratio, "at {time}");
+        }
+
+        let half = ToClient::DayNightOverride {
+            enabled: true,
+            ratio: 0x8000,
+        };
+        feed(&mut s, &half.encode().unwrap());
+        assert_eq!(s.day_night_ratio(ms(60_000)), 500);
+
+        let off = ToClient::DayNightOverride {
+            enabled: false,
+            ratio: 0,
+        };
+        feed(&mut s, &off.encode().unwrap());
+        assert_eq!(s.day_night_ratio(ms(60_000)), 300);
+    }
+
+    #[test]
+    fn the_lighting_the_server_sets_is_kept_and_passed_on() {
+        let mut s = ready();
+        assert_eq!(*s.lighting(), Lighting::default());
+        while s.poll_event().is_some() {}
+
+        let lighting = Lighting {
+            ambient_occlusion_gamma: 2.5,
+            ..Lighting::default()
+        };
+        feed(&mut s, &ToClient::Lighting(lighting).encode().unwrap());
+        assert_eq!(*s.lighting(), lighting);
+        assert_eq!(
+            s.poll_event(),
+            Some(Event::Message(ToClient::Lighting(lighting)))
+        );
     }
 
     #[test]
