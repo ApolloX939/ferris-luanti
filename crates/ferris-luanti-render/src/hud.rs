@@ -24,7 +24,7 @@ use ferris_luanti_proto::inventory::{Inventory, ItemStack};
 use ferris_luanti_proto::wire::V3f;
 
 use crate::camera::Camera;
-use crate::image::Image;
+use crate::image::{Image, Rgba};
 use crate::picture;
 use crate::scene;
 use crate::scene::Item;
@@ -67,6 +67,9 @@ pub struct Screen<'a> {
     /// How bright the item in the player's hand is, as
     /// [`held_light`](crate::scene::held_light) gives it.
     pub held_light: [f32; 3],
+    /// What is laid over the world and the held item, as
+    /// [`view_tint`](crate::scene::view_tint) gives it.
+    pub tint: Rgba,
     /// The texture behind the hotbar's slots, empty for none.
     pub hotbar_image: &'a str,
     /// The texture around the chosen slot, empty for the red frame.
@@ -108,6 +111,9 @@ pub fn draw<'a>(image: &mut Image, screen: &Screen<'a>, resources: &mut Resource
     if screen.flags & HUD_FLAG_WIELDITEM != 0 {
         context.held_item();
     }
+    let [width, height] = context.size();
+    let all = Rect::new(0, 0, width, height);
+    layer::fill(context.image, all, screen.tint);
     if screen.flags & HUD_FLAG_CROSSHAIR != 0 {
         context.crosshair();
     }
@@ -437,6 +443,7 @@ mod tests {
             hotbar_slots: 8,
             selected: 0,
             held_light: [1.0; 3],
+            tint: [0; 4],
             hotbar_image: "",
             hotbar_selected_image: "",
         }
@@ -860,6 +867,18 @@ mod tests {
         s.flags = HUD_FLAG_WIELDITEM;
         let (lower_right, _) = reddish(&with_items(&s, 320, 200));
         assert!(lower_right > 200, "{lower_right}");
+    }
+
+    #[test]
+    fn the_tint_lies_over_the_world_and_behind_the_hud() {
+        let none = BTreeMap::new();
+        let mut s = screen(&none);
+        s.flags = HUD_FLAG_CROSSHAIR;
+        s.tint = [0, 0, 255, 255];
+        let image = drawn(&s, 100, 60);
+        assert_eq!(image.pixel(0, 0), Some([0, 0, 255, 255]));
+        assert_eq!(image.pixel(99, 59), Some([0, 0, 255, 255]));
+        assert_eq!(image.pixel(50, 30), Some([255; 4]));
     }
 
     #[test]

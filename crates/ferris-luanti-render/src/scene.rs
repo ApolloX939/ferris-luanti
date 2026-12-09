@@ -20,6 +20,7 @@ mod objects;
 mod shapes;
 #[cfg(test)]
 mod testing;
+mod tint;
 
 use ferris_luanti_proto::inventory::ItemStack;
 
@@ -33,6 +34,7 @@ pub(crate) use item::{said, tint};
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
+pub use tint::view_tint;
 
 /// A flat four-cornered piece of the world.
 #[derive(Debug, Clone, PartialEq)]

@@ -489,11 +489,16 @@ fn seen(ratio: u16, [day, night]: Pair, source: u8, tint: [f32; 3]) -> [f32; 3] 
     color.map(|c| c.clamp(0.0, 1.0))
 }
 
+/// The color of the light a player is given.
+pub(super) fn player(ratio: u16, light: Pair) -> [f32; 3] {
+    seen(ratio, light, 0, [1.0; 3])
+}
+
 /// What the held item's texture is multiplied by. Luanti blends the light of
 /// the player's place with the sunlight for the player, and its shader blends
 /// the result with it once more.
 pub(super) fn wielded(ratio: u16, [day, night]: Pair) -> [f32; 3] {
-    let once = seen(ratio, [day, night], 0, [1.0; 3]);
+    let once = player(ratio, [day, night]);
     // the share of the light that is the sun's
     let share = if day < night {
         0.0

@@ -32,6 +32,11 @@ fn turned([x, y, z]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// The node whose light a player with their feet at `position` is given.
+pub(super) fn light_place(position: V3f) -> [i32; 3] {
+    [position.x, position.y + LIGHT_HEIGHT, position.z].map(|c| c.round() as i32)
+}
+
 /// How bright the held item of a player whose feet are at `position` is drawn,
 /// for each of red, green and blue. `blocks`, `definition` and `light` are as
 /// [`of_blocks`](super::of_blocks) takes them.
@@ -49,7 +54,7 @@ pub fn held_light(
     };
     let lighter = Lighter::new(light, blocks, &mut definition);
     let map = Map::of(blocks);
-    let eye = [position.x, position.y + LIGHT_HEIGHT, position.z].map(|c| c.round() as i32);
+    let eye = light_place(position);
     let Some(pair) = lighter.at_object(&map, &[eye], 0) else {
         return [1.0; 3];
     };
