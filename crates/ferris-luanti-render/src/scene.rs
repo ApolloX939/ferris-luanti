@@ -13,12 +13,14 @@ use ferris_luanti_proto::wire::{V3f, V3s16};
 mod flat;
 mod light;
 mod liquid;
+mod mesh;
 mod shapes;
 #[cfg(test)]
 mod testing;
 
 use crate::canvas::Vertex;
 use crate::image::Rgba;
+use crate::model::{self, Model};
 use crate::texture;
 pub use light::Light;
 use light::{Lighter, Lit};
@@ -202,6 +204,8 @@ struct Builder<'m, 'a> {
     textures: HashMap<Texture, usize>,
     map: &'m Map<'a>,
     lighter: Lighter,
+    /// How many more faces models may make.
+    model_faces: usize,
 }
 
 impl Builder<'_, '_> {
@@ -258,7 +262,7 @@ impl Builder<'_, '_> {
                 uv: uv[i],
                 color: self
                     .lighter
-                    .color(light.map(|light| light[i]), source, lit, color),
+                    .color(light.map(|light| light[i]), source, lit, i, color),
             }
         });
         let texture = self.texture(tile);
@@ -331,7 +335,7 @@ impl Builder<'_, '_> {
 /// The faces of the nodes in `blocks`, each block with its block position,
 /// lit as `light` says.
 /// `definition` gives the definition of a content id, and `media` the file of
-/// an image name, for palettes.
+/// a name, for palettes and models.
 ///
 /// Sides that cannot be seen are left out, as Luanti leaves them out: a cube's
 /// against another cube or more of the same node, or against a block that is
@@ -350,7 +354,9 @@ pub fn of_blocks(
         textures: HashMap::new(),
         map: &map,
         lighter: Lighter::new(light, blocks, &mut definition),
+        model_faces: mesh::MAX_MODEL_FACES,
     };
+    let mut models: HashMap<String, Option<Model>> = HashMap::new();
     let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
         for (index, node) in block.nodes().iter().enumerate() {
@@ -406,6 +412,15 @@ pub fn of_blocks(
                 DrawType::Signlike => built.sign(&here),
                 DrawType::Firelike => built.fire(&here, &map),
                 DrawType::Raillike => built.rail(&here, &map, &mut definition),
+                DrawType::Mesh => {
+                    let name = &here.features.mesh;
+                    let model = models
+                        .entry(name.clone())
+                        .or_insert_with(|| media(name).and_then(|b| model::load(name, &b)));
+                    if let Some(model) = model {
+                        built.model(&here, model);
+                    }
+                }
                 _ => {}
             }
         }

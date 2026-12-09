@@ -10,7 +10,7 @@ use super::{Builder, CORNER_UV, Here, Lit, Map};
 
 /// Two of a point's coordinates turned about the third by `degrees`, as
 /// Irrlicht's `rotateXZBy`, `rotateXYBy` and `rotateYZBy` turn them.
-fn turn(point: &mut [f32; 3], first: usize, second: usize, degrees: f32) {
+pub(super) fn turn(point: &mut [f32; 3], first: usize, second: usize, degrees: f32) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (a, b) = (point[first], point[second]);
     point[first] = a * cos - b * sin;

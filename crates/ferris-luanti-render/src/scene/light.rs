@@ -108,14 +108,20 @@ pub(super) enum Lit {
     /// A picture standing in the node `up` above, lit from its corners and
     /// not shaded.
     Flat { up: i8 },
+    /// A piece of a model, lit as a box is but by the way each of its
+    /// corners faces.
+    Model { normals: [[f32; 3]; 4] },
 }
 
 impl Lit {
-    /// The side it is shaded as.
-    fn side(self) -> Option<usize> {
+    /// The way a corner faces, if it is shaded for it.
+    fn normal(self, corner: usize) -> Option<[f32; 3]> {
         match self {
-            Self::Side(side) | Self::Liquid(side) | Self::Pane(side) => Some(side),
-            Self::Box { side, .. } => Some(side),
+            Self::Side(side) | Self::Liquid(side) | Self::Pane(side) => {
+                Some(SIDES[side].0.map(f32::from))
+            }
+            Self::Box { side, .. } => Some(SIDES[side].0.map(f32::from)),
+            Self::Model { normals } => Some(normals[corner]),
             Self::Flat { .. } => None,
         }
     }
@@ -338,7 +344,7 @@ impl Lighter {
                 }));
             }
             Lit::Flat { up } => up,
-            Lit::Box { .. } | Lit::Pane(_) => 0,
+            Lit::Box { .. } | Lit::Pane(_) | Lit::Model { .. } => 0,
         };
         let node = [at[0], at[1] + i32::from(up), at[2]];
         let frame = match self.frame {
@@ -355,21 +361,33 @@ impl Lighter {
                 frame
             }
         };
-        Some(points.map(|[x, y, z]| match lit {
-            Lit::Box { side, scale } => {
-                let boost = f32::from(SIDES[side].0[1]).max(0.0);
-                frame.at([x, y, z].map(|c| c / scale), boost)
+        Some(std::array::from_fn(|i| {
+            let [x, y, z] = points[i];
+            let boost = |normal: [f32; 3]| normal[1].max(0.0);
+            match lit {
+                Lit::Box { side, scale } => {
+                    let up = boost(SIDES[side].0.map(f32::from));
+                    frame.at([x, y, z].map(|c| c / scale), up)
+                }
+                Lit::Model { normals } => frame.at([x, y, z], boost(normals[i])),
+                _ => frame.at([x, y - f32::from(up), z], 0.0),
             }
-            _ => frame.at([x, y - f32::from(up), z], 0.0),
         }))
     }
 
     /// The color a corner's texture is multiplied by, given its light, the
     /// way its face points and the tile's own color.
-    pub(super) fn color(&self, light: Option<Pair>, source: u8, lit: Lit, tile: Rgba) -> [f32; 3] {
-        let shade = match lit.side() {
+    pub(super) fn color(
+        &self,
+        light: Option<Pair>,
+        source: u8,
+        lit: Lit,
+        corner: usize,
+        tile: Rgba,
+    ) -> [f32; 3] {
+        let shade = match lit.normal(corner) {
             // a light source is the same on every side
-            Some(side) if source == 0 => shading(SIDES[side].0.map(f32::from)),
+            Some(normal) if source == 0 => shading(normal),
             _ => 1.0,
         };
         let tint: [f32; 3] = std::array::from_fn(|c| f32::from(tile[c]) / 255.0 * shade);
