@@ -3,7 +3,7 @@
 use crate::camera::Camera;
 use crate::canvas::Canvas;
 use crate::image::{Image, Rgba};
-use crate::scene::Mesh;
+use crate::scene::{Frame, Mesh};
 use crate::texture;
 
 /// Draws `mesh` as `camera` sees it, over the color `sky`. `media` gives the
@@ -21,7 +21,10 @@ pub fn take(
     let textures: Vec<Image> = mesh
         .textures
         .iter()
-        .map(|name| texture::make(name, &mut media).unwrap_or_else(texture::missing))
+        .map(|t| {
+            let image = texture::make(&t.name, &mut media).unwrap_or_else(texture::missing);
+            first_frame(image, t.frame)
+        })
         .collect();
     let mut canvas = Canvas::new(camera, width, height, sky);
     for face in &mesh.faces {
@@ -33,6 +36,29 @@ pub fn take(
         canvas.triangle([a, c, d], texture, face.backface_culling);
     }
     canvas.into_image()
+}
+
+/// The first frame of an animated texture.
+fn first_frame(image: Image, frame: Frame) -> Image {
+    let (width, height) = (image.width(), image.height());
+    match frame {
+        Frame::Whole => image,
+        Frame::Tall(across, down) => {
+            let one = u64::from(width) * u64::from(down) / u64::from(across.max(1));
+            texture::crop(
+                &image,
+                [0, 0],
+                [width, one.clamp(1, u64::from(height)) as u32],
+            )
+        }
+        Frame::Sheet(across, down) => {
+            let size = [
+                (width / u32::from(across.max(1))).max(1),
+                (height / u32::from(down.max(1))).max(1),
+            ];
+            texture::crop(&image, [0, 0], size)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,7 +93,7 @@ mod tests {
     /// stone at 5, 5, 5 sees.
     fn seen(position: [f32; 3], yaw: f32, pitch: f32) -> [Option<Rgba>; 4] {
         let block = block(&[(at(5, 5, 5), STONE)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition);
+        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
         let [x, y, z] = position;
         let mut camera = Camera::at(V3f { x, y, z });
         (camera.yaw, camera.pitch) = (yaw, pitch);
@@ -95,7 +121,7 @@ mod tests {
     #[test]
     fn a_missing_texture_is_a_checker() {
         let block = block(&[(at(5, 5, 5), STONE)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition);
+        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
         let camera = Camera::at(V3f {
             x: 5.0,
             y: 5.0,
@@ -107,6 +133,34 @@ mod tests {
             assert_eq!(image.pixel(70, 40), magenta);
             assert_eq!(image.pixel(90, 40), black);
             assert_eq!(image.pixel(90, 60), magenta);
+        }
+    }
+
+    #[test]
+    fn only_the_first_frame_of_an_animation_is_shown() {
+        const RED: Rgba = [255, 0, 0, 255];
+        // red in the top half, and in the top left quarter
+        let mut tall = Image::new(2, 4, [0, 255, 0, 255]);
+        let mut sheet = Image::new(4, 4, [0, 255, 0, 255]);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            tall.set_pixel(x, y, RED);
+            sheet.set_pixel(x, y, RED);
+        }
+        for (frame, picture) in [(Frame::Tall(1, 1), tall), (Frame::Sheet(2, 2), sheet)] {
+            let block = block(&[(at(5, 5, 5), STONE)]);
+            let mut mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+            for texture in &mut mesh.textures {
+                texture.frame = frame;
+            }
+            let camera = Camera::at(V3f {
+                x: 5.0,
+                y: 5.0,
+                z: 3.0,
+            });
+            let image = take(&mesh, &camera, 160, 100, SKY, |_| Some(picture.to_png()));
+            for at in [(70, 40), (90, 40), (70, 60), (90, 60)] {
+                assert_eq!(image.pixel(at.0, at.1), Some(RED), "{frame:?}");
+            }
         }
     }
 }

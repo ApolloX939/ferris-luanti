@@ -3,11 +3,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType};
+use ferris_luanti_proto::content::{
+    CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, ParamType2, TileAnimation, TileDef,
+};
 use ferris_luanti_proto::map::MapBlock;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 use crate::canvas::Vertex;
+use crate::image::Rgba;
+use crate::texture;
 
 /// A flat four-cornered piece of the world.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,11 +25,31 @@ pub struct Face {
     pub backface_culling: bool,
 }
 
+/// A texture a face shows: the first picture of an animated one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Texture {
+    /// The texture's name, as the node definition has it.
+    pub name: String,
+    /// Which part of the picture is the first frame.
+    pub frame: Frame,
+}
+
+/// How much of a picture one frame of its animation is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Frame {
+    /// All of it: no animation.
+    Whole,
+    /// The top of it, of this width to height.
+    Tall(u16, u16),
+    /// The top left of this many frames across and down.
+    Sheet(u8, u8),
+}
+
 /// Faces and the textures they show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
-    /// Texture names, as the node definitions have them.
-    pub textures: Vec<String>,
+    /// The textures.
+    pub textures: Vec<Texture>,
     /// The faces.
     pub faces: Vec<Face>,
 }
@@ -55,14 +79,119 @@ const SIDES: [([i8; 3], [[i8; 3]; 4]); 6] = [
 /// Where in its texture each of a side's corners is.
 const CORNER_UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
+/// For each of the 24 values of facedir, which tile each side shows and how
+/// many quarter turns its texture is given, in the order of [`SIDES`]
+/// (`dir_to_tile` in Luanti's `mapblock_mesh.cpp`).
+const FACEDIRS: [[(usize, u8); 6]; 24] = [
+    // turned about +y
+    [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)],
+    [(0, 3), (1, 1), (4, 0), (5, 0), (3, 0), (2, 0)],
+    [(0, 2), (1, 2), (3, 0), (2, 0), (5, 0), (4, 0)],
+    [(0, 1), (1, 3), (5, 0), (4, 0), (2, 0), (3, 0)],
+    // about +z
+    [(5, 0), (4, 2), (2, 3), (3, 1), (0, 2), (1, 0)],
+    [(2, 0), (3, 2), (4, 3), (5, 1), (0, 1), (1, 1)],
+    [(4, 0), (5, 2), (3, 3), (2, 1), (0, 0), (1, 2)],
+    [(3, 0), (2, 2), (5, 3), (4, 1), (0, 3), (1, 3)],
+    // about -z
+    [(4, 2), (5, 0), (2, 1), (3, 3), (1, 2), (0, 0)],
+    [(3, 2), (2, 0), (4, 1), (5, 3), (1, 3), (0, 3)],
+    [(5, 2), (4, 0), (3, 1), (2, 3), (1, 0), (0, 2)],
+    [(2, 2), (3, 0), (5, 1), (4, 3), (1, 1), (0, 1)],
+    // about +x
+    [(3, 3), (2, 3), (0, 3), (1, 3), (4, 1), (5, 3)],
+    [(5, 3), (4, 3), (0, 2), (1, 0), (3, 1), (2, 3)],
+    [(2, 3), (3, 3), (0, 1), (1, 1), (5, 1), (4, 3)],
+    [(4, 3), (5, 3), (0, 0), (1, 2), (2, 1), (3, 3)],
+    // about -x
+    [(2, 1), (3, 1), (1, 1), (0, 1), (4, 3), (5, 1)],
+    [(4, 1), (5, 1), (1, 2), (0, 0), (3, 3), (2, 1)],
+    [(3, 1), (2, 1), (1, 3), (0, 3), (5, 3), (4, 1)],
+    [(5, 1), (4, 1), (1, 0), (0, 2), (2, 3), (3, 1)],
+    // about -y
+    [(1, 2), (0, 2), (3, 2), (2, 2), (4, 2), (5, 2)],
+    [(1, 3), (0, 1), (5, 2), (4, 2), (3, 2), (2, 2)],
+    [(1, 0), (0, 0), (2, 2), (3, 2), (5, 2), (4, 2)],
+    [(1, 1), (0, 3), (4, 2), (5, 2), (2, 2), (3, 2)],
+];
+
+/// Which way a node is turned (`MapNode::getFaceDir`).
+fn facedir(features: &ContentFeatures, param2: u8) -> usize {
+    /// The facedir of each wallmounted value.
+    const WALLMOUNTED: [usize; 8] = [20, 0, 17, 15, 8, 6, 21, 1];
+    match features.param_type_2 {
+        ParamType2::Facedir | ParamType2::ColoredFacedir => usize::from(param2 & 0x1f) % 24,
+        ParamType2::FourDir | ParamType2::ColoredFourDir => usize::from(param2 & 3),
+        ParamType2::Wallmounted | ParamType2::ColoredWallmounted => {
+            WALLMOUNTED[usize::from(param2 & 7)]
+        }
+        _ => 0,
+    }
+}
+
+/// A texture coordinate given quarter turns (`setupCuboidVertices`).
+fn turned([u, v]: [f32; 2], quarters: u8) -> [f32; 2] {
+    match quarters {
+        1 => [1.0 - v, u],
+        2 => [1.0 - u, 1.0 - v],
+        3 => [v, 1.0 - u],
+        _ => [u, v],
+    }
+}
+
+/// The 256 colors of a palette image, which is stretched over them
+/// (`TextureSource::getPalette`).
+fn palette(name: &str, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<Rgba>> {
+    let image = texture::make(name, media)?;
+    let count = (u64::from(image.width()) * u64::from(image.height())).min(256) as u32;
+    let step = 256 / count.max(1);
+    let mut colors: Vec<Rgba> = (0..count)
+        .filter_map(|i| image.pixel(i % image.width(), i / image.width()))
+        .flat_map(|color| std::iter::repeat_n(color, step as usize))
+        .collect();
+    colors.resize(256, [255; 4]);
+    Some(colors)
+}
+
+/// The faces as they are gathered.
+#[derive(Default)]
+struct Builder {
+    mesh: Mesh,
+    textures: HashMap<Texture, usize>,
+}
+
+impl Builder {
+    fn texture(&mut self, tile: &TileDef) -> usize {
+        let frame = match tile.animation {
+            TileAnimation::None => Frame::Whole,
+            TileAnimation::VerticalFrames {
+                aspect_w, aspect_h, ..
+            } => Frame::Tall(aspect_w, aspect_h),
+            TileAnimation::Sheet2d {
+                frames_w, frames_h, ..
+            } => Frame::Sheet(frames_w, frames_h),
+        };
+        let texture = Texture {
+            name: tile.name.clone(),
+            frame,
+        };
+        *self.textures.entry(texture.clone()).or_insert_with(|| {
+            self.mesh.textures.push(texture);
+            self.mesh.textures.len() - 1
+        })
+    }
+}
+
 /// The faces of the nodes in `blocks`, each block with its block position.
-/// `definition` gives the definition of a content id.
+/// `definition` gives the definition of a content id, and `media` the file of
+/// an image name, for palettes.
 ///
 /// A cube's side is left out where it cannot be seen: against another cube or
 /// the same node, and against a block that is not in `blocks`.
 pub fn of_blocks(
     blocks: &[(V3s16, &MapBlock)],
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Mesh {
     let by_position: HashMap<V3s16, &MapBlock> = blocks.iter().copied().collect();
     let node = |p: [i32; 3]| {
@@ -75,8 +204,8 @@ pub fn of_blocks(
         let [x, y, z] = p.map(|c| c.rem_euclid(16) as usize);
         block.nodes().get(x + y * 16 + z * 256).copied()
     };
-    let mut mesh = Mesh::default();
-    let mut textures: HashMap<String, usize> = HashMap::new();
+    let mut built = Builder::default();
+    let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
         for (index, here) in block.nodes().iter().enumerate() {
             if matches!(here.content, CONTENT_AIR | CONTENT_IGNORE) {
@@ -93,6 +222,23 @@ pub fn of_blocks(
                 i32::from(position.y) * 16 + (index / 16 % 16) as i32,
                 i32::from(position.z) * 16 + (index / 256) as i32,
             ];
+            let turns = &FACEDIRS[facedir(&features, here.param2)];
+            // the node's own color, where a tile has none
+            let own = (!features.palette_name.is_empty())
+                .then(|| {
+                    palettes
+                        .entry(features.palette_name.clone())
+                        .or_insert_with(|| palette(&features.palette_name, media))
+                        .as_ref()
+                        .map(|colors| colors[usize::from(here.param2)])
+                })
+                .flatten()
+                .unwrap_or([
+                    features.color.r,
+                    features.color.g,
+                    features.color.b,
+                    features.color.a,
+                ]);
             for (side, (toward, corners)) in SIDES.iter().enumerate() {
                 let next = std::array::from_fn(|i| p[i] + i32::from(toward[i]));
                 let Some(next) = node(next) else {
@@ -106,29 +252,32 @@ pub fn of_blocks(
                 if hidden {
                     continue;
                 }
-                let tile = &features.tiles[side];
-                let texture = *textures.entry(tile.name.clone()).or_insert_with(|| {
-                    mesh.textures.push(tile.name.clone());
-                    mesh.textures.len() - 1
-                });
-                let corners = std::array::from_fn(|i| {
-                    let [x, y, z] =
-                        std::array::from_fn(|a| p[a] as f32 + f32::from(corners[i][a]) * 0.5);
-                    Vertex {
-                        position: V3f { x, y, z },
-                        uv: CORNER_UV[i],
-                        color: [1.0; 3],
+                let (tile, quarters) = turns[side];
+                for tile in [&features.tiles[tile], &features.overlay_tiles[tile]] {
+                    if tile.name.is_empty() {
+                        continue;
                     }
-                });
-                mesh.faces.push(Face {
-                    corners,
-                    texture,
-                    backface_culling: tile.backface_culling,
-                });
+                    let color = tile.color.map_or(own, |c| [c.r, c.g, c.b, c.a]);
+                    let corners = std::array::from_fn(|i| {
+                        let [x, y, z] =
+                            std::array::from_fn(|a| p[a] as f32 + f32::from(corners[i][a]) * 0.5);
+                        Vertex {
+                            position: V3f { x, y, z },
+                            uv: turned(CORNER_UV[i], quarters),
+                            color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
+                        }
+                    });
+                    let texture = built.texture(tile);
+                    built.mesh.faces.push(Face {
+                        corners,
+                        texture,
+                        backface_culling: tile.backface_culling,
+                    });
+                }
             }
         }
     }
-    mesh
+    built.mesh
 }
 
 #[cfg(test)]
@@ -136,8 +285,10 @@ pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use ferris_luanti_proto::map::Node;
+    use ferris_luanti_proto::wire::Color;
 
     use super::*;
+    use crate::image::Image;
 
     pub(crate) const STONE: u16 = 1;
     pub(crate) const DIRT: u16 = 2;
@@ -180,7 +331,9 @@ pub(crate) mod tests {
 
     fn faces(nodes: &[(V3s16, u16)]) -> usize {
         let block = block(nodes);
-        of_blocks(&[(at(0, 0, 0), &block)], definition).faces.len()
+        of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None)
+            .faces
+            .len()
     }
 
     #[test]
@@ -204,8 +357,9 @@ pub(crate) mod tests {
     #[test]
     fn an_undefined_node_is_drawn_as_unknown() {
         let block = block(&[(at(5, 5, 5), 999)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition);
-        assert_eq!(mesh.textures, ["unknown_node.png"]);
+        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+        assert_eq!(mesh.textures.len(), 1);
+        assert_eq!(mesh.textures[0].name, "unknown_node.png");
         assert_eq!(mesh.faces.len(), 6);
     }
 
@@ -223,14 +377,17 @@ pub(crate) mod tests {
             block(&[(at(0, 5, 5), DIRT)]),
         );
         let blocks = [(at(0, 0, 0), &west), (at(1, 0, 0), &east)];
-        assert_eq!(of_blocks(&blocks, definition).faces.len(), 10);
+        assert_eq!(
+            of_blocks(&blocks, definition, &mut |_| None).faces.len(),
+            10
+        );
     }
 
     #[test]
     fn a_face_is_where_its_node_is() {
         // node 2 of block -1 along x is at x = -14
         let block = block(&[(at(2, 5, 7), STONE)]);
-        let mesh = of_blocks(&[(at(-1, 0, 0), &block)], definition);
+        let mesh = of_blocks(&[(at(-1, 0, 0), &block)], definition, &mut |_| None);
         for face in &mesh.faces {
             for corner in face.corners {
                 let p = corner.position;
@@ -240,5 +397,130 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// The mesh of one stone at 5, 5, 5 with its definition changed.
+    fn stone(param2: u8, change: impl Fn(&mut ContentFeatures)) -> Mesh {
+        let mut block = block(&[]);
+        let node = Node {
+            param2,
+            ..Node::new(STONE)
+        };
+        block.set_node(at(5, 5, 5), node);
+        let mut changed = ContentFeatures::clone(&definition(STONE).unwrap());
+        change(&mut changed);
+        let changed = Arc::new(changed);
+        let mut palette = |name: &str| {
+            let mut image = Image::new(2, 1, [0, 0, 255, 255]);
+            image.set_pixel(1, 0, [0, 255, 0, 255]);
+            (name == "palette.png").then(|| image.to_png())
+        };
+        of_blocks(
+            &[(at(0, 0, 0), &block)],
+            |_| Some(changed.clone()),
+            &mut palette,
+        )
+    }
+
+    /// The face on the side of 5, 5, 5 toward `toward`.
+    fn side(mesh: &Mesh, toward: [f32; 3]) -> &Face {
+        let middle = toward.map(|t| 5.0 + t * 0.5);
+        mesh.faces
+            .iter()
+            .find(|face| {
+                let corners = face
+                    .corners
+                    .map(|c| [c.position.x, c.position.y, c.position.z]);
+                (0..3).all(|a| corners.iter().map(|c| c[a]).sum::<f32>() == middle[a] * 4.0)
+            })
+            .unwrap()
+    }
+
+    fn name<'a>(mesh: &'a Mesh, face: &Face) -> &'a str {
+        &mesh.textures[face.texture].name
+    }
+
+    #[test]
+    fn facedir_turns_the_tiles() {
+        // facedir 1 is a quarter turn about +y
+        let mesh = stone(1, |f| f.param_type_2 = ParamType2::Facedir);
+        assert_eq!(name(&mesh, side(&mesh, [1.0, 0.0, 0.0])), "stone_north.png");
+        assert_eq!(name(&mesh, side(&mesh, [0.0, 0.0, -1.0])), "stone_east.png");
+        let top = side(&mesh, [0.0, 1.0, 0.0]);
+        assert_eq!(name(&mesh, top), "stone_top.png");
+        assert_eq!(top.corners[0].uv, [0.0, 1.0]);
+        // other bits of param2 are not the direction
+        let mesh = stone(1 + 4, |f| f.param_type_2 = ParamType2::ColoredFourDir);
+        assert_eq!(name(&mesh, side(&mesh, [1.0, 0.0, 0.0])), "stone_north.png");
+    }
+
+    #[test]
+    fn a_wallmounted_cube_turns_too() {
+        // 0 is mounted on the ceiling: upside down
+        let mesh = stone(0, |f| f.param_type_2 = ParamType2::Wallmounted);
+        assert_eq!(
+            name(&mesh, side(&mesh, [0.0, 1.0, 0.0])),
+            "stone_bottom.png"
+        );
+    }
+
+    #[test]
+    fn param2_means_no_direction_unless_the_definition_says() {
+        let mesh = stone(1, |_| {});
+        assert_eq!(name(&mesh, side(&mesh, [1.0, 0.0, 0.0])), "stone_east.png");
+    }
+
+    #[test]
+    fn the_nodes_color_tints_it_unless_a_tile_has_its_own() {
+        let mesh = stone(0, |f| {
+            f.color = Color {
+                a: 255,
+                r: 255,
+                g: 0,
+                b: 0,
+            };
+            f.tiles[0].color = Some(Color {
+                a: 255,
+                r: 0,
+                g: 255,
+                b: 0,
+            });
+        });
+        let color = |toward| side(&mesh, toward).corners[0].color;
+        assert_eq!(color([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        assert_eq!(color([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_palette_gives_the_color_param2_picks() {
+        // two colors, so the first 128 values of param2 have the first
+        for (param2, expected) in [(127, [0.0, 0.0, 1.0]), (128, [0.0, 1.0, 0.0])] {
+            let mesh = stone(param2, |f| {
+                f.param_type_2 = ParamType2::Color;
+                f.palette_name = "palette.png".to_string();
+            });
+            assert_eq!(mesh.faces[0].corners[0].color, expected);
+        }
+    }
+
+    #[test]
+    fn an_overlay_is_a_face_of_its_own_after_the_tile() {
+        let mesh = stone(0, |f| {
+            f.overlay_tiles[0].name = "moss.png".to_string();
+            f.overlay_tiles[0].color = Some(Color {
+                a: 255,
+                r: 0,
+                g: 255,
+                b: 0,
+            });
+        });
+        assert_eq!(mesh.faces.len(), 7);
+        assert_eq!(name(&mesh, &mesh.faces[0]), "stone_top.png");
+        assert_eq!(name(&mesh, &mesh.faces[1]), "moss.png");
+        assert_eq!(
+            mesh.faces[0].corners.map(|c| c.position),
+            mesh.faces[1].corners.map(|c| c.position)
+        );
+        assert_eq!(mesh.faces[1].corners[0].color, [0.0, 1.0, 0.0]);
     }
 }

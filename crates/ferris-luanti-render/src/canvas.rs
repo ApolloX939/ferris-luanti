@@ -60,7 +60,8 @@ impl Canvas {
         }
     }
 
-    /// Draws a triangle where nothing nearer has been drawn. Pixels of the
+    /// Draws a triangle where nothing nearer has been drawn: what is just as
+    /// near is drawn over. Pixels of the
     /// texture that are more transparent than not are holes.
     ///
     /// The front is where the corners go round clockwise. With
@@ -123,7 +124,7 @@ impl Canvas {
                 }
                 let nearness: f32 = (0..3).map(|i| weight[i] * near[i]).sum();
                 let index = y as usize * width as usize + x as usize;
-                if nearness <= self.nearness[index] {
+                if nearness < self.nearness[index] {
                     continue;
                 }
                 let mix = |value: fn(&Seen) -> f32| {
@@ -326,5 +327,13 @@ mod tests {
             true,
         );
         assert_eq!(canvas.into_image().pixel(80, 50), Some([100, 0, 100, 255]));
+    }
+
+    #[test]
+    fn of_two_in_the_same_place_the_later_shows() {
+        let mut canvas = canvas();
+        square(&mut canvas, 1.0, 4.0, &Image::new(1, 1, RED));
+        square(&mut canvas, 1.0, 4.0, &Image::new(1, 1, GREEN));
+        assert_eq!(canvas.into_image().pixel(80, 50), Some(GREEN));
     }
 }

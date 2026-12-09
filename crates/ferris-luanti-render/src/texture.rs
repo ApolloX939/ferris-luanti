@@ -416,7 +416,7 @@ fn scaled(image: &Image, [width, height]: [u32; 2]) -> Image {
 }
 
 /// The part of an image of `size` that starts at `from`.
-fn crop(image: &Image, from: [u32; 2], size: [u32; 2]) -> Image {
+pub(crate) fn crop(image: &Image, from: [u32; 2], size: [u32; 2]) -> Image {
     let mut out = Image::new(size[0], size[1], [0; 4]);
     for y in 0..size[1] {
         for x in 0..size[0] {
