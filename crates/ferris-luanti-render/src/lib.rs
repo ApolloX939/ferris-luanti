@@ -3,3 +3,4 @@
 //! on every machine.
 
 pub mod camera;
+pub mod image;

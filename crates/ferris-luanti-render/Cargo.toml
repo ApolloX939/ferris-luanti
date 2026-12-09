@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 ferris-luanti-proto.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true
