@@ -310,6 +310,14 @@ impl Model {
         global
     }
 
+    /// Where a joint of a name is in a pose, if there is one.
+    pub(crate) fn joint_placing(&self, pose: &Pose<'_>, name: &str) -> Option<Placing> {
+        let joint = self.joint(name)?;
+        self.global(self.local(pose).into_iter())
+            .get(joint)
+            .copied()
+    }
+
     /// Where each joint is within its parent in a pose.
     fn local(&self, pose: &Pose<'_>) -> Vec<Placing> {
         let mut moved: Vec<Option<Trs>> = vec![None; self.joints.len()];

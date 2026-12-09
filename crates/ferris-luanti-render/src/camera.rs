@@ -44,6 +44,12 @@ impl Camera {
         }
     }
 
+    /// Which ways are to the right and up in what it sees.
+    pub(crate) fn axes(&self) -> [V3f; 2] {
+        let projection = self.projection(1, 1);
+        [projection.right, projection.up]
+    }
+
     /// This camera for a picture `width` by `height` pixels.
     ///
     /// As in Luanti, the field of view is up and down, and a picture narrower

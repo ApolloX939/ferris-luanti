@@ -375,6 +375,58 @@ impl Lighter {
         }))
     }
 
+    /// The light inside whichever of `places` is brightest, for an object
+    /// that glows by `glow`, if the map's light is used (`updateLight`).
+    pub(super) fn at_object(&self, map: &Map<'_>, places: &[[i32; 3]], glow: i8) -> Option<Pair> {
+        let server = self.server.as_ref()?;
+        let decode = |level: u8| {
+            let glowing = (i32::from(level) + i32::from(glow)).clamp(0, 15);
+            server.levels[glowing as usize]
+        };
+        let found = places.iter().filter_map(|&at| {
+            let node = map.node(at)?;
+            let kind = self.kinds.get(&node.content)?;
+            let bank = |stored: u8| {
+                decode(if kind.holds {
+                    stored.max(kind.source)
+                } else {
+                    kind.source
+                })
+            };
+            Some([bank(node.param1 & 0x0f), bank(node.param1 >> 4)])
+        });
+        // in the open where nothing is known
+        Some(
+            found
+                .max_by_key(|light| light[0].max(light[1]))
+                .unwrap_or([255, 0]),
+        )
+    }
+
+    /// The color an object's texture is multiplied by where it faces
+    /// `normal`.
+    pub(super) fn object_color(
+        &self,
+        light: Option<Pair>,
+        glow: i8,
+        shaded: bool,
+        normal: [f32; 3],
+    ) -> [f32; 3] {
+        // a glow below none takes no notice of the light
+        let Ok(glow) = u8::try_from(glow) else {
+            return [1.0; 3];
+        };
+        let shade = if shaded && glow == 0 {
+            shading(normal)
+        } else {
+            1.0
+        };
+        match (&self.server, light) {
+            (Some(server), Some(light)) => seen(server.ratio, light, glow, [shade; 3]),
+            _ => [shade; 3],
+        }
+    }
+
     /// The color a corner's texture is multiplied by, given its light, the
     /// way its face points and the tile's own color.
     pub(super) fn color(

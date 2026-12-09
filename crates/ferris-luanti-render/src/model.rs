@@ -88,12 +88,12 @@ fn smooth_normals(part: &mut Part) {
 /// A turn and scale, then a move.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placing {
-    rows: [[f32; 3]; 3],
-    moved: [f32; 3],
+    pub(crate) rows: [[f32; 3]; 3],
+    pub(crate) moved: [f32; 3],
 }
 
 impl Placing {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         moved: [0.0; 3],
     };
@@ -126,12 +126,12 @@ impl Placing {
         }
     }
 
-    fn direction(&self, v: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn direction(&self, v: [f32; 3]) -> [f32; 3] {
         self.rows
             .map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
     }
 
-    fn point(&self, v: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn point(&self, v: [f32; 3]) -> [f32; 3] {
         let turned = self.direction(v);
         std::array::from_fn(|i| turned[i] + self.moved[i])
     }
@@ -162,8 +162,16 @@ impl Placing {
         }
     }
 
+    /// This with what is in it made so many times as large along each axis.
+    pub(crate) fn scaled(&self, by: [f32; 3]) -> Self {
+        Self {
+            rows: self.rows.map(|row| std::array::from_fn(|c| row[c] * by[c])),
+            moved: self.moved,
+        }
+    }
+
     /// `inner` placed within this one.
-    fn within(&self, inner: &Self) -> Self {
+    pub(crate) fn within(&self, inner: &Self) -> Self {
         let columns: [[f32; 3]; 3] =
             std::array::from_fn(|c| self.direction(inner.rows.map(|row| row[c])));
         Self {
@@ -173,7 +181,7 @@ impl Placing {
     }
 }
 
-fn unit(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn unit(v: [f32; 3]) -> [f32; 3] {
     let length = v.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length > 0.0 {
         v.map(|v| v / length)

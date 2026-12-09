@@ -14,16 +14,18 @@ mod flat;
 mod light;
 mod liquid;
 mod mesh;
+mod objects;
 mod shapes;
 #[cfg(test)]
 mod testing;
 
+use crate::camera::Camera;
 use crate::canvas::Vertex;
 use crate::image::Rgba;
-use crate::model::{self, Model};
 use crate::texture;
 pub use light::Light;
 use light::{Lighter, Lit};
+pub use objects::Object;
 
 /// A flat four-cornered piece of the world.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,10 +221,14 @@ impl Builder<'_, '_> {
                 frames_w, frames_h, ..
             } => Frame::Sheet(frames_w, frames_h),
         };
-        let texture = Texture {
+        self.named_texture(Texture {
             name: tile.name.clone(),
             frame,
-        };
+        })
+    }
+
+    /// The number of a texture among the mesh's, added if it is not yet.
+    fn named_texture(&mut self, texture: Texture) -> usize {
         *self.textures.entry(texture.clone()).or_insert_with(|| {
             self.mesh.textures.push(texture);
             self.mesh.textures.len() - 1
@@ -342,6 +348,20 @@ impl Builder<'_, '_> {
 /// not in `blocks`.
 pub fn of_blocks(
     blocks: &[(V3s16, &MapBlock)],
+    definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    light: Light,
+) -> Mesh {
+    let camera = Camera::at(V3f::default());
+    of_world(blocks, &[], &camera, definition, media, light)
+}
+
+/// The faces of the nodes in `blocks` and of `objects`, as [`of_blocks`]
+/// makes them. `camera` is where they are seen from, which sprites turn to.
+pub fn of_world(
+    blocks: &[(V3s16, &MapBlock)],
+    objects: &[Object<'_>],
+    camera: &Camera,
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     light: Light,
@@ -356,7 +376,7 @@ pub fn of_blocks(
         lighter: Lighter::new(light, blocks, &mut definition),
         model_faces: mesh::MAX_MODEL_FACES,
     };
-    let mut models: HashMap<String, Option<Model>> = HashMap::new();
+    let mut models = objects::Models::new();
     let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
         for (index, node) in block.nodes().iter().enumerate() {
@@ -413,11 +433,7 @@ pub fn of_blocks(
                 DrawType::Firelike => built.fire(&here, &map),
                 DrawType::Raillike => built.rail(&here, &map, &mut definition),
                 DrawType::Mesh => {
-                    let name = &here.features.mesh;
-                    let model = models
-                        .entry(name.clone())
-                        .or_insert_with(|| media(name).and_then(|b| model::load(name, &b)));
-                    if let Some(model) = model {
+                    if let Some(model) = objects::model(&mut models, &here.features.mesh, media) {
                         built.model(&here, model);
                     }
                 }
@@ -425,6 +441,7 @@ pub fn of_blocks(
             }
         }
     }
+    built.objects(objects, camera, &mut models, media);
     built.mesh
 }
 
