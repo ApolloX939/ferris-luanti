@@ -1,5 +1,6 @@
 //! Drawing textured triangles into a picture.
 
+use ferris_luanti_proto::content::AlphaMode;
 use ferris_luanti_proto::wire::V3f;
 
 use crate::camera::{Camera, Projection};
@@ -61,12 +62,22 @@ impl Canvas {
     }
 
     /// Draws a triangle where nothing nearer has been drawn: what is just as
-    /// near is drawn over. Pixels of the
-    /// texture that are more transparent than not are holes.
+    /// near is drawn over.
+    ///
+    /// `alpha` says what the texture's alpha means: nothing when opaque; when
+    /// clipping, pixels more transparent than not are holes; when blending,
+    /// the pixel is mixed with what is there, and hides nothing drawn later,
+    /// so draw those last and the farthest first.
     ///
     /// The front is where the corners go round clockwise. With
     /// `backface_culling` the back is not drawn.
-    pub fn triangle(&mut self, corners: [Vertex; 3], texture: &Image, backface_culling: bool) {
+    pub fn triangle(
+        &mut self,
+        corners: [Vertex; 3],
+        texture: &Image,
+        backface_culling: bool,
+        alpha: AlphaMode,
+    ) {
         let seen = corners.map(|c| Seen {
             view: self.projection.view(c.position),
             uv: c.uv,
@@ -85,21 +96,42 @@ impl Canvas {
             }
         }
         for i in 2..kept.len() {
-            self.fill([kept[0], kept[i - 1], kept[i]], texture, backface_culling);
+            self.fill(
+                [kept[0], kept[i - 1], kept[i]],
+                texture,
+                backface_culling,
+                alpha,
+            );
         }
     }
 
     /// Draws a triangle that is wholly ahead.
-    fn fill(&mut self, corners: [Seen; 3], texture: &Image, backface_culling: bool) {
-        let at = corners.map(|c| self.projection.screen(c.view));
+    fn fill(
+        &mut self,
+        mut corners: [Seen; 3],
+        texture: &Image,
+        backface_culling: bool,
+        alpha: AlphaMode,
+    ) {
+        let mut at = corners.map(|c| self.projection.screen(c.view));
         // twice the area of the triangle a, b, p, positive when clockwise
         let edge = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| {
             (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
         };
-        let area = edge(at[0], at[1], at[2]);
+        let mut area = edge(at[0], at[1], at[2]);
         if area == 0.0 || !area.is_finite() || (backface_culling && area < 0.0) {
             return;
         }
+        if area < 0.0 {
+            // a back is drawn by taking its corners the other way round
+            at.swap(1, 2);
+            corners.swap(1, 2);
+            area = -area;
+        }
+        // a pixel exactly on an edge belongs to the triangle on one side of
+        // it: the one for which it is a top or a left edge
+        let owns = |a: [f32; 2], b: [f32; 2]| b[1] < a[1] || (b[1] == a[1] && b[0] > a[0]);
+        let owned = [owns(at[1], at[2]), owns(at[2], at[0]), owns(at[0], at[1])];
         // the pixels it may cover
         let span = |axis: usize, size: u32| {
             let low = at.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
@@ -119,7 +151,7 @@ impl Canvas {
                     edge(at[2], at[0], p) / area,
                     edge(at[0], at[1], p) / area,
                 ];
-                if weight.iter().any(|&w| w < 0.0) {
+                if (0..3).any(|i| weight[i] < 0.0 || (weight[i] == 0.0 && !owned[i])) {
                     continue;
                 }
                 let nearness: f32 = (0..3).map(|i| weight[i] * near[i]).sum();
@@ -134,7 +166,7 @@ impl Canvas {
                         / nearness
                 };
                 let texel = sample(texture, [mix(|c| c.uv[0]), mix(|c| c.uv[1])]);
-                if texel[3] < 128 {
+                if alpha == AlphaMode::Clip && texel[3] < 128 {
                     continue;
                 }
                 let color = [
@@ -142,10 +174,21 @@ impl Canvas {
                     mix(|c| c.color[1]),
                     mix(|c| c.color[2]),
                 ];
-                let shade = |i: usize| (f32::from(texel[i]) * color[i]).round() as u8;
-                self.nearness[index] = nearness;
-                self.image
-                    .set_pixel(x, y, [shade(0), shade(1), shade(2), 255]);
+                let shade = |i: usize| (f32::from(texel[i]) * color[i]).round();
+                let mut out = [shade(0), shade(1), shade(2)];
+                if alpha == AlphaMode::Blend {
+                    // seen through: mixed with what is there, and in front of
+                    // nothing drawn after
+                    let part = f32::from(texel[3]) / 255.0;
+                    let under = self.image.pixel(x, y).unwrap_or_default();
+                    for i in 0..3 {
+                        out[i] = (out[i] * part + f32::from(under[i]) * (1.0 - part)).round();
+                    }
+                } else {
+                    self.nearness[index] = nearness;
+                }
+                let [r, g, b] = out.map(|v| v as u8);
+                self.image.set_pixel(x, y, [r, g, b, 255]);
             }
         }
     }
@@ -192,8 +235,8 @@ mod tests {
             uv: uv[i],
             color: [1.0; 3],
         });
-        canvas.triangle([c[0], c[1], c[2]], texture, cull);
-        canvas.triangle([c[0], c[2], c[3]], texture, cull);
+        canvas.triangle([c[0], c[1], c[2]], texture, cull, AlphaMode::Clip);
+        canvas.triangle([c[0], c[2], c[3]], texture, cull, AlphaMode::Clip);
     }
 
     /// A square facing the camera, `half` wide and tall to each side.
@@ -325,6 +368,7 @@ mod tests {
             [corner(-3.0, -3.0), corner(0.0, 3.0), corner(3.0, -3.0)],
             &texture,
             true,
+            AlphaMode::Clip,
         );
         assert_eq!(canvas.into_image().pixel(80, 50), Some([100, 0, 100, 255]));
     }
@@ -335,5 +379,70 @@ mod tests {
         square(&mut canvas, 1.0, 4.0, &Image::new(1, 1, RED));
         square(&mut canvas, 1.0, 4.0, &Image::new(1, 1, GREEN));
         assert_eq!(canvas.into_image().pixel(80, 50), Some(GREEN));
+    }
+
+    /// Draws a square `ahead` of the camera in one color, with an alpha mode.
+    fn pane(canvas: &mut Canvas, half: f32, ahead: f32, color: Rgba, alpha: AlphaMode) {
+        let corner = |x: f32, y: f32| Vertex {
+            position: v(x, y, ahead),
+            uv: [0.0, 0.0],
+            color: [1.0; 3],
+        };
+        let c = [
+            corner(-half, half),
+            corner(half, half),
+            corner(half, -half),
+            corner(-half, -half),
+        ];
+        let texture = Image::new(1, 1, color);
+        canvas.triangle([c[0], c[1], c[2]], &texture, true, alpha);
+        canvas.triangle([c[0], c[2], c[3]], &texture, true, alpha);
+    }
+
+    #[test]
+    fn an_opaque_face_has_no_holes() {
+        let mut canvas = canvas();
+        pane(&mut canvas, 1.0, 4.0, [255, 0, 0, 0], AlphaMode::Opaque);
+        assert_eq!(canvas.into_image().pixel(80, 50), Some(RED));
+    }
+
+    #[test]
+    fn a_blended_face_mixes_with_what_is_behind_it() {
+        let mut canvas = canvas();
+        pane(&mut canvas, 3.0, 6.0, GREEN, AlphaMode::Opaque);
+        pane(&mut canvas, 1.0, 4.0, [255, 0, 0, 51], AlphaMode::Blend);
+        assert_eq!(canvas.into_image().pixel(80, 50), Some([51, 204, 0, 255]));
+    }
+
+    #[test]
+    fn a_blended_face_hides_nothing_and_is_hidden_by_what_is_nearer() {
+        let mut canvas = canvas();
+        pane(&mut canvas, 1.0, 4.0, [255, 0, 0, 51], AlphaMode::Blend);
+        // drawn later and farther: not hidden by the blended one
+        pane(&mut canvas, 3.0, 6.0, GREEN, AlphaMode::Opaque);
+        assert_eq!(canvas.into_image().pixel(80, 50), Some(GREEN));
+        let mut canvas = super::tests::canvas();
+        pane(&mut canvas, 1.0, 4.0, GREEN, AlphaMode::Opaque);
+        pane(&mut canvas, 3.0, 6.0, [255, 0, 0, 51], AlphaMode::Blend);
+        assert_eq!(canvas.into_image().pixel(80, 50), Some(GREEN));
+    }
+
+    #[test]
+    fn a_blended_squares_two_halves_do_not_overlap() {
+        let mut canvas = canvas();
+        pane(
+            &mut canvas,
+            1.0,
+            2.0,
+            [255, 255, 255, 128],
+            AlphaMode::Blend,
+        );
+        let image = canvas.into_image();
+        let seen: std::collections::BTreeSet<Rgba> = (0..160)
+            .flat_map(|x| (0..100).map(move |y| (x, y)))
+            .filter_map(|(x, y)| image.pixel(x, y))
+            .collect();
+        // the sky, and the square over the sky: nothing blended twice
+        assert_eq!(seen.len(), 2, "{seen:?}");
     }
 }

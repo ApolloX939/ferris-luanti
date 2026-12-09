@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferris_luanti_proto::content::{
-    CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, TileAnimation, TileDef,
+    AlphaMode, CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, TileAnimation, TileDef,
 };
 use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod flat;
+mod liquid;
 mod shapes;
 #[cfg(test)]
 mod testing;
@@ -29,6 +30,8 @@ pub struct Face {
     pub texture: usize,
     /// Whether it cannot be seen from behind.
     pub backface_culling: bool,
+    /// What the texture's alpha means.
+    pub alpha: AlphaMode,
 }
 
 /// A texture a face shows: the first picture of an animated one.
@@ -241,6 +244,7 @@ impl Builder {
             corners,
             texture,
             backface_culling,
+            alpha: here.features.alpha,
         });
     }
 
@@ -248,8 +252,16 @@ impl Builder {
     /// it.
     fn quad(&mut self, here: &Here, tile: usize, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4]) {
         let features = &here.features;
-        for tile in [&features.tiles[tile], &features.overlay_tiles[tile]] {
-            self.face(here, tile, tile.backface_culling, corners, uv);
+        let base = &features.tiles[tile];
+        self.face(here, base, base.backface_culling, corners, uv);
+        let overlay = &features.overlay_tiles[tile];
+        let drawn = self.mesh.faces.len();
+        self.face(here, overlay, overlay.backface_culling, corners, uv);
+        // an overlay shows the tile under it where it is clear
+        for face in &mut self.mesh.faces[drawn..] {
+            if face.alpha == AlphaMode::Opaque {
+                face.alpha = AlphaMode::Clip;
+            }
         }
     }
 
@@ -343,6 +355,8 @@ pub fn of_blocks(
                 DrawType::Glasslike | DrawType::GlasslikeFramedOptional => {
                     built.glass(&here, &map);
                 }
+                DrawType::Liquid => built.still_liquid(&here, &map, &mut definition),
+                DrawType::FlowingLiquid => built.flowing_liquid(&here, &map, &mut definition),
                 DrawType::GlasslikeFramed => built.framed_glass(&here, &map),
                 DrawType::Fencelike => built.fence(&here, &map, &mut definition),
                 DrawType::Plantlike => built.plantlike(&here),
@@ -603,5 +617,14 @@ pub(crate) mod tests {
             mesh.faces[1].corners.map(|c| c.position)
         );
         assert_eq!(mesh.faces[1].corners[0].color, [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_face_has_the_nodes_alpha_mode_and_an_overlay_always_has_holes() {
+        let mesh = stone(0, |f| f.alpha = AlphaMode::Blend);
+        assert!(mesh.faces.iter().all(|f| f.alpha == AlphaMode::Blend));
+        let mesh = stone(0, |f| f.overlay_tiles[0].name = "moss.png".to_string());
+        assert_eq!(mesh.faces[0].alpha, AlphaMode::Opaque);
+        assert_eq!(mesh.faces[1].alpha, AlphaMode::Clip);
     }
 }

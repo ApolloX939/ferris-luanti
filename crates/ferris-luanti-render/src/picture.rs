@@ -1,9 +1,11 @@
 //! A picture of a mesh.
 
+use ferris_luanti_proto::content::AlphaMode;
+
 use crate::camera::Camera;
 use crate::canvas::Canvas;
 use crate::image::{Image, Rgba};
-use crate::scene::{Frame, Mesh};
+use crate::scene::{Face, Frame, Mesh};
 use crate::texture;
 
 /// Draws `mesh` as `camera` sees it, over the color `sky`. `media` gives the
@@ -27,13 +29,26 @@ pub fn take(
         })
         .collect();
     let mut canvas = Canvas::new(camera, width, height, sky);
-    for face in &mesh.faces {
+    // what is seen through goes last, the farthest first
+    let projection = camera.projection(width, height);
+    let distance = |face: &Face| {
+        let seen = face.corners.map(|c| projection.view(c.position));
+        let middle: [f32; 3] =
+            std::array::from_fn(|a| seen.iter().map(|c| c[a]).sum::<f32>() / 4.0);
+        middle.iter().map(|v| v * v).sum::<f32>()
+    };
+    let (mut through, solid): (Vec<&Face>, Vec<&Face>) = mesh
+        .faces
+        .iter()
+        .partition(|face| face.alpha == AlphaMode::Blend);
+    through.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
+    for face in solid.into_iter().chain(through) {
         let Some(texture) = textures.get(face.texture) else {
             continue;
         };
         let [a, b, c, d] = face.corners;
-        canvas.triangle([a, b, c], texture, face.backface_culling);
-        canvas.triangle([a, c, d], texture, face.backface_culling);
+        canvas.triangle([a, b, c], texture, face.backface_culling, face.alpha);
+        canvas.triangle([a, c, d], texture, face.backface_culling, face.alpha);
     }
     canvas.into_image()
 }
@@ -66,8 +81,10 @@ mod tests {
     use ferris_luanti_proto::wire::V3f;
 
     use super::*;
-    use crate::scene::of_blocks;
+
+    use crate::canvas::Vertex;
     use crate::scene::tests::{STONE, at, block, definition};
+    use crate::scene::{Texture, of_blocks};
 
     const SKY: Rgba = [1, 2, 3, 255];
 
@@ -162,5 +179,51 @@ mod tests {
                 assert_eq!(image.pixel(at.0, at.1), Some(RED), "{frame:?}");
             }
         }
+    }
+
+    #[test]
+    fn see_through_faces_are_drawn_last_and_farthest_first() {
+        let square = |ahead: f32| {
+            let c = |x: f32, y: f32| Vertex {
+                position: V3f { x, y, z: ahead },
+                uv: [0.0, 0.0],
+                color: [1.0; 3],
+            };
+            [c(-9.0, 9.0), c(9.0, 9.0), c(9.0, -9.0), c(-9.0, -9.0)]
+        };
+        let face = |ahead: f32, texture: usize, alpha: AlphaMode| Face {
+            corners: square(ahead),
+            texture,
+            backface_culling: true,
+            alpha,
+        };
+        let texture = |name: &str| Texture {
+            name: name.to_string(),
+            frame: Frame::Whole,
+        };
+        // nearest first: red over green over blue
+        let mesh = Mesh {
+            textures: vec![texture("red"), texture("green"), texture("blue")],
+            faces: vec![
+                face(2.0, 0, AlphaMode::Blend),
+                face(3.0, 1, AlphaMode::Blend),
+                face(4.0, 2, AlphaMode::Opaque),
+            ],
+        };
+        let media = |name: &str| {
+            let color = match name {
+                "red" => [255, 0, 0, 128],
+                "green" => [0, 255, 0, 128],
+                _ => [0, 0, 255, 255],
+            };
+            Some(Image::new(1, 1, color).to_png())
+        };
+        let camera = Camera::at(V3f {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        let image = take(&mesh, &camera, 16, 10, SKY, media);
+        assert_eq!(image.pixel(8, 5), Some([128, 64, 63, 255]));
     }
 }
