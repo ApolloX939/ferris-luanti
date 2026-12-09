@@ -69,21 +69,73 @@ struct Server {
     corner_power: f32,
 }
 
-/// How a face of a node is lit.
+/// How a face of a node is lit (`content_mapblock.cpp`).
 #[derive(Clone, Copy)]
 pub(super) enum Lit {
     /// The side of a cube with this number, lit from the nodes before it.
     Side(usize),
     /// A side of a still liquid, lit from the nodes around its own.
     Liquid(usize),
-    /// Not lit from the map.
-    Plain,
+    /// A side of a box in the node, lit from the node's corners; what faces
+    /// up keeps any direct sunlight. The box is shown `scale` times its size.
+    Box { side: usize, scale: f32 },
+    /// A pane of glass: lit from the node's corners, shaded as a side.
+    Pane(usize),
+    /// A picture standing in the node `up` above, lit from its corners and
+    /// not shaded.
+    Flat { up: i8 },
+}
+
+impl Lit {
+    /// The side it is shaded as.
+    fn side(self) -> Option<usize> {
+        match self {
+            Self::Side(side) | Self::Liquid(side) | Self::Pane(side) => Some(side),
+            Self::Box { side, .. } => Some(side),
+            Self::Flat { .. } => None,
+        }
+    }
+
+    /// Whether the face may be split along either diagonal.
+    pub(super) fn picks_diagonal(self) -> bool {
+        matches!(self, Self::Side(_) | Self::Liquid(_) | Self::Box { .. })
+    }
+}
+
+/// The light at the eight corners of a node, where x is bit 4 of the number,
+/// y bit 2 and z bit 1.
+#[derive(Clone, Copy)]
+struct Frame {
+    light: [Pair; 8],
+    /// Whether there is direct sunlight on the upright edge through a corner.
+    sunlit: [bool; 8],
+}
+
+impl Frame {
+    /// The light at a point given from the node's middle, with `boost` of any
+    /// direct sunlight (`blendLight`).
+    fn at(&self, point: [f32; 3], boost: f32) -> Pair {
+        // a little beyond the node, as far as Luanti lets it reach
+        let [x, y, z] = point.map(|c| (c + 0.5).clamp(-1.0, 2.0));
+        let (mut day, mut night) = (0.0, 0.0);
+        for k in 0..8 {
+            let along = |bit: usize, t: f32| if k & bit != 0 { t } else { 1.0 - t };
+            let weight = along(4, x) * along(2, y) * along(1, z);
+            let plain = f32::from(self.light[k][0]);
+            let sun = if self.sunlit[k] { 255.0 } else { plain };
+            day += weight * ((1.0 - boost) * plain + boost * sun);
+            night += weight * f32::from(self.light[k][1]);
+        }
+        [day, night].map(|v| v.round().clamp(0.0, 255.0) as u8)
+    }
 }
 
 /// Works out the colors of the corners of faces.
 pub(super) struct Lighter {
     server: Option<Server>,
     kinds: HashMap<u16, Kind>,
+    /// The node whose corners were last worked out, and what they were.
+    frame: Option<([i32; 3], Frame)>,
 }
 
 /// The brightness Luanti's client gives each light level unless the server
@@ -143,7 +195,11 @@ impl Lighter {
                 })
             }
         };
-        Self { server, kinds }
+        Self {
+            server,
+            kinds,
+            frame: None,
+        }
     }
 
     /// The light at the corner of node `p` toward `corner`, from the eight
@@ -231,36 +287,65 @@ impl Lighter {
         })
     }
 
-    /// The light of each corner of a face, if the map says any.
-    pub(super) fn corners(&self, map: &Map<'_>, at: [i32; 3], lit: Lit) -> Option<[Pair; 4]> {
+    /// The light of each corner of a face of the node at `at`, if the map's
+    /// light is used. `points` are the corners from the node's middle.
+    pub(super) fn corners(
+        &mut self,
+        map: &Map<'_>,
+        at: [i32; 3],
+        lit: Lit,
+        points: &[[f32; 3]; 4],
+    ) -> Option<[Pair; 4]> {
         let server = self.server.as_ref()?;
-        let (side, before) = match lit {
-            Lit::Side(side) => (side, true),
-            Lit::Liquid(side) => (side, false),
-            Lit::Plain => return None,
+        let kinds = &self.kinds;
+        // the node whose corners light a face inside it, and how high it is
+        let up = match lit {
+            Lit::Side(side) | Lit::Liquid(side) => {
+                let (toward, corners) = SIDES[side];
+                let before = matches!(lit, Lit::Side(_));
+                return Some(corners.map(|vertex| {
+                    if before {
+                        let p = std::array::from_fn(|a| at[a] + i32::from(toward[a]));
+                        let corner = std::array::from_fn(|a| vertex[a] - 2 * toward[a]);
+                        Self::corner(server, kinds, map, p, corner)
+                    } else {
+                        Self::corner(server, kinds, map, at, vertex)
+                    }
+                }));
+            }
+            Lit::Flat { up } => up,
+            Lit::Box { .. } | Lit::Pane(_) => 0,
         };
-        let (toward, corners) = SIDES[side];
-        Some(corners.map(|vertex| {
-            let (p, corner) = if before {
-                (
-                    std::array::from_fn(|a| at[a] + i32::from(toward[a])),
-                    std::array::from_fn(|a| vertex[a] - 2 * toward[a]),
-                )
-            } else {
-                (at, vertex)
-            };
-            Self::corner(server, &self.kinds, map, p, corner)
+        let node = [at[0], at[1] + i32::from(up), at[2]];
+        let frame = match self.frame {
+            Some((last, frame)) if last == node => frame,
+            _ => {
+                let light: [Pair; 8] = std::array::from_fn(|k| {
+                    let corner = [4, 2, 1].map(|bit| if k & bit != 0 { 1 } else { -1 });
+                    Self::corner(server, kinds, map, node, corner)
+                });
+                // direct sunlight at a corner reaches the one below or above
+                let sunlit = std::array::from_fn(|k| light[k][0] == 255 || light[k ^ 2][0] == 255);
+                let frame = Frame { light, sunlit };
+                self.frame = Some((node, frame));
+                frame
+            }
+        };
+        Some(points.map(|[x, y, z]| match lit {
+            Lit::Box { side, scale } => {
+                let boost = f32::from(SIDES[side].0[1]).max(0.0);
+                frame.at([x, y, z].map(|c| c / scale), boost)
+            }
+            _ => frame.at([x, y - f32::from(up), z], 0.0),
         }))
     }
 
     /// The color a corner's texture is multiplied by, given its light, the
     /// way its face points and the tile's own color.
     pub(super) fn color(&self, light: Option<Pair>, source: u8, lit: Lit, tile: Rgba) -> [f32; 3] {
-        let shade = match lit {
+        let shade = match lit.side() {
             // a light source is the same on every side
-            Lit::Side(side) | Lit::Liquid(side) if source == 0 => {
-                shading(SIDES[side].0.map(f32::from))
-            }
+            Some(side) if source == 0 => shading(SIDES[side].0.map(f32::from)),
             _ => 1.0,
         };
         let tint: [f32; 3] = std::array::from_fn(|c| f32::from(tile[c]) / 255.0 * shade);
@@ -299,8 +384,9 @@ fn seen(ratio: u16, [day, night]: Pair, source: u8, tint: [f32; 3]) -> [f32; 3] 
 
 #[cfg(test)]
 mod tests {
-    use ferris_luanti_proto::content::{DrawType, ParamType};
+    use ferris_luanti_proto::content::{Aabb, ContentFeatures, DrawType, NodeBox, ParamType};
     use ferris_luanti_proto::message::Lighting;
+    use ferris_luanti_proto::wire::V3f;
 
     use super::Light;
     use crate::scene::Mesh;
@@ -485,5 +571,130 @@ mod tests {
         assert_eq!(split([6, 5, 6]), Some(false));
         // the first dark: through the second and fourth
         assert_eq!(split([4, 5, 6]), Some(true));
+    }
+
+    const SHAPE: u16 = 31;
+    const DAY: [f32; 3] = [0.956, 0.956, 1.0];
+
+    fn shape(draw_type: DrawType) -> ContentFeatures {
+        shaped("shape", draw_type, |f| {
+            f.param_type = ParamType::Light;
+            f.light_propagates = true;
+            f.node_box = NodeBox::Fixed(vec![Aabb {
+                min: V3f {
+                    x: -0.5,
+                    y: -0.5,
+                    z: -0.5,
+                },
+                max: V3f {
+                    x: 0.5,
+                    y: 0.0,
+                    z: 0.5,
+                },
+            }]);
+            f.special_tiles[0].name = "shape_flowing.png".to_string();
+            f.special_tiles[1].name = "shape_flowside.png".to_string();
+        })
+    }
+
+    /// The shape at 5, 5, 5 and stones, in air in full sunlight at noon.
+    fn sunny(features: ContentFeatures, stones: &[[i16; 3]]) -> Mesh {
+        let mut nodes = vec![([5, 5, 5], SHAPE, 0)];
+        nodes.extend(stones.iter().map(|&p| (p, STONE, 0)));
+        let definitions = [(STONE, stone()), (SHAPE, features)];
+        lit(&nodes, &definitions, SUN, server(1000))
+    }
+
+    /// A color darkened for the way a face points; blue keeps its extra.
+    fn shaded(factor: f32) -> [f32; 3] {
+        let level = 127.0 / 255.0 * factor;
+        let (r, b) = (level * 1.92, level * 2.116);
+        let brightness = (r + r + b) / 3.0;
+        let bluer = 0.021 - (0.2 * brightness - 0.021).abs() + 0.07 * brightness;
+        [r, r, (b + bluer.max(0.0)).min(1.0)]
+    }
+
+    #[test]
+    fn plants_are_lit_evenly_whichever_way_they_face() {
+        let mesh = sunny(shape(DrawType::Plantlike), &[]);
+        for corner in mesh.faces.iter().flat_map(|f| f.corners) {
+            same(corner.color, DAY);
+        }
+        let dark = lit(
+            &[([5, 5, 5], SHAPE, 0)],
+            &[(SHAPE, shape(DrawType::Plantlike))],
+            0,
+            server(1000),
+        );
+        same(dark.faces[0].corners[0].color, [0.0; 3]);
+    }
+
+    #[test]
+    fn boxes_and_glass_are_shaded_by_the_way_they_face() {
+        for draw_type in [DrawType::Nodebox, DrawType::Allfaces, DrawType::Glasslike] {
+            let mesh = sunny(shape(draw_type), &[]);
+            let color = |texture| colors_of(&mesh, texture);
+            // every side of glass shows the first tile
+            if draw_type == DrawType::Glasslike {
+                same(color("shape_top"), DAY);
+                continue;
+            }
+            same(color("shape_top"), DAY);
+            same(color("shape_east"), shaded(0.670_82));
+            same(color("shape_north"), shaded(0.836_66));
+        }
+        let glass = sunny(shape(DrawType::Glasslike), &[]);
+        let east = glass
+            .faces
+            .iter()
+            .find(|f| f.corners.iter().all(|c| c.position.x == 5.5));
+        same(
+            east.map(|f| f.corners[0].color).unwrap_or_default(),
+            shaded(0.670_82),
+        );
+    }
+
+    #[test]
+    fn what_faces_up_in_a_sunlit_node_keeps_the_sun_by_a_wall() {
+        let mut stones = vec![[6, 5, 5]];
+        for x in 4..7 {
+            for z in 4..7 {
+                stones.push([x, 4, z]);
+            }
+        }
+        let mesh = sunny(shape(DrawType::Nodebox), &stones);
+        let top = faces(&mesh, "shape_top").next();
+        for corner in top.map(|f| f.corners).into_iter().flatten() {
+            same(corner.color, DAY);
+        }
+        // a side is darker toward the wall
+        let south = faces(&mesh, "shape_south").next();
+        let red = |x: f32| {
+            let corner = south.and_then(|f| f.corners.iter().find(|c| c.position.x == x));
+            corner.map_or(0.0, |c| c.color[0])
+        };
+        assert!(red(5.5) < red(4.5) - 0.01, "{} {}", red(5.5), red(4.5));
+    }
+
+    #[test]
+    fn a_flowing_liquid_is_not_shaded() {
+        let mesh = sunny(shape(DrawType::FlowingLiquid), &[]);
+        assert!(!mesh.faces.is_empty());
+        for corner in mesh.faces.iter().flat_map(|f| f.corners) {
+            same(corner.color, DAY);
+        }
+    }
+
+    #[test]
+    fn a_rooted_plant_takes_its_light_from_the_node_above() {
+        let mut features = shape(DrawType::PlantlikeRooted);
+        features.param_type = ParamType::None;
+        features.special_tiles[0].name = "kelp.png".to_string();
+        // walled in below and around, where the node itself has no light
+        let walls = [[4, 5, 5], [6, 5, 5], [5, 5, 4], [5, 5, 6], [5, 4, 5]];
+        let mesh = sunny(features, &walls);
+        for corner in faces(&mesh, "kelp").flat_map(|f| f.corners) {
+            same(corner.color, DAY);
+        }
     }
 }

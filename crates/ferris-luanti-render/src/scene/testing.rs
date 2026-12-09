@@ -51,6 +51,7 @@ pub(crate) fn lit(
     });
     for &([x, y, z], content, param2) in nodes {
         let node = Node {
+            param1,
             param2,
             ..Node::new(content)
         };

@@ -147,7 +147,8 @@ impl Builder<'_, '_> {
                     _ => {}
                 }
             }
-            self.face(here, tile, tile.backface_culling, corners, uv, Lit::Plain);
+            let lit = Lit::Flat { up: up as i8 };
+            self.face(here, tile, tile.backface_culling, corners, uv, lit);
         }
     }
 
@@ -186,7 +187,7 @@ impl Builder<'_, '_> {
             turn(corner, X, Z, angle);
         }
         let tile = &here.features.tiles[tile];
-        self.face(here, tile, false, corners, CORNER_UV, Lit::Plain);
+        self.face(here, tile, false, corners, CORNER_UV, Lit::Flat { up: 0 });
     }
 
     pub(super) fn sign(&mut self, here: &Here) {
@@ -224,7 +225,7 @@ impl Builder<'_, '_> {
             false,
             corners,
             CORNER_UV,
-            Lit::Plain,
+            Lit::Flat { up: 0 },
         );
     }
 
@@ -262,7 +263,7 @@ impl Builder<'_, '_> {
                 tile.backface_culling,
                 corners,
                 CORNER_UV,
-                Lit::Plain,
+                Lit::Flat { up: 0 },
             );
         };
         for (angle, burns) in [(0.0, back), (90.0, left), (180.0, front), (270.0, right)] {
@@ -351,7 +352,7 @@ impl Builder<'_, '_> {
             false,
             corners,
             CORNER_UV,
-            Lit::Plain,
+            Lit::Flat { up: 0 },
         );
     }
 }

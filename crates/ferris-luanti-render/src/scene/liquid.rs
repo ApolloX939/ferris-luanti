@@ -187,7 +187,7 @@ impl Builder<'_, '_> {
                 side_tile.backface_culling,
                 corners,
                 uv,
-                Lit::Plain,
+                Lit::Flat { up: 0 },
             );
         }
         if !covered {
@@ -204,7 +204,7 @@ impl Builder<'_, '_> {
                 top_tile.backface_culling,
                 corners,
                 uv,
-                Lit::Plain,
+                Lit::Flat { up: 0 },
             );
         }
         if draw_bottom {
@@ -215,7 +215,7 @@ impl Builder<'_, '_> {
                 top_tile.backface_culling,
                 corners,
                 CORNER_UV,
-                Lit::Plain,
+                Lit::Flat { up: 0 },
             );
         }
     }

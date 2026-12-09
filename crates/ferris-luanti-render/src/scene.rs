@@ -240,9 +240,9 @@ impl Builder<'_, '_> {
             return;
         }
         let color = tile.color.map_or(here.color, |c| [c.r, c.g, c.b, c.a]);
-        let light = self.lighter.corners(self.map, here.at, lit);
+        let light = self.lighter.corners(self.map, here.at, lit, &corners);
         // split between the two corners whose light differs least
-        let other_diagonal = light.is_some_and(|light| {
+        let other_diagonal = light.filter(|_| lit.picks_diagonal()).is_some_and(|light| {
             let apart = |a: usize, b: usize| -> u16 {
                 (0..2)
                     .map(|bank| u16::from(light[a][bank].abs_diff(light[b][bank])))

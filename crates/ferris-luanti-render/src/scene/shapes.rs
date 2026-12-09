@@ -104,7 +104,7 @@ impl Builder<'_, '_> {
                 let (tile, quarters) = here.turns()[side];
                 let corners = side_of(&shape, corners).map(|c| c.map(|v| v * scale));
                 let uv = box_uv(&shape, side).map(|uv| turned(uv, quarters));
-                self.quad(here, tile, corners, uv, Lit::Plain);
+                self.quad(here, tile, corners, uv, Lit::Box { side, scale });
             }
         }
     }
@@ -119,7 +119,7 @@ impl Builder<'_, '_> {
                 tile,
                 corners,
                 CORNER_UV.map(|uv| turned(uv, quarters)),
-                Lit::Plain,
+                Lit::Box { side, scale: 1.0 },
             );
         }
     }
@@ -127,13 +127,13 @@ impl Builder<'_, '_> {
     /// Glass: the first tile on every side that is not against more of the
     /// same.
     pub(super) fn glass(&mut self, here: &Here, map: &Map<'_>) {
-        for (toward, corners) in &SIDES {
+        for (side, (toward, corners)) in SIDES.iter().enumerate() {
             let next = map.node(here.next(*toward));
             if next.is_some_and(|next| next.content == here.node.content) {
                 continue;
             }
             let corners = corners.map(|c| c.map(|v| f32::from(v) * 0.5));
-            self.quad(here, 0, corners, CORNER_UV, Lit::Plain);
+            self.quad(here, 0, corners, CORNER_UV, Lit::Pane(side));
         }
     }
 
@@ -151,7 +151,8 @@ impl Builder<'_, '_> {
             let [u1, v1, u2, v2] = uv[side];
             let uv = [[u1, v1], [u2, v1], [u2, v2], [u1, v2]].map(|uv| turned(uv, quarters));
             let corners = side_of(shape, corners);
-            self.face(here, tile, tile.backface_culling, corners, uv, Lit::Plain);
+            let lit = Lit::Box { side, scale: 1.0 };
+            self.face(here, tile, tile.backface_culling, corners, uv, lit);
         }
     }
 
@@ -215,10 +216,10 @@ impl Builder<'_, '_> {
             if same[i] {
                 continue;
             }
-            let Some((_, corners)) = SIDES.iter().find(|(side, _)| side == toward) else {
+            let Some(side) = SIDES.iter().position(|(way, _)| way == toward) else {
                 continue;
             };
-            let corners = corners.map(|c| {
+            let corners = SIDES[side].1.map(|c| {
                 std::array::from_fn(|a| {
                     let depth = if toward[a] == 0 { A } else { G };
                     f32::from(c[a]) * depth
@@ -230,7 +231,7 @@ impl Builder<'_, '_> {
                 pane.backface_culling,
                 corners,
                 CORNER_UV,
-                Lit::Plain,
+                Lit::Pane(side),
             );
         }
         let level = param2 & 63;
