@@ -153,7 +153,9 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 
 ### 13. Seeing what the bot sees
 
-- Screenshots from the bot's world data and media
+- **done, 2026-12-09** Screenshots from the bot's world data and media
+  - `ferris-luanti-render` draws them on the CPU, as the `screenshot` feature of `ferris-luanti` and a `Screenshot` request in Python and Go (which need a `media_cache`). First or third person, the server's lighting or full, with or without the player's screen
+  - Not drawn: particles; sun, moon, stars and clouds; shadows and other effects; the minimap; digging cracks; view bobbing and the hand's swing; rarer texture modifiers; textures that are not PNG; sprite-sheet and automatic-rotation animation. The server's field-of-view setting is ignored, and the crosshair does not change when it is on an object
 - `ferris-luanti-client`: a connectable viewer
 
 #### Viewer design
