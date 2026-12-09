@@ -32,6 +32,30 @@ pub enum Light {
     },
 }
 
+/// The color of the sunlight at a day/night ratio (`get_sunlight_color`).
+fn sunlight_color(ratio: u16) -> [f32; 3] {
+    let ratio = f32::from(ratio) / 1000.0;
+    [ratio - 0.04, ratio - 0.04, 0.98 * ratio + 0.078]
+}
+
+impl Light {
+    /// A plain color for the sky behind a scene lit this way: Luanti's daytime
+    /// horizon, darkened as the sunlight is. A sky set by the server is not
+    /// followed.
+    pub fn sky(self) -> Rgba {
+        const DAY: [u8; 3] = [144, 211, 246];
+        let falls = match self {
+            Self::Full => [1.0; 3],
+            Self::Server {
+                day_night_ratio, ..
+            } => sunlight_color(day_night_ratio),
+        };
+        let [r, g, b] =
+            std::array::from_fn(|c| (f32::from(DAY[c]) * falls[c]).round().clamp(0.0, 255.0) as u8);
+        [r, g, b, 255]
+    }
+}
+
 /// Day and night light at a point, each from 0 to 255.
 type Pair = [u8; 2];
 
@@ -370,8 +394,7 @@ fn seen(ratio: u16, [day, night]: Pair, source: u8, tint: [f32; 3]) -> [f32; 3] 
         return [0.0; 3];
     };
     let sunlight = sunlight as f32 / 255.0;
-    let ratio = f32::from(ratio) / 1000.0;
-    let sun = [ratio - 0.04, ratio - 0.04, 0.98 * ratio + 0.078];
+    let sun = sunlight_color(ratio);
     let mut color: [f32; 3] = std::array::from_fn(|c| {
         let falling = sunlight * sun[c] + (1.0 - sunlight) * 1.04;
         tint[c] * (level as f32 / 255.0) * falling * 2.0
@@ -696,5 +719,12 @@ mod tests {
         for corner in faces(&mesh, "kelp").flat_map(|f| f.corners) {
             same(corner.color, DAY);
         }
+    }
+
+    #[test]
+    fn the_sky_darkens_with_the_sunlight() {
+        assert_eq!(Light::Full.sky(), [144, 211, 246, 255]);
+        assert_eq!(server(1000).sky(), [138, 203, 255, 255]);
+        assert_eq!(server(175).sky(), [19, 28, 61, 255]);
     }
 }
