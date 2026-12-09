@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod canvas;
 mod color;
+pub mod hud;
 pub mod image;
 pub mod model;
 pub mod picture;
