@@ -88,6 +88,8 @@ pub mod command {
     pub const TOCLIENT_HUDCHANGE: u16 = 0x4b;
     /// `TOCLIENT_HUD_SET_FLAGS`.
     pub const TOCLIENT_HUD_SET_FLAGS: u16 = 0x4c;
+    /// `TOCLIENT_EYE_OFFSET`.
+    pub const TOCLIENT_EYE_OFFSET: u16 = 0x52;
     /// `TOCLIENT_HUD_SET_PARAM`.
     pub const TOCLIENT_HUD_SET_PARAM: u16 = 0x4d;
     /// `TOCLIENT_BREATH`
@@ -1254,6 +1256,18 @@ pub enum ToClient {
         /// Which bits they are for.
         mask: u32,
     },
+    /// `TOCLIENT_EYE_OFFSET`: how far the camera is moved from the player's
+    /// eyes (`set_eye_offset`), in tenths of a node, turning with the player:
+    /// x to the right, y up, z ahead. A server older than 5.8 sends no
+    /// `third_front`, which is then `third`.
+    EyeOffset {
+        /// In the first-person view.
+        first: V3f,
+        /// In the third-person view.
+        third: V3f,
+        /// In the view from the front.
+        third_front: V3f,
+    },
     /// `TOCLIENT_HUD_SET_PARAM`: `u16 param`, then the value as a `u16` length
     /// and bytes (`Client::handleCommand_HudSetParam`). Param 1 is the hotbar
     /// size, a big-endian `s32` ([`HUD_PARAM_HOTBAR_ITEMCOUNT`]).
@@ -1603,6 +1617,15 @@ impl ToClient {
                 flags: r.u32()?,
                 mask: r.u32()?,
             }),
+            command::TOCLIENT_EYE_OFFSET => {
+                let (first, third) = (r.v3f()?, r.v3f()?);
+                let third_front = if r.remaining() > 0 { r.v3f()? } else { third };
+                Ok(Self::EyeOffset {
+                    first,
+                    third,
+                    third_front,
+                })
+            }
             command::TOCLIENT_HUD_SET_PARAM => Ok(Self::HudSetParam {
                 param: r.u16()?,
                 value: r.string()?.to_vec(),
@@ -1772,6 +1795,7 @@ impl ToClient {
             Self::HudChange { .. } => command::TOCLIENT_HUDCHANGE,
             Self::HudSetFlags { .. } => command::TOCLIENT_HUD_SET_FLAGS,
             Self::HudSetParam { .. } => command::TOCLIENT_HUD_SET_PARAM,
+            Self::EyeOffset { .. } => command::TOCLIENT_EYE_OFFSET,
             Self::BlockData { .. } => command::TOCLIENT_BLOCKDATA,
             Self::AddNode { .. } => command::TOCLIENT_ADDNODE,
             Self::RemoveNode { .. } => command::TOCLIENT_REMOVENODE,
@@ -1921,6 +1945,15 @@ impl ToClient {
             Self::HudSetFlags { flags, mask } => {
                 w.u32(*flags);
                 w.u32(*mask);
+            }
+            Self::EyeOffset {
+                first,
+                third,
+                third_front,
+            } => {
+                for offset in [first, third, third_front] {
+                    w.v3f(*offset);
+                }
             }
             Self::HudSetParam { param, value } => {
                 w.u16(*param);
@@ -2792,7 +2825,7 @@ mod tests {
     /// model, since a modeled one would decode to its own variant.
     fn random_message(rng: &mut Rng) -> ToClient {
         let methods = |rng: &mut Rng| AuthMethods(rng.next() as u32);
-        match rng.below(40) {
+        match rng.below(41) {
             36 => ToClient::HudAdd {
                 id: rng.next() as u32,
                 element: HudElement {
@@ -2831,6 +2864,18 @@ mod tests {
                     }),
                 },
             },
+            40 => {
+                let mut v = || V3f {
+                    x: rng.finite_f32(),
+                    y: rng.finite_f32(),
+                    z: rng.finite_f32(),
+                };
+                ToClient::EyeOffset {
+                    first: v(),
+                    third: v(),
+                    third_front: v(),
+                }
+            }
             39 => ToClient::HudSetFlags {
                 flags: rng.next() as u32,
                 mask: rng.next() as u32,
@@ -3746,6 +3791,25 @@ mod tests {
             ToClient::decode(&[0x00, 0x4c, 0, 0, 0, 5, 0, 0, 0, 7]).unwrap(),
             ToClient::HudSetFlags { flags: 5, mask: 7 }
         );
+        // eye offsets, of which an old server sends only two
+        let mut w = Writer::new();
+        w.u16(0x52);
+        let v = |x, y, z| V3f { x, y, z };
+        w.v3f(v(1.0, 2.0, 3.0));
+        w.v3f(v(4.0, 5.0, 6.0));
+        let mut old = ToClient::decode(&w.into_bytes()).unwrap();
+        assert_eq!(
+            old,
+            ToClient::EyeOffset {
+                first: v(1.0, 2.0, 3.0),
+                third: v(4.0, 5.0, 6.0),
+                third_front: v(4.0, 5.0, 6.0),
+            }
+        );
+        if let ToClient::EyeOffset { third_front, .. } = &mut old {
+            *third_front = v(7.0, 8.0, 9.0);
+        }
+        assert_eq!(ToClient::decode(&old.encode().unwrap()).unwrap(), old);
         // the hotbar size: param 1, four bytes
         assert_eq!(
             ToClient::decode(&[0x00, 0x4d, 0, 1, 0, 4, 0, 0, 0, 5]).unwrap(),

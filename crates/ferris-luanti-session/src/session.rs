@@ -1001,6 +1001,9 @@ pub struct Session<A> {
     world: World,
     daylight: Daylight,
     hud: crate::hud::Hud,
+    /// How far the camera is from the eyes, in nodes: in the first-person
+    /// view and in the third-person one.
+    eye_offsets: [V3f; 2],
     playback: Playback,
     /// Blocks received and not yet acknowledged to the server.
     block_acks: Vec<V3s16>,
@@ -1097,6 +1100,7 @@ impl<A: AuthProvider> Session<A> {
             world: World::new(),
             daylight: Daylight::default(),
             hud: crate::hud::Hud::default(),
+            eye_offsets: [V3f::default(); 2],
             playback: Playback::default(),
             block_acks: Vec::new(),
             inventory: Inventory::new(),
@@ -1510,6 +1514,21 @@ impl<A: AuthProvider> Session<A> {
     /// What the server has put on the player's screen.
     pub fn hud(&self) -> &crate::hud::Hud {
         &self.hud
+    }
+
+    /// Where the player sees from, in nodes: its eyes, moved by the offset
+    /// the server has set for the first-person view, or with `third_person`
+    /// by the one for the third-person view, which the camera then moves back
+    /// from. `None` before the server has placed the player.
+    pub fn camera_position(&self, third_person: bool) -> Option<V3f> {
+        let feet = self.player.position()?;
+        let offset = self.eye_offsets[usize::from(third_person)];
+        let (sin, cos) = self.player.yaw().to_radians().sin_cos();
+        Some(V3f {
+            x: feet.x + offset.x * cos - offset.z * sin,
+            y: feet.y + self.eye_height() + offset.y,
+            z: feet.z + offset.x * sin + offset.z * cos,
+        })
     }
 
     /// How the server wants the view lit, [`Lighting::default`] until it
@@ -2641,6 +2660,14 @@ impl<A: AuthProvider> Session<A> {
                     position,
                     pitch,
                     yaw,
+                });
+                Ok(())
+            }
+            (State::Joining | State::Ready, ToClient::EyeOffset { first, third, .. }) => {
+                self.eye_offsets = [first, third].map(|offset| V3f {
+                    x: offset.x / BS,
+                    y: offset.y / BS,
+                    z: offset.z / BS,
                 });
                 Ok(())
             }
@@ -5861,6 +5888,37 @@ EndInventory
             s.hud().chat(Duration::ZERO).collect::<Vec<_>>(),
             ["<ada> hi"]
         );
+    }
+
+    #[test]
+    fn the_camera_is_at_the_eyes_moved_by_the_servers_offsets() {
+        let mut s = ready();
+        assert_eq!(s.camera_position(false), None);
+        let v = |x, y, z| V3f { x, y, z };
+        let placed = ToClient::MovePlayer {
+            position: v(100.0, 20.0, 30.0),
+            pitch: 0.0,
+            yaw: 90.0,
+        };
+        feed(&mut s, &placed.encode().unwrap());
+        let close = |a: Option<V3f>, b: V3f| {
+            let a = a.unwrap();
+            (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4 && (a.z - b.z).abs() < 1e-4
+        };
+        // the feet are at 10, 2, 3 nodes
+        let eyes = v(10.0, 2.0 + s.eye_height(), 3.0);
+        assert!(close(s.camera_position(false), eyes));
+        let moved = ToClient::EyeOffset {
+            first: v(10.0, 5.0, 0.0),
+            third: v(0.0, 0.0, 20.0),
+            third_front: v(0.0, 0.0, 0.0),
+        };
+        feed(&mut s, &moved.encode().unwrap());
+        // facing 90 degrees, to the right is +z and ahead is -x
+        let first = v(eyes.x, eyes.y + 0.5, eyes.z + 1.0);
+        assert!(close(s.camera_position(false), first), "{first:?}");
+        let third = v(eyes.x - 2.0, eyes.y, eyes.z);
+        assert!(close(s.camera_position(true), third), "{third:?}");
     }
 
     #[test]
