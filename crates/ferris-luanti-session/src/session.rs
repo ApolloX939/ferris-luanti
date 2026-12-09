@@ -2611,6 +2611,7 @@ impl<A: AuthProvider> Session<A> {
                     timestamp,
                 },
             ) => {
+                self.hud.hear(kind, &sender, &message, now);
                 self.events.push_back(Event::Chat {
                     kind,
                     sender,
@@ -5848,6 +5849,18 @@ EndInventory
         assert_eq!(hud.hotbar_image(), "slots.png");
         feed(&mut s, &ToClient::HudRemove { id: 1 }.encode().unwrap());
         assert!(s.hud().elements().is_empty());
+        let said = ToClient::ChatMessage {
+            kind: ChatKind::Raw,
+            sender: String::new(),
+            message: "<ada> hi".into(),
+            timestamp: 0,
+        };
+        feed(&mut s, &said.encode().unwrap());
+        // `feed` stamps what it gives with some early time
+        assert_eq!(
+            s.hud().chat(Duration::ZERO).collect::<Vec<_>>(),
+            ["<ada> hi"]
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ferris_luanti_proto::hud::{
-    HUD_DIR_BOTTOM_TOP, HUD_DIR_RIGHT_LEFT, HUD_DIR_TOP_BOTTOM, HUD_FLAG_CROSSHAIR,
+    HUD_DIR_BOTTOM_TOP, HUD_DIR_RIGHT_LEFT, HUD_DIR_TOP_BOTTOM, HUD_FLAG_CHAT, HUD_FLAG_CROSSHAIR,
     HUD_FLAG_WIELDITEM, HUD_STYLE_BOLD, HUD_STYLE_ITALIC, HudElement, HudKind,
 };
 
@@ -16,6 +16,7 @@ mod builtin;
 mod font;
 mod items;
 mod layer;
+mod rich;
 mod world;
 
 use ferris_luanti_proto::content::ContentFeatures;
@@ -70,6 +71,9 @@ pub struct Screen<'a> {
     /// What is laid over the world and the held item, as
     /// [`view_tint`](crate::scene::view_tint) gives it.
     pub tint: Rgba,
+    /// The lines of chat to show at the top left, oldest first, escape
+    /// sequences and all.
+    pub chat: &'a [&'a str],
     /// The texture behind the hotbar's slots, empty for none.
     pub hotbar_image: &'a str,
     /// The texture around the chosen slot, empty for the red frame.
@@ -122,6 +126,10 @@ pub fn draw<'a>(image: &mut Image, screen: &Screen<'a>, resources: &mut Resource
     elements.sort_by_key(|e| e.z_index);
     for element in elements {
         context.element(element);
+    }
+    // the chat is over everything else
+    if screen.flags & HUD_FLAG_CHAT != 0 {
+        context.chat();
     }
 }
 
@@ -279,16 +287,40 @@ impl Context<'_, '_> {
             bold: e.style & HUD_STYLE_BOLD != 0,
             italic: e.style & HUD_STYLE_ITALIC != 0,
         };
-        let lines: Vec<&str> = e.text.split('\n').collect();
+        let lines = rich::lines(&e.text, look.color);
         let line_height = font::CELL[1] as i32 * look.scale as i32;
         let total = line_height * lines.len() as i32;
         // the first line is placed by the whole text's height; the rest follow
         let mut y = at[1] + int(e.offset.y * scale) + int((e.align.y - 1.0) * (total as f32 / 2.0));
         for line in lines {
-            let [w, _] = font::size(line, look.scale);
+            let w = line.len() as u32 * font::CELL[0] * look.scale;
             let x = at[0] + int(e.offset.x * scale) + int((e.align.x - 1.0) * (w as f32 / 2.0));
-            layer::text(self.image, line, [x, y], look);
+            rich::draw(self.image, &line, [x, y], look);
             y += line_height;
+        }
+    }
+
+    /// The chat, from the top left, each line broken to fit the screen
+    /// (`GameUI::updateChatSize`).
+    fn chat(&mut self) {
+        let look = Look {
+            color: [255; 4],
+            scale: ((TEXT_SCALE * self.screen.scale).round() as u32).max(1),
+            bold: false,
+            italic: false,
+        };
+        let [width, _] = self.size();
+        let cell = (font::CELL[0] * look.scale) as i32;
+        let across = ((width - 20) / cell).max(1) as usize;
+        let mut y = 5;
+        // a color lasts to the end of its message
+        for message in self.screen.chat {
+            for line in rich::lines(message, look.color) {
+                for part in rich::wrap(&line, across) {
+                    rich::draw(self.image, part, [10, y], look);
+                    y += (font::CELL[1] * look.scale) as i32;
+                }
+            }
         }
     }
 
@@ -444,6 +476,7 @@ mod tests {
             selected: 0,
             held_light: [1.0; 3],
             tint: [0; 4],
+            chat: &[],
             hotbar_image: "",
             hotbar_selected_image: "",
         }
@@ -879,6 +912,25 @@ mod tests {
         assert_eq!(image.pixel(0, 0), Some([0, 0, 255, 255]));
         assert_eq!(image.pixel(99, 59), Some([0, 0, 255, 255]));
         assert_eq!(image.pixel(50, 30), Some([255; 4]));
+    }
+
+    #[test]
+    fn chat_is_at_the_top_left_unless_hidden() {
+        let none = BTreeMap::new();
+        let mut s = screen(&none);
+        s.flags = HUD_FLAG_CHAT;
+        // an I's top bar is its first row, from the second column
+        s.chat = &["I", "\x1b(c@#ff0000)I"];
+        let image = drawn(&s, 200, 100);
+        assert_eq!(image.pixel(12, 5), Some([255; 4]));
+        assert_eq!(image.pixel(12, 21), Some(RED));
+        assert_eq!(image.pixel(10, 5), Some(CLEAR));
+        // broken where the screen ends: 2 characters fit in 44 across
+        s.chat = &["II II"];
+        let image = drawn(&s, 44, 100);
+        assert_eq!(image.pixel(12, 21), Some([255; 4]));
+        s.flags = 0;
+        assert_eq!(drawn(&s, 200, 100).pixel(12, 5), Some(CLEAR));
     }
 
     #[test]

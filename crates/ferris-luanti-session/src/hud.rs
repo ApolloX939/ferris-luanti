@@ -1,11 +1,17 @@
 //! What the server has put on the player's screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use ferris_luanti_proto::hud::{
     HUD_FLAGS_DEFAULT, HUD_PARAM_HOTBAR_IMAGE, HUD_PARAM_HOTBAR_SELECTED_IMAGE, HudElement,
 };
-use ferris_luanti_proto::message::ToClient;
+use ferris_luanti_proto::message::{ChatKind, ToClient};
+
+/// How many lines of chat are on the screen at most, and for how long
+/// (Luanti's `recent_chat_messages` default and `ChatBackend::step`).
+const CHAT_LINES: usize = 6;
+const CHAT_STAYS: Duration = Duration::from_secs(60);
 
 /// The elements the server has added, which parts of Luanti's own screen it
 /// shows, and the hotbar's look.
@@ -15,6 +21,8 @@ pub struct Hud {
     flags: u32,
     hotbar_image: String,
     hotbar_selected_image: String,
+    /// The latest lines of chat, oldest first, with when each came.
+    chat: VecDeque<(Duration, String)>,
 }
 
 impl Default for Hud {
@@ -24,6 +32,7 @@ impl Default for Hud {
             flags: HUD_FLAGS_DEFAULT,
             hotbar_image: String::new(),
             hotbar_selected_image: String::new(),
+            chat: VecDeque::new(),
         }
     }
 }
@@ -54,6 +63,31 @@ impl Hud {
     /// The texture around the chosen slot, empty for none.
     pub fn hotbar_selected_image(&self) -> &str {
         &self.hotbar_selected_image
+    }
+
+    /// The lines of chat still on the screen at `now`, oldest first: the
+    /// last six, each for a minute. They are as Luanti puts them together,
+    /// escape sequences and all.
+    pub fn chat(&self, now: Duration) -> impl Iterator<Item = &str> {
+        self.chat
+            .iter()
+            .filter(move |(came, _)| now.saturating_sub(*came) <= CHAT_STAYS)
+            .map(|(_, line)| line.as_str())
+    }
+
+    /// Takes in a line of chat (`Client::getChatMessage` and
+    /// `ChatBackend::addMessage`).
+    pub(crate) fn hear(&mut self, kind: ChatKind, sender: &str, message: &str, now: Duration) {
+        let whole = match kind {
+            ChatKind::Normal if !sender.is_empty() => format!("<{sender}> {message}"),
+            _ => message.to_string(),
+        };
+        for line in whole.lines() {
+            self.chat.push_back((now, line.to_string()));
+        }
+        while self.chat.len() > CHAT_LINES {
+            self.chat.pop_front();
+        }
     }
 
     /// Takes a message in, if it is one of the screen's. Mirrors
@@ -103,6 +137,25 @@ mod tests {
                 ..HudElement::default()
             },
         }
+    }
+
+    #[test]
+    fn the_last_six_lines_of_chat_stay_a_minute() {
+        let mut hud = Hud::default();
+        let at = Duration::from_secs;
+        hud.hear(ChatKind::Raw, "", "one\ntwo", at(0));
+        hud.hear(ChatKind::Normal, "ada", "three", at(30));
+        let shown = |hud: &Hud, now| hud.chat(now).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(shown(&hud, at(60)), ["one", "two", "<ada> three"]);
+        assert_eq!(shown(&hud, at(61)), ["<ada> three"]);
+        assert!(shown(&hud, at(91)).is_empty());
+        for n in 4..9 {
+            hud.hear(ChatKind::System, "", &n.to_string(), at(40));
+        }
+        assert_eq!(
+            shown(&hud, at(40)),
+            ["<ada> three", "4", "5", "6", "7", "8"]
+        );
     }
 
     #[test]
