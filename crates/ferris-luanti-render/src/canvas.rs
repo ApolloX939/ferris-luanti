@@ -61,6 +61,17 @@ impl Canvas {
         }
     }
 
+    /// A picture to draw further things on, all of them in front of what it
+    /// already shows.
+    pub fn over(camera: &Camera, image: Image) -> Self {
+        let size = image.width() as usize * image.height() as usize;
+        Self {
+            projection: camera.projection(image.width(), image.height()),
+            image,
+            nearness: vec![0.0; size],
+        }
+    }
+
     /// Draws a triangle where nothing nearer has been drawn: what is just as
     /// near is drawn over.
     ///
@@ -191,6 +202,11 @@ impl Canvas {
                 self.image.set_pixel(x, y, [r, g, b, 255]);
             }
         }
+    }
+
+    /// How the camera sees things in this picture.
+    pub fn projection(&self) -> Projection {
+        self.projection
     }
 
     /// The picture as drawn.

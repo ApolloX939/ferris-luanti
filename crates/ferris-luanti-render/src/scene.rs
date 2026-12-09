@@ -11,6 +11,7 @@ use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod flat;
+mod held;
 mod item;
 mod light;
 mod liquid;
@@ -26,6 +27,7 @@ use crate::camera::Camera;
 use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
+pub use held::{held_light, of_held_item};
 pub use item::Item;
 pub(crate) use item::{said, tint};
 pub use light::Light;
@@ -205,7 +207,15 @@ struct Map<'a> {
     alone: Option<Node>,
 }
 
-impl Map<'_> {
+impl<'a> Map<'a> {
+    /// The map made of these blocks.
+    fn of(blocks: &[(V3s16, &'a MapBlock)]) -> Self {
+        Self {
+            blocks: blocks.iter().copied().collect(),
+            alone: None,
+        }
+    }
+
     /// The node at a node position, if its block is there.
     fn node(&self, p: [i32; 3]) -> Option<Node> {
         if let Some(node) = self.alone {
@@ -541,10 +551,7 @@ pub fn of_world(
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     light: Light,
 ) -> Mesh {
-    let map = Map {
-        blocks: blocks.iter().copied().collect(),
-        alone: None,
-    };
+    let map = Map::of(blocks);
     let mut built = Builder {
         mesh: Mesh::default(),
         textures: HashMap::new(),
@@ -586,10 +593,7 @@ pub fn of_item_icon(
     items: &mut dyn FnMut(&str) -> Option<Item>,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Mesh {
-    let map = Map {
-        blocks: HashMap::new(),
-        alone: None,
-    };
+    let map = Map::of(&[]);
     let mut definition = definition;
     let mut built = Builder {
         mesh: Mesh::default(),

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ferris_luanti_proto::hud::{
-    HUD_DIR_BOTTOM_TOP, HUD_DIR_RIGHT_LEFT, HUD_DIR_TOP_BOTTOM, HUD_FLAG_CROSSHAIR, HUD_STYLE_BOLD,
-    HUD_STYLE_ITALIC, HudElement, HudKind,
+    HUD_DIR_BOTTOM_TOP, HUD_DIR_RIGHT_LEFT, HUD_DIR_TOP_BOTTOM, HUD_FLAG_CROSSHAIR,
+    HUD_FLAG_WIELDITEM, HUD_STYLE_BOLD, HUD_STYLE_ITALIC, HudElement, HudKind,
 };
 
 mod builtin;
@@ -19,12 +19,14 @@ mod layer;
 mod world;
 
 use ferris_luanti_proto::content::ContentFeatures;
-use ferris_luanti_proto::inventory::Inventory;
+use ferris_luanti_proto::inventory::{Inventory, ItemStack};
 
 use ferris_luanti_proto::wire::V3f;
 
 use crate::camera::Camera;
 use crate::image::Image;
+use crate::picture;
+use crate::scene;
 use crate::scene::Item;
 use crate::texture;
 use items::Row;
@@ -62,6 +64,9 @@ pub struct Screen<'a> {
     pub hotbar_slots: usize,
     /// The slot that is chosen, counted from 0.
     pub selected: usize,
+    /// How bright the item in the player's hand is, as
+    /// [`held_light`](crate::scene::held_light) gives it.
+    pub held_light: [f32; 3],
     /// The texture behind the hotbar's slots, empty for none.
     pub hotbar_image: &'a str,
     /// The texture around the chosen slot, empty for the red frame.
@@ -99,6 +104,10 @@ pub fn draw<'a>(image: &mut Image, screen: &Screen<'a>, resources: &mut Resource
         res: resources,
         textures: HashMap::new(),
     };
+    // the item in the hand is in front of the world and behind the rest
+    if screen.flags & HUD_FLAG_WIELDITEM != 0 {
+        context.held_item();
+    }
     if screen.flags & HUD_FLAG_CROSSHAIR != 0 {
         context.crosshair();
     }
@@ -111,6 +120,28 @@ pub fn draw<'a>(image: &mut Image, screen: &Screen<'a>, resources: &mut Resource
 }
 
 impl Context<'_, '_> {
+    /// The item in the chosen slot, or the hand if that is empty
+    /// (`Player::getWieldedItem`).
+    fn held_item(&mut self) {
+        let Some(inventory) = self.screen.inventory else {
+            return;
+        };
+        let empty = ItemStack::empty();
+        let in_slot = |list: &str, slot| inventory.list(list).and_then(|l| l.items.get(slot));
+        let stack = in_slot("main", self.screen.selected)
+            .filter(|s| !s.is_empty())
+            .or_else(|| in_slot("hand", 0))
+            .unwrap_or(&empty);
+        let mesh = scene::of_held_item(
+            stack,
+            |id| (self.res.definition)(id),
+            &mut *self.res.items,
+            &mut *self.res.media,
+            self.screen.held_light,
+        );
+        picture::held(self.image, &mesh, &mut *self.res.media);
+    }
+
     fn size(&self) -> [i32; 2] {
         [self.image.width(), self.image.height()].map(|n| n as i32)
     }
@@ -405,6 +436,7 @@ mod tests {
             inventory: None,
             hotbar_slots: 8,
             selected: 0,
+            held_light: [1.0; 3],
             hotbar_image: "",
             hotbar_selected_image: "",
         }
@@ -776,6 +808,58 @@ mod tests {
         let mut all = stacks;
         all.resize(32, ItemStack::empty());
         inventory(all)
+    }
+
+    /// How many pixels of a red picture shaded any way there are in the
+    /// lower right quarter, and in all.
+    fn reddish(image: &Image) -> (u32, u32) {
+        let (mut lower_right, mut all) = (0, 0);
+        for y in 0..image.height() {
+            for x in 0..image.width() {
+                if let Some([61..=255, 0, 0, 255]) = image.pixel(x, y) {
+                    all += 1;
+                    lower_right += u32::from(x >= image.width() / 2 && y >= image.height() / 2);
+                }
+            }
+        }
+        (lower_right, all)
+    }
+
+    #[test]
+    fn the_item_in_the_chosen_slot_is_held_at_the_lower_right() {
+        let none = BTreeMap::new();
+        let inv = eight(vec![ItemStack::empty(), ItemStack::new("stick", 1)]);
+        let mut s = screen(&none);
+        s.inventory = Some(&inv);
+        s.selected = 1;
+        s.flags = HUD_FLAG_WIELDITEM;
+        // the stick's picture is red, and shaded for the way it is turned
+        let (lower_right, all) = reddish(&with_items(&s, 320, 200));
+        assert!(lower_right > 200, "{lower_right}");
+        assert!(lower_right * 10 > all * 7, "{lower_right} of {all}");
+        // dark where the player is dark
+        s.held_light = [0.0; 3];
+        assert_eq!(reddish(&with_items(&s, 320, 200)), (0, 0));
+        // and not shown when the server hides it
+        s.held_light = [1.0; 3];
+        s.flags = 0;
+        assert_eq!(reddish(&with_items(&s, 320, 200)), (0, 0));
+    }
+
+    #[test]
+    fn an_empty_slot_holds_the_hand() {
+        let none = BTreeMap::new();
+        let mut inv = eight(vec![]);
+        inv.set_list(InventoryList {
+            name: "hand".into(),
+            width: 1,
+            items: vec![ItemStack::new("stick", 1)],
+        });
+        let mut s = screen(&none);
+        s.inventory = Some(&inv);
+        s.flags = HUD_FLAG_WIELDITEM;
+        let (lower_right, _) = reddish(&with_items(&s, 320, 200));
+        assert!(lower_right > 200, "{lower_right}");
     }
 
     #[test]

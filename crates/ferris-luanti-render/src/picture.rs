@@ -1,8 +1,9 @@
 //! A picture of a mesh.
 
 use ferris_luanti_proto::content::AlphaMode;
+use ferris_luanti_proto::wire::V3f;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, DEFAULT_FOV};
 use crate::canvas::Canvas;
 use crate::image::{Image, Rgba};
 use crate::scene::{Face, Frame, Mesh};
@@ -18,8 +19,25 @@ pub fn take(
     width: u32,
     height: u32,
     sky: Rgba,
-    mut media: impl FnMut(&str) -> Option<Vec<u8>>,
+    media: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Image {
+    draw(Canvas::new(camera, width, height, sky), mesh, media)
+}
+
+/// Draws the mesh of a held item ([`of_held_item`](crate::scene::of_held_item))
+/// over a picture of what is seen.
+pub fn held(image: &mut Image, mesh: &Mesh, media: impl FnMut(&str) -> Option<Vec<u8>>) {
+    let mut camera = Camera::at(V3f::default());
+    // Luanti sees it with a view of its own, 72 degrees up and down whatever
+    // the picture's shape: this undoes what a narrow picture adds
+    let aspect = image.width() as f32 / image.height() as f32;
+    camera.fov = DEFAULT_FOV / (1.6 / aspect).sqrt().clamp(1.0, 1.4);
+    let under = std::mem::replace(image, Image::new(0, 0, [0; 4]));
+    *image = draw(Canvas::over(&camera, under), mesh, media);
+}
+
+/// Draws the faces of `mesh` on `canvas`.
+fn draw(mut canvas: Canvas, mesh: &Mesh, mut media: impl FnMut(&str) -> Option<Vec<u8>>) -> Image {
     let textures: Vec<Image> = mesh
         .textures
         .iter()
@@ -28,9 +46,8 @@ pub fn take(
             first_frame(image, t.frame)
         })
         .collect();
-    let mut canvas = Canvas::new(camera, width, height, sky);
     // what is seen through goes last, the farthest first
-    let projection = camera.projection(width, height);
+    let projection = canvas.projection();
     let distance = |face: &Face| {
         let seen = face.corners.map(|c| projection.view(c.position));
         let middle: [f32; 3] =

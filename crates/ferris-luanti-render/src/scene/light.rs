@@ -187,7 +187,7 @@ fn light_curve() -> [u8; 16] {
 }
 
 /// How much a face is darkened for the way it points (`applyFacesShading`).
-fn shading([x, y, z]: [f32; 3]) -> f32 {
+pub(super) fn shading([x, y, z]: [f32; 3]) -> f32 {
     let (x2, y2, z2) = (x * x, y * y, z * z);
     if y < 0.0 {
         0.670_820 * x2 + 0.447_213 * y2 + 0.836_660 * z2
@@ -484,6 +484,27 @@ fn seen(ratio: u16, [day, night]: Pair, source: u8, tint: [f32; 3]) -> [f32; 3] 
         tint[c] * (level as f32 / 255.0) * falling * 2.0
     });
     // a little bluer in the dark
+    let brightness = color.iter().sum::<f32>() / 3.0;
+    color[2] += (0.021 - (0.2 * brightness - 0.021).abs() + 0.07 * brightness).max(0.0);
+    color.map(|c| c.clamp(0.0, 1.0))
+}
+
+/// What the held item's texture is multiplied by. Luanti blends the light of
+/// the player's place with the sunlight for the player, and its shader blends
+/// the result with it once more.
+pub(super) fn wielded(ratio: u16, [day, night]: Pair) -> [f32; 3] {
+    let once = seen(ratio, [day, night], 0, [1.0; 3]);
+    // the share of the light that is the sun's
+    let share = if day < night {
+        0.0
+    } else {
+        (255 * u32::from(night))
+            .checked_div(u32::from(day))
+            .map_or(0.0, |lamps| (255 - lamps) as f32 / 255.0)
+    };
+    let sun = sunlight_color(ratio);
+    let mut color: [f32; 3] =
+        std::array::from_fn(|c| once[c] * (share * sun[c] + (1.0 - share) * 1.04) * 2.0);
     let brightness = color.iter().sum::<f32>() / 3.0;
     color[2] += (0.021 - (0.2 * brightness - 0.021).abs() + 0.07 * brightness).max(0.0);
     color.map(|c| c.clamp(0.0, 1.0))

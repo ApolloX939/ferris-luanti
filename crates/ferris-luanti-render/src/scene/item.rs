@@ -371,7 +371,7 @@ impl Builder<'_, '_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::collections::BTreeMap;
@@ -452,7 +452,7 @@ mod tests {
         }
     }
 
-    fn items(name: &str) -> Option<Item> {
+    pub(in super::super) fn items(name: &str) -> Option<Item> {
         let (definition, node) = match name {
             "stick" => {
                 let mut stick = plain(name, ItemType::Craft);
@@ -490,7 +490,7 @@ mod tests {
         })
     }
 
-    fn nodes(content: u16) -> Option<Arc<ContentFeatures>> {
+    pub(in super::super) fn nodes(content: u16) -> Option<Arc<ContentFeatures>> {
         match content {
             CONTENT_AIR => Some(Arc::new(ContentFeatures::air())),
             FLOWER => Some(Arc::new(shaped("flower", DrawType::Plantlike, |f| {
@@ -515,7 +515,7 @@ mod tests {
     }
 
     /// A square picture 16 pixels wide, for any name.
-    fn media(name: &str) -> Option<Vec<u8>> {
+    pub(in super::super) fn media(name: &str) -> Option<Vec<u8>> {
         // except a strip of four, as an animation has
         let height = if name == "film.png" { 64 } else { 16 };
         Some(Image::new(16, height, [255; 4]).to_png())
