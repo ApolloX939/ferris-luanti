@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use ferris_luanti_proto::content::{ContentFeatures, DrawType};
-use ferris_luanti_proto::map::Node;
+use ferris_luanti_proto::content::{CONTENT_AIR, ContentFeatures, DrawType};
+use ferris_luanti_proto::map::{MapBlock, Node};
 
-use super::tests::{STONE, at, block, definition};
-use super::{Face, Mesh, of_blocks};
+use super::tests::{STONE, at, definition};
+use super::{Face, Light, Mesh, of_blocks};
 
 /// A definition whose tiles are named after the node and the side.
 pub(crate) fn shaped(
@@ -35,7 +35,20 @@ pub(crate) fn stone() -> ContentFeatures {
 
 /// The mesh of `nodes` (position, content, param2) in one block of air.
 pub(crate) fn mesh(nodes: &[([i16; 3], u16, u8)], definitions: &[(u16, ContentFeatures)]) -> Mesh {
-    let mut block = block(&[]);
+    lit(nodes, definitions, 0, Light::Full)
+}
+
+/// The same, with air of this `param1`, lit as told.
+pub(crate) fn lit(
+    nodes: &[([i16; 3], u16, u8)],
+    definitions: &[(u16, ContentFeatures)],
+    param1: u8,
+    light: Light,
+) -> Mesh {
+    let mut block = MapBlock::filled(Node {
+        param1,
+        ..Node::new(CONTENT_AIR)
+    });
     for &([x, y, z], content, param2) in nodes {
         let node = Node {
             param2,
@@ -47,7 +60,7 @@ pub(crate) fn mesh(nodes: &[([i16; 3], u16, u8)], definitions: &[(u16, ContentFe
         let found = definitions.iter().find(|(id, _)| *id == content);
         found.map(|(_, f)| Arc::new(f.clone()))
     };
-    of_blocks(&[(at(0, 0, 0), &block)], lookup, &mut |_| None)
+    of_blocks(&[(at(0, 0, 0), &block)], lookup, &mut |_| None, light)
 }
 
 /// The faces showing a texture that begins with `name`.

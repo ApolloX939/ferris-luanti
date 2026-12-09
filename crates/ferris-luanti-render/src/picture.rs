@@ -46,7 +46,10 @@ pub fn take(
         let Some(texture) = textures.get(face.texture) else {
             continue;
         };
-        let [a, b, c, d] = face.corners;
+        let [mut a, mut b, mut c, mut d] = face.corners;
+        if face.other_diagonal {
+            [a, b, c, d] = [b, c, d, a];
+        }
         canvas.triangle([a, b, c], texture, face.backface_culling, face.alpha);
         canvas.triangle([a, c, d], texture, face.backface_culling, face.alpha);
     }
@@ -84,7 +87,7 @@ mod tests {
 
     use crate::canvas::Vertex;
     use crate::scene::tests::{STONE, at, block, definition};
-    use crate::scene::{Texture, of_blocks};
+    use crate::scene::{Light, Texture, of_blocks};
 
     const SKY: Rgba = [1, 2, 3, 255];
 
@@ -106,11 +109,28 @@ mod tests {
         [40 * (side + 1), 60 * quarter, 200, 255]
     }
 
+    /// The faces of a stone at 5, 5, 5, without shading, so that a pixel has
+    /// its texture's own color.
+    fn lone_stone() -> Mesh {
+        let block = block(&[(at(5, 5, 5), STONE)]);
+        let mut mesh = of_blocks(
+            &[(at(0, 0, 0), &block)],
+            definition,
+            &mut |_| None,
+            Light::Full,
+        );
+        for face in &mut mesh.faces {
+            for corner in &mut face.corners {
+                corner.color = [1.0; 3];
+            }
+        }
+        mesh
+    }
+
     /// The colors of the four quarters of the face a camera two nodes from a
     /// stone at 5, 5, 5 sees.
     fn seen(position: [f32; 3], yaw: f32, pitch: f32) -> [Option<Rgba>; 4] {
-        let block = block(&[(at(5, 5, 5), STONE)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+        let mesh = lone_stone();
         let [x, y, z] = position;
         let mut camera = Camera::at(V3f { x, y, z });
         (camera.yaw, camera.pitch) = (yaw, pitch);
@@ -137,8 +157,7 @@ mod tests {
 
     #[test]
     fn a_missing_texture_is_a_checker() {
-        let block = block(&[(at(5, 5, 5), STONE)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+        let mesh = lone_stone();
         let camera = Camera::at(V3f {
             x: 5.0,
             y: 5.0,
@@ -164,8 +183,7 @@ mod tests {
             sheet.set_pixel(x, y, RED);
         }
         for (frame, picture) in [(Frame::Tall(1, 1), tall), (Frame::Sheet(2, 2), sheet)] {
-            let block = block(&[(at(5, 5, 5), STONE)]);
-            let mut mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+            let mut mesh = lone_stone();
             for texture in &mut mesh.textures {
                 texture.frame = frame;
             }
@@ -196,6 +214,7 @@ mod tests {
             texture,
             backface_culling: true,
             alpha,
+            other_diagonal: false,
         };
         let texture = |name: &str| Texture {
             name: name.to_string(),

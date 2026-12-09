@@ -11,6 +11,7 @@ use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod flat;
+mod light;
 mod liquid;
 mod shapes;
 #[cfg(test)]
@@ -19,6 +20,8 @@ mod testing;
 use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
+pub use light::Light;
+use light::{Lighter, Lit};
 
 /// A flat four-cornered piece of the world.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +35,10 @@ pub struct Face {
     pub backface_culling: bool,
     /// What the texture's alpha means.
     pub alpha: AlphaMode,
+    /// Whether it is drawn as two triangles split from the second corner to
+    /// the fourth rather than from the first to the third, which keeps
+    /// shading even.
+    pub other_diagonal: bool,
 }
 
 /// A texture a face shows: the first picture of an animated one.
@@ -190,13 +197,14 @@ impl Here {
 }
 
 /// The faces as they are gathered.
-#[derive(Default)]
-struct Builder {
+struct Builder<'m, 'a> {
     mesh: Mesh,
     textures: HashMap<Texture, usize>,
+    map: &'m Map<'a>,
+    lighter: Lighter,
 }
 
-impl Builder {
+impl Builder<'_, '_> {
     fn texture(&mut self, tile: &TileDef) -> usize {
         let frame = match tile.animation {
             TileAnimation::None => Frame::Whole,
@@ -226,17 +234,31 @@ impl Builder {
         backface_culling: bool,
         corners: [[f32; 3]; 4],
         uv: [[f32; 2]; 4],
+        lit: Lit,
     ) {
         if tile.name.is_empty() {
             return;
         }
         let color = tile.color.map_or(here.color, |c| [c.r, c.g, c.b, c.a]);
+        let light = self.lighter.corners(self.map, here.at, lit);
+        // split between the two corners whose light differs least
+        let other_diagonal = light.is_some_and(|light| {
+            let apart = |a: usize, b: usize| -> u16 {
+                (0..2)
+                    .map(|bank| u16::from(light[a][bank].abs_diff(light[b][bank])))
+                    .sum()
+            };
+            apart(1, 3) < apart(0, 2)
+        });
+        let source = here.features.light_source;
         let corners = std::array::from_fn(|i| {
             let [x, y, z] = std::array::from_fn(|a| here.at[a] as f32 + corners[i][a]);
             Vertex {
                 position: V3f { x, y, z },
                 uv: uv[i],
-                color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
+                color: self
+                    .lighter
+                    .color(light.map(|light| light[i]), source, lit, color),
             }
         });
         let texture = self.texture(tile);
@@ -245,18 +267,26 @@ impl Builder {
             texture,
             backface_culling,
             alpha: here.features.alpha,
+            other_diagonal,
         });
     }
 
     /// Adds a side showing one of the node's six tiles, and the overlay over
     /// it.
-    fn quad(&mut self, here: &Here, tile: usize, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4]) {
+    fn quad(
+        &mut self,
+        here: &Here,
+        tile: usize,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        lit: Lit,
+    ) {
         let features = &here.features;
         let base = &features.tiles[tile];
-        self.face(here, base, base.backface_culling, corners, uv);
+        self.face(here, base, base.backface_culling, corners, uv, lit);
         let overlay = &features.overlay_tiles[tile];
         let drawn = self.mesh.faces.len();
-        self.face(here, overlay, overlay.backface_culling, corners, uv);
+        self.face(here, overlay, overlay.backface_culling, corners, uv, lit);
         // an overlay shows the tile under it where it is clear
         for face in &mut self.mesh.faces[drawn..] {
             if face.alpha == AlphaMode::Opaque {
@@ -292,12 +322,14 @@ impl Builder {
                 tile,
                 corners,
                 CORNER_UV.map(|uv| turned(uv, quarters)),
+                Lit::Side(side),
             );
         }
     }
 }
 
-/// The faces of the nodes in `blocks`, each block with its block position.
+/// The faces of the nodes in `blocks`, each block with its block position,
+/// lit as `light` says.
 /// `definition` gives the definition of a content id, and `media` the file of
 /// an image name, for palettes.
 ///
@@ -308,11 +340,17 @@ pub fn of_blocks(
     blocks: &[(V3s16, &MapBlock)],
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    light: Light,
 ) -> Mesh {
     let map = Map {
         blocks: blocks.iter().copied().collect(),
     };
-    let mut built = Builder::default();
+    let mut built = Builder {
+        mesh: Mesh::default(),
+        textures: HashMap::new(),
+        map: &map,
+        lighter: Lighter::new(light, blocks, &mut definition),
+    };
     let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
         for (index, node) in block.nodes().iter().enumerate() {
@@ -426,9 +464,14 @@ pub(crate) mod tests {
 
     fn faces(nodes: &[(V3s16, u16)]) -> usize {
         let block = block(nodes);
-        of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None)
-            .faces
-            .len()
+        of_blocks(
+            &[(at(0, 0, 0), &block)],
+            definition,
+            &mut |_| None,
+            Light::Full,
+        )
+        .faces
+        .len()
     }
 
     #[test]
@@ -452,7 +495,12 @@ pub(crate) mod tests {
     #[test]
     fn an_undefined_node_is_drawn_as_unknown() {
         let block = block(&[(at(5, 5, 5), 999)]);
-        let mesh = of_blocks(&[(at(0, 0, 0), &block)], definition, &mut |_| None);
+        let mesh = of_blocks(
+            &[(at(0, 0, 0), &block)],
+            definition,
+            &mut |_| None,
+            Light::Full,
+        );
         assert_eq!(mesh.textures.len(), 1);
         assert_eq!(mesh.textures[0].name, "unknown_node.png");
         assert_eq!(mesh.faces.len(), 6);
@@ -473,7 +521,9 @@ pub(crate) mod tests {
         );
         let blocks = [(at(0, 0, 0), &west), (at(1, 0, 0), &east)];
         assert_eq!(
-            of_blocks(&blocks, definition, &mut |_| None).faces.len(),
+            of_blocks(&blocks, definition, &mut |_| None, Light::Full)
+                .faces
+                .len(),
             10
         );
     }
@@ -482,7 +532,12 @@ pub(crate) mod tests {
     fn a_face_is_where_its_node_is() {
         // node 2 of block -1 along x is at x = -14
         let block = block(&[(at(2, 5, 7), STONE)]);
-        let mesh = of_blocks(&[(at(-1, 0, 0), &block)], definition, &mut |_| None);
+        let mesh = of_blocks(
+            &[(at(-1, 0, 0), &block)],
+            definition,
+            &mut |_| None,
+            Light::Full,
+        );
         for face in &mesh.faces {
             for corner in face.corners {
                 let p = corner.position;
@@ -514,6 +569,7 @@ pub(crate) mod tests {
             &[(at(0, 0, 0), &block)],
             |_| Some(changed.clone()),
             &mut palette,
+            Light::Full,
         )
     }
 
@@ -582,7 +638,8 @@ pub(crate) mod tests {
             });
         });
         let color = |toward| side(&mesh, toward).corners[0].color;
-        assert_eq!(color([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        // a side facing east is shaded
+        assert_eq!(color([1.0, 0.0, 0.0]), [0.670_82, 0.0, 0.0]);
         assert_eq!(color([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
     }
 

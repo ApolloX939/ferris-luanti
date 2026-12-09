@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType};
 
-use super::{Builder, CORNER_UV, Here, Map, SIDES, turned};
+use super::{Builder, CORNER_UV, Here, Lit, Map, SIDES, turned};
 
 /// Whether two definitions are the still and flowing forms of one liquid.
 fn same_liquid(a: &ContentFeatures, b: &ContentFeatures) -> bool {
@@ -50,7 +50,7 @@ fn corner_level(four: [Beside; 4]) -> f32 {
     levels.iter().sum::<f32>() / levels.len() as f32
 }
 
-impl Builder {
+impl Builder<'_, '_> {
     /// A still liquid: a cube, but seen through, and seen from inside.
     pub(super) fn still_liquid(
         &mut self,
@@ -79,6 +79,7 @@ impl Builder {
                 tile,
                 corners,
                 CORNER_UV.map(|uv| turned(uv, quarters)),
+                Lit::Liquid(side),
             );
         }
     }
@@ -180,7 +181,14 @@ impl Builder {
                 uv[j] = [end as f32, v];
                 [x as f32 - 0.5, height, z as f32 - 0.5]
             });
-            self.face(here, side_tile, side_tile.backface_culling, corners, uv);
+            self.face(
+                here,
+                side_tile,
+                side_tile.backface_culling,
+                corners,
+                uv,
+                Lit::Plain,
+            );
         }
         if !covered {
             let corners = [
@@ -190,7 +198,14 @@ impl Builder {
                 [-0.5, levels[0][0], -0.5],
             ];
             let uv = surface_uv(levels, [here.at[2] as f32, here.at[0] as f32]);
-            self.face(here, top_tile, top_tile.backface_culling, corners, uv);
+            self.face(
+                here,
+                top_tile,
+                top_tile.backface_culling,
+                corners,
+                uv,
+                Lit::Plain,
+            );
         }
         if draw_bottom {
             let corners = SIDES[1].1.map(|c| c.map(|v| f32::from(v) * 0.5));
@@ -200,6 +215,7 @@ impl Builder {
                 top_tile.backface_culling,
                 corners,
                 CORNER_UV,
+                Lit::Plain,
             );
         }
     }

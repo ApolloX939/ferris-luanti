@@ -9,7 +9,7 @@ use ferris_luanti_proto::map::Node;
 use ferris_luanti_proto::nodebox;
 use ferris_luanti_proto::wire::V3f;
 
-use super::{Builder, CORNER_UV, Here, Map, SIDES, turned};
+use super::{Builder, CORNER_UV, Here, Lit, Map, SIDES, turned};
 
 /// The corners of one side of a box, from the node's middle.
 fn side_of(shape: &Aabb, corners: &[[i8; 3]; 4]) -> [[f32; 3]; 4] {
@@ -54,7 +54,7 @@ fn hidden_sides(shape: &Aabb, opaque: bool, solid: u8, same: u8) -> u8 {
     (touching & solid) | (across & same)
 }
 
-impl Builder {
+impl Builder<'_, '_> {
     /// A node drawn from its node box.
     pub(super) fn node_box(
         &mut self,
@@ -104,7 +104,7 @@ impl Builder {
                 let (tile, quarters) = here.turns()[side];
                 let corners = side_of(&shape, corners).map(|c| c.map(|v| v * scale));
                 let uv = box_uv(&shape, side).map(|uv| turned(uv, quarters));
-                self.quad(here, tile, corners, uv);
+                self.quad(here, tile, corners, uv, Lit::Plain);
             }
         }
     }
@@ -119,6 +119,7 @@ impl Builder {
                 tile,
                 corners,
                 CORNER_UV.map(|uv| turned(uv, quarters)),
+                Lit::Plain,
             );
         }
     }
@@ -132,7 +133,7 @@ impl Builder {
                 continue;
             }
             let corners = corners.map(|c| c.map(|v| f32::from(v) * 0.5));
-            self.quad(here, 0, corners, CORNER_UV);
+            self.quad(here, 0, corners, CORNER_UV, Lit::Plain);
         }
     }
 
@@ -150,7 +151,7 @@ impl Builder {
             let [u1, v1, u2, v2] = uv[side];
             let uv = [[u1, v1], [u2, v1], [u2, v2], [u1, v2]].map(|uv| turned(uv, quarters));
             let corners = side_of(shape, corners);
-            self.face(here, tile, tile.backface_culling, corners, uv);
+            self.face(here, tile, tile.backface_culling, corners, uv, Lit::Plain);
         }
     }
 
@@ -223,7 +224,14 @@ impl Builder {
                     f32::from(c[a]) * depth
                 })
             });
-            self.face(here, pane, pane.backface_culling, corners, CORNER_UV);
+            self.face(
+                here,
+                pane,
+                pane.backface_culling,
+                corners,
+                CORNER_UV,
+                Lit::Plain,
+            );
         }
         let level = param2 & 63;
         if level > 0 {

@@ -1,0 +1,489 @@
+//! How bright each corner of a face is, as Luanti works it out
+//! (`content_mapblock.cpp`, `mapblock_mesh.cpp`, `light.cpp` and the node
+//! shader).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ferris_luanti_proto::content::{
+    CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, ParamType,
+};
+use ferris_luanti_proto::map::MapBlock;
+use ferris_luanti_proto::message::Lighting;
+use ferris_luanti_proto::wire::V3s16;
+
+use super::{Map, SIDES};
+use crate::image::Rgba;
+
+/// How a scene is lit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Light {
+    /// Everything as bright as its texture, whatever the map says. Faces are
+    /// still shaded by the way they point, so that shapes can be told apart.
+    Full,
+    /// As a player sees it: the light stored in the map, dark in caves and at
+    /// night.
+    Server {
+        /// How bright sunlight is, from 0 to 1000
+        /// (`Session::day_night_ratio`).
+        day_night_ratio: u16,
+        /// What the server set for the view (`Session::lighting`).
+        lighting: Lighting,
+    },
+}
+
+/// Day and night light at a point, each from 0 to 255.
+type Pair = [u8; 2];
+
+/// What lighting needs to know of a kind of node.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// Whether `param1` holds its light.
+    holds: bool,
+    /// Whether it is a solid cube.
+    solid: bool,
+    /// Whether light passes through it.
+    passes: bool,
+    source: u8,
+}
+
+impl Kind {
+    fn of(features: &ContentFeatures) -> Self {
+        Self {
+            holds: features.param_type == ParamType::Light,
+            solid: matches!(
+                features.draw_type,
+                DrawType::Normal | DrawType::PlantlikeRooted
+            ),
+            passes: features.light_propagates,
+            source: features.light_source,
+        }
+    }
+}
+
+struct Server {
+    ratio: u16,
+    /// The brightness of each of the map's 16 light levels.
+    levels: [u8; 16],
+    /// The power the darkening of corners is raised to.
+    corner_power: f32,
+}
+
+/// How a face of a node is lit.
+#[derive(Clone, Copy)]
+pub(super) enum Lit {
+    /// The side of a cube with this number, lit from the nodes before it.
+    Side(usize),
+    /// A side of a still liquid, lit from the nodes around its own.
+    Liquid(usize),
+    /// Not lit from the map.
+    Plain,
+}
+
+/// Works out the colors of the corners of faces.
+pub(super) struct Lighter {
+    server: Option<Server>,
+    kinds: HashMap<u16, Kind>,
+}
+
+/// The brightness Luanti's client gives each light level unless the server
+/// says otherwise (`set_light_curve` with the default settings).
+fn light_curve() -> [u8; 16] {
+    let mut levels = [0u8; 16];
+    for i in 1..15 {
+        let x = i as f32 / 15.0;
+        let boost = 0.2 * (-0.5 * ((x - 0.5) / 0.2).powi(2)).exp();
+        let brightness = ((-0.5 * x + 1.5) * x) * x + boost;
+        let level = (255.0 * brightness).clamp(0.0, 255.0) as u8;
+        // each level is brighter than the one before
+        levels[i] = level.max(levels[i - 1].min(254) + 1);
+    }
+    levels[15] = 255;
+    levels
+}
+
+/// How much a face is darkened for the way it points (`applyFacesShading`).
+fn shading([x, y, z]: [f32; 3]) -> f32 {
+    let (x2, y2, z2) = (x * x, y * y, z * z);
+    if y < 0.0 {
+        0.670_820 * x2 + 0.447_213 * y2 + 0.836_660 * z2
+    } else if x2 > 1e-3 || z2 > 1e-3 {
+        0.670_820 * x2 + y2 + 0.836_660 * z2
+    } else {
+        1.0
+    }
+}
+
+impl Lighter {
+    pub(super) fn new(
+        light: Light,
+        blocks: &[(V3s16, &MapBlock)],
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    ) -> Self {
+        let mut kinds = HashMap::from([(CONTENT_AIR, Kind::of(&ContentFeatures::air()))]);
+        for node in blocks.iter().flat_map(|(_, block)| block.nodes()) {
+            if node.content != CONTENT_IGNORE
+                && !kinds.contains_key(&node.content)
+                && let Some(features) = definition(node.content)
+            {
+                kinds.insert(node.content, Kind::of(&features));
+            }
+        }
+        let server = match light {
+            Light::Full => None,
+            Light::Server {
+                day_night_ratio,
+                lighting,
+            } => {
+                let gamma = lighting.ambient_occlusion_gamma;
+                Some(Server {
+                    ratio: day_night_ratio,
+                    levels: lighting.light_curve.unwrap_or_else(light_curve),
+                    corner_power: if gamma == 0.0 { 0.0 } else { 1.0 / gamma },
+                })
+            }
+        };
+        Self { server, kinds }
+    }
+
+    /// The light at the corner of node `p` toward `corner`, from the eight
+    /// nodes that meet there (`getSmoothLightCorner`).
+    fn corner(
+        server: &Server,
+        kinds: &HashMap<u16, Kind>,
+        map: &Map<'_>,
+        p: [i32; 3],
+        corner: [i8; 3],
+    ) -> Pair {
+        // the node itself, the three beside it, the three across an edge and
+        // the one across the corner
+        const USED: [[i32; 3]; 8] = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 1, 0],
+            [1, 0, 1],
+            [0, 1, 1],
+            [1, 1, 1],
+        ];
+        let decode = |level: u8| u32::from(server.levels[usize::from(level.min(15))]);
+        let (mut shut, mut counted, mut source) = (0u32, 0u32, 0u8);
+        let (mut day, mut night, mut sunlit) = (0u32, 0u32, false);
+        // adds the node numbered `i`; whether light gets past it
+        let mut add = |i: usize, obstructed: bool, shut: &mut u32| {
+            if obstructed {
+                *shut += 1;
+                return false;
+            }
+            let at = std::array::from_fn(|a| p[a] + USED[i][a] * i32::from(corner[a]));
+            let found = map.node(at).and_then(|n| Some((n, kinds.get(&n.content)?)));
+            let Some((node, kind)) = found else {
+                return true;
+            };
+            source = source.max(kind.source);
+            if kind.holds && !kind.solid {
+                let by_day = kind.source.max(node.param1 & 0x0f);
+                sunlit |= by_day == 15;
+                day += decode(by_day);
+                night += decode(kind.source.max(node.param1 >> 4));
+                counted += 1;
+            } else {
+                *shut += 1;
+            }
+            kind.passes
+        };
+        add(0, false, &mut shut);
+        let [one, two, three] = [1, 2, 3].map(|i| !add(i, false, &mut shut));
+        let edges = [one && two, one && three, two && three];
+        let mut behind = true;
+        for (k, &obstructed) in edges.iter().enumerate() {
+            if add(k + 4, obstructed, &mut shut) {
+                behind = false;
+            }
+        }
+        if add(7, behind, &mut shut) {
+            // light wraps round the nodes
+            shut = shut.saturating_sub(3);
+            for (k, &obstructed) in edges.iter().enumerate() {
+                add(k + 4, !obstructed, &mut shut);
+            }
+        }
+        let mut light = [day, night].map(|sum| sum.checked_div(counted).unwrap_or(0));
+        if sunlit {
+            light[0] = 255;
+        }
+        // brighter around light sources, whose corners are not darkened
+        let glow = decode(source);
+        let darkening: f32 = match shut {
+            0..=4 => 1.0,
+            5 => 0.75,
+            6 => 0.5,
+            _ => 0.25,
+        };
+        let darkening = darkening.powf(server.corner_power);
+        light.map(|value| {
+            if glow >= value {
+                glow as u8
+            } else {
+                (value as f32 * darkening).round() as u8
+            }
+        })
+    }
+
+    /// The light of each corner of a face, if the map says any.
+    pub(super) fn corners(&self, map: &Map<'_>, at: [i32; 3], lit: Lit) -> Option<[Pair; 4]> {
+        let server = self.server.as_ref()?;
+        let (side, before) = match lit {
+            Lit::Side(side) => (side, true),
+            Lit::Liquid(side) => (side, false),
+            Lit::Plain => return None,
+        };
+        let (toward, corners) = SIDES[side];
+        Some(corners.map(|vertex| {
+            let (p, corner) = if before {
+                (
+                    std::array::from_fn(|a| at[a] + i32::from(toward[a])),
+                    std::array::from_fn(|a| vertex[a] - 2 * toward[a]),
+                )
+            } else {
+                (at, vertex)
+            };
+            Self::corner(server, &self.kinds, map, p, corner)
+        }))
+    }
+
+    /// The color a corner's texture is multiplied by, given its light, the
+    /// way its face points and the tile's own color.
+    pub(super) fn color(&self, light: Option<Pair>, source: u8, lit: Lit, tile: Rgba) -> [f32; 3] {
+        let shade = match lit {
+            // a light source is the same on every side
+            Lit::Side(side) | Lit::Liquid(side) if source == 0 => {
+                shading(SIDES[side].0.map(f32::from))
+            }
+            _ => 1.0,
+        };
+        let tint: [f32; 3] = std::array::from_fn(|c| f32::from(tile[c]) / 255.0 * shade);
+        match (&self.server, light) {
+            (Some(server), Some(light)) => seen(server.ratio, light, source, tint),
+            _ => tint,
+        }
+    }
+}
+
+/// The color on screen of a tint under this light (`encode_light` and the
+/// node shader).
+fn seen(ratio: u16, [day, night]: Pair, source: u8, tint: [f32; 3]) -> [f32; 3] {
+    let day = u32::from(day);
+    let night = (u32::from(night) + u32::from(source) * 5 / 2).min(255);
+    // where there is night light too, the light is taken to be lamps'
+    let (sunlight, level) = if day < night {
+        (0, night / 2)
+    } else if let Some(share) = (255 * night).checked_div(day) {
+        (255 - share, day / 2)
+    } else {
+        return [0.0; 3];
+    };
+    let sunlight = sunlight as f32 / 255.0;
+    let ratio = f32::from(ratio) / 1000.0;
+    let sun = [ratio - 0.04, ratio - 0.04, 0.98 * ratio + 0.078];
+    let mut color: [f32; 3] = std::array::from_fn(|c| {
+        let falling = sunlight * sun[c] + (1.0 - sunlight) * 1.04;
+        tint[c] * (level as f32 / 255.0) * falling * 2.0
+    });
+    // a little bluer in the dark
+    let brightness = color.iter().sum::<f32>() / 3.0;
+    color[2] += (0.021 - (0.2 * brightness - 0.021).abs() + 0.07 * brightness).max(0.0);
+    color.map(|c| c.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use ferris_luanti_proto::content::{DrawType, ParamType};
+    use ferris_luanti_proto::message::Lighting;
+
+    use super::Light;
+    use crate::scene::Mesh;
+    use crate::scene::testing::{corners, faces, lit, shaped, stone};
+    use crate::scene::tests::STONE;
+
+    const LAMP: u16 = 30;
+
+    /// `param1` in full sunlight: day light 15, night light 0.
+    const SUN: u8 = 0x0f;
+
+    fn server(day_night_ratio: u16) -> Light {
+        Light::Server {
+            day_night_ratio,
+            lighting: Lighting::default(),
+        }
+    }
+
+    /// Stone at 5, 5, 5 (and any other nodes) in air of this `param1`.
+    fn scene(param1: u8, others: &[([i16; 3], u16, u8)], light: Light) -> Mesh {
+        let lamp = shaped("lamp", DrawType::Normal, |f| {
+            f.param_type = ParamType::Light;
+            f.light_source = 14;
+        });
+        let mut nodes = vec![([5, 5, 5], STONE, 0)];
+        nodes.extend_from_slice(others);
+        lit(&nodes, &[(STONE, stone()), (LAMP, lamp)], param1, light)
+    }
+
+    /// The colors of the corners of the face showing `texture` that has
+    /// `at` on `axis` for all its corners and is around 5, 5.
+    fn colors(mesh: &Mesh, texture: &str) -> [[f32; 3]; 4] {
+        let face = faces(mesh, texture).find(|face| {
+            let c = corners(face);
+            let middle = |a: usize| c.iter().map(|p| p[a]).sum::<f32>() / 4.0;
+            (middle(0) - 5.0).abs() <= 0.5 && (middle(2) - 5.0).abs() <= 0.5
+        });
+        face.map(|f| f.corners.map(|c| c.color)).unwrap_or_default()
+    }
+
+    #[track_caller]
+    fn same(got: [f32; 3], expected: [f32; 3]) {
+        assert!(
+            (0..3).all(|c| (got[c] - expected[c]).abs() < 0.002),
+            "{got:?} is not {expected:?}"
+        );
+    }
+
+    #[test]
+    fn at_full_brightness_only_the_way_a_face_points_shades_it() {
+        let mesh = scene(0, &[], Light::Full);
+        same(colors(&mesh, "stone_top")[0], [1.0; 3]);
+        same(colors(&mesh, "stone_bottom")[0], [0.447_213; 3]);
+        same(colors(&mesh, "stone_east")[0], [0.670_82; 3]);
+        same(colors(&mesh, "stone_north")[0], [0.836_66; 3]);
+    }
+
+    #[test]
+    fn sunlight_dims_toward_night_and_turns_blue() {
+        // half of 255, doubled, in the color of the sunlight
+        let day = scene(SUN, &[], server(1000));
+        same(colors(&day, "stone_top")[0], [0.956, 0.956, 1.0]);
+        let night = scene(SUN, &[], server(175));
+        same(colors(&night, "stone_top")[0], [0.134_5, 0.134_5, 0.268]);
+    }
+
+    #[test]
+    fn with_no_light_it_is_black() {
+        let mesh = scene(0, &[], server(1000));
+        assert!(mesh.faces.iter().all(|f| f.corners[0].color == [0.0; 3]));
+    }
+
+    #[test]
+    fn a_lamp_lights_what_is_beside_it_and_is_not_shaded_itself() {
+        let mesh = scene(0, &[([6, 5, 6], LAMP, 0)], server(175));
+        // the lamp is in the air before the stone's north face, to the east
+        let beside = colors(&mesh, "stone_north")[0];
+        assert!(beside[0] > 0.7, "{beside:?}");
+        same(colors(&mesh, "stone_south")[0], [0.0; 3]);
+        // a source glows on every side alike
+        let side = |name| colors_of(&mesh, name);
+        same(side("lamp_top"), side("lamp_bottom"));
+        assert!(side("lamp_bottom")[0] > 0.9);
+    }
+
+    fn colors_of(mesh: &Mesh, texture: &str) -> [f32; 3] {
+        faces(mesh, texture)
+            .next()
+            .map(|f| f.corners[0].color)
+            .unwrap_or_default()
+    }
+
+    /// A floor of stone around 5, 4, 5 and a stone standing east of the
+    /// middle of it.
+    fn corner_of_a_wall(lighting: Lighting) -> Mesh {
+        let mut nodes = vec![([6, 5, 5], STONE, 0)];
+        for x in 4..7 {
+            for z in 4..7 {
+                nodes.push(([x, 4, z], STONE, 0));
+            }
+        }
+        let light = Light::Server {
+            day_night_ratio: 1000,
+            lighting,
+        };
+        lit(&nodes, &[(STONE, stone())], SUN, light)
+    }
+
+    /// The color of the floor's middle top face at each corner, by whether
+    /// the corner is at the wall.
+    fn floor(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
+        let top = faces(mesh, "stone_top").find(|face| {
+            let c = corners(face);
+            let middle = |a: usize| c.iter().map(|p| p[a]).sum::<f32>() / 4.0;
+            [middle(0), middle(1), middle(2)] == [5.0, 4.5, 5.0]
+        });
+        let find = |x: f32| {
+            top.and_then(|f| f.corners.iter().find(|c| c.position.x == x))
+                .map(|c| c.color)
+                .unwrap_or_default()
+        };
+        (find(5.5), find(4.5))
+    }
+
+    #[test]
+    fn corners_against_a_wall_are_darker() {
+        let (at_wall, open) = floor(&corner_of_a_wall(Lighting::default()));
+        same(open, [0.956, 0.956, 1.0]);
+        // 255 darkened by 0.75 to the power of 1 / 1.8 is 217
+        same(at_wall, [0.813, 0.813, 0.897]);
+    }
+
+    #[test]
+    fn the_server_can_turn_that_off() {
+        let lighting = Lighting {
+            ambient_occlusion_gamma: 0.0,
+            ..Lighting::default()
+        };
+        let (at_wall, open) = floor(&corner_of_a_wall(lighting));
+        same(at_wall, open);
+    }
+
+    #[test]
+    fn the_server_can_set_how_bright_each_level_is() {
+        let mut curve = [0; 16];
+        curve[10] = 100;
+        let lighting = Lighting {
+            light_curve: Some(curve),
+            ..Lighting::default()
+        };
+        let light = Light::Server {
+            day_night_ratio: 1000,
+            lighting,
+        };
+        let mesh = scene(10, &[], light);
+        same(colors(&mesh, "stone_top")[0], [0.376, 0.376, 0.415]);
+    }
+
+    #[test]
+    fn a_face_is_split_between_the_corners_that_differ_least() {
+        // only the corners at the wall are dark, so both diagonals differ
+        // alike and the usual one stays
+        let mesh = corner_of_a_wall(Lighting::default());
+        assert!(mesh.faces.iter().any(|f| !f.other_diagonal));
+        // on a floor, a stone diagonally above one corner darkens it alone
+        let split = |stone_at: [i16; 3]| {
+            let mut nodes = vec![(stone_at, STONE, 0)];
+            for x in 4..7 {
+                for z in 4..7 {
+                    nodes.push(([x, 4, z], STONE, 0));
+                }
+            }
+            let mesh = lit(&nodes, &[(STONE, stone())], SUN, server(1000));
+            let top = faces(&mesh, "stone_top").find(|face| {
+                let c = corners(face);
+                let middle = |a: usize| c.iter().map(|p| p[a]).sum::<f32>() / 4.0;
+                [middle(0), middle(1), middle(2)] == [5.0, 4.5, 5.0]
+            });
+            top.map(|f| f.other_diagonal)
+        };
+        // the second corner dark: split through the first and third
+        assert_eq!(split([6, 5, 6]), Some(false));
+        // the first dark: through the second and fourth
+        assert_eq!(split([4, 5, 6]), Some(true));
+    }
+}

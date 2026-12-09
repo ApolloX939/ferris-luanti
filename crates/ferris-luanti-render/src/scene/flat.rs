@@ -6,7 +6,7 @@ use ferris_luanti_proto::content::{ContentFeatures, TileDef};
 use ferris_luanti_proto::nodebox::wall_mounted;
 use std::sync::Arc;
 
-use super::{Builder, CORNER_UV, Here, Map};
+use super::{Builder, CORNER_UV, Here, Lit, Map};
 
 /// Two of a point's coordinates turned about the third by `degrees`, as
 /// Irrlicht's `rotateXZBy`, `rotateXYBy` and `rotateYZBy` turn them.
@@ -49,7 +49,7 @@ impl Random {
     }
 }
 
-impl Builder {
+impl Builder<'_, '_> {
     /// The two to four pictures of a plant standing at `up` nodes above the
     /// node (`drawPlantlike`).
     fn plant(&mut self, here: &Here, tile: &TileDef, up: i32) {
@@ -147,7 +147,7 @@ impl Builder {
                     _ => {}
                 }
             }
-            self.face(here, tile, tile.backface_culling, corners, uv);
+            self.face(here, tile, tile.backface_culling, corners, uv, Lit::Plain);
         }
     }
 
@@ -186,7 +186,7 @@ impl Builder {
             turn(corner, X, Z, angle);
         }
         let tile = &here.features.tiles[tile];
-        self.face(here, tile, false, corners, CORNER_UV);
+        self.face(here, tile, false, corners, CORNER_UV, Lit::Plain);
     }
 
     pub(super) fn sign(&mut self, here: &Here) {
@@ -218,7 +218,14 @@ impl Builder {
                 _ => {}
             }
         }
-        self.face(here, &here.features.tiles[0], false, corners, CORNER_UV);
+        self.face(
+            here,
+            &here.features.tiles[0],
+            false,
+            corners,
+            CORNER_UV,
+            Lit::Plain,
+        );
     }
 
     pub(super) fn fire(&mut self, here: &Here, map: &Map<'_>) {
@@ -249,7 +256,14 @@ impl Builder {
                 turn(corner, X, Z, angle);
                 corner[Y] += up;
             }
-            self.face(here, tile, tile.backface_culling, corners, CORNER_UV);
+            self.face(
+                here,
+                tile,
+                tile.backface_culling,
+                corners,
+                CORNER_UV,
+                Lit::Plain,
+            );
         };
         for (angle, burns) in [(0.0, back), (90.0, left), (180.0, front), (270.0, right)] {
             if basic || burns {
@@ -331,7 +345,14 @@ impl Builder {
         for corner in &mut corners {
             turn(corner, X, Z, angle);
         }
-        self.face(here, &here.features.tiles[tile], false, corners, CORNER_UV);
+        self.face(
+            here,
+            &here.features.tiles[tile],
+            false,
+            corners,
+            CORNER_UV,
+            Lit::Plain,
+        );
     }
 }
 
