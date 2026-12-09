@@ -5,6 +5,7 @@
 //! made, where Luanti may smooth them.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use ferris_luanti_proto::hud::{
     HUD_DIR_BOTTOM_TOP, HUD_DIR_RIGHT_LEFT, HUD_DIR_TOP_BOTTOM, HUD_FLAG_CROSSHAIR, HUD_STYLE_BOLD,
@@ -12,10 +13,16 @@ use ferris_luanti_proto::hud::{
 };
 
 mod font;
+mod items;
 mod layer;
 
+use ferris_luanti_proto::content::ContentFeatures;
+use ferris_luanti_proto::inventory::Inventory;
+
 use crate::image::Image;
+use crate::scene::Item;
 use crate::texture;
+use items::Row;
 use layer::{Look, Rect};
 
 /// The size of a line of text: how many times larger than the font's
@@ -40,10 +47,24 @@ pub struct Screen<'a> {
     /// Whether what is pointed at is an object, which turns the crosshair
     /// into a cross.
     pub pointing_at_object: bool,
+    /// The player's inventory, for the hotbar and inventory elements.
+    pub inventory: Option<&'a Inventory>,
+    /// How many slots the hotbar has.
+    pub hotbar_slots: usize,
+    /// The slot that is chosen, counted from 0.
+    pub selected: usize,
+    /// The texture behind the hotbar's slots, empty for none.
+    pub hotbar_image: &'a str,
+    /// The texture around the chosen slot, empty for the red frame.
+    pub hotbar_selected_image: &'a str,
 }
 
 /// What drawing needs besides the screen.
 pub struct Resources<'a> {
+    /// The definition of a node, by content id, for the icons of items.
+    pub definition: &'a mut dyn FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    /// What an item's name stands for.
+    pub items: &'a mut dyn FnMut(&str) -> Option<Item>,
     /// The file of an image name, for textures.
     pub media: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
 }
@@ -52,7 +73,7 @@ pub struct Resources<'a> {
 struct Context<'a, 'b> {
     image: &'a mut Image,
     screen: Screen<'b>,
-    media: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    res: &'a mut Resources<'b>,
     textures: HashMap<String, Option<Image>>,
 }
 
@@ -62,11 +83,11 @@ fn int(v: f32) -> i32 {
 }
 
 /// Draws the screen's elements, and the crosshair, over `image`.
-pub fn draw(image: &mut Image, screen: &Screen<'_>, resources: &mut Resources<'_>) {
+pub fn draw<'a>(image: &mut Image, screen: &Screen<'a>, resources: &mut Resources<'a>) {
     let mut context = Context {
         image,
         screen: *screen,
-        media: &mut *resources.media,
+        res: resources,
         textures: HashMap::new(),
     };
     if screen.flags & HUD_FLAG_CROSSHAIR != 0 {
@@ -88,7 +109,7 @@ impl Context<'_, '_> {
     /// A texture by name, made once.
     fn texture(&mut self, name: &str) -> Option<&Image> {
         if !self.textures.contains_key(name) {
-            let made = texture::make(name, self.media);
+            let made = texture::make(name, &mut *self.res.media);
             self.textures.insert(name.to_string(), made);
         }
         self.textures[name].as_ref()
@@ -128,7 +149,7 @@ impl Context<'_, '_> {
         };
         // a picture only if the server or the game has one: a missing one is a
         // checker everywhere else
-        let known = (self.media)(name).is_some();
+        let known = (self.res.media)(name).is_some();
         if let Some(texture) = self.texture(name).cloned().filter(|_| known) {
             // whole times only, as Luanti does, rounding down
             let times = scale.floor().max(1.0) as i32;
@@ -162,6 +183,19 @@ impl Context<'_, '_> {
             HudKind::Text => self.text_element(e, at),
             HudKind::Statbar => self.statbar(e, at),
             HudKind::Image => self.image_element(e, at),
+            HudKind::Hotbar => self.hotbar(at, e.offset, e.dir, e.align),
+            HudKind::Inventory => {
+                let list = self.screen.inventory.and_then(|i| i.list(&e.text));
+                let row = Row {
+                    count: e.number as i32,
+                    skip: 0,
+                    list: list.map(|l| l.items.as_slice()),
+                    selected: e.item as usize,
+                    dir: e.dir,
+                    background: &e.text2,
+                };
+                self.slots(at, e.offset, e.align, &row);
+            }
             _ => {}
         }
     }
@@ -341,13 +375,25 @@ mod tests {
             elements,
             flags: 0,
             pointing_at_object: false,
+            inventory: None,
+            hotbar_slots: 8,
+            selected: 0,
+            hotbar_image: "",
+            hotbar_selected_image: "",
         }
     }
 
     fn drawn(screen: &Screen<'_>, w: u32, h: u32) -> Image {
         let mut image = Image::new(w, h, CLEAR);
-        let mut media = files;
-        draw(&mut image, screen, &mut Resources { media: &mut media });
+        draw(
+            &mut image,
+            screen,
+            &mut Resources {
+                definition: &mut |_| None,
+                items: &mut |_| None,
+                media: &mut files,
+            },
+        );
         image
     }
 
@@ -564,5 +610,297 @@ mod tests {
         );
         assert_eq!(image.pixel(5, 4), Some(RED));
         assert_eq!(image.pixel(5, 5), Some(CLEAR));
+    }
+
+    // ---- slots of items ----
+
+    use ferris_luanti_proto::content::{
+        ContentFeatures, DrawType, ItemDefinition, ItemImage, ItemType, SoundSpec, TileAnimation,
+        TouchInteraction,
+    };
+    use ferris_luanti_proto::hud::HUD_DIR_LEFT_RIGHT;
+    use ferris_luanti_proto::inventory::{InventoryList, ItemStack};
+    use ferris_luanti_proto::wire::Color;
+
+    fn item_definition(name: &str, item_type: ItemType, image: &str) -> ItemDefinition {
+        let none = || ItemImage {
+            name: String::new(),
+            animation: TileAnimation::None,
+        };
+        let silent = || SoundSpec {
+            name: String::new(),
+            gain: 1.0,
+            pitch: 1.0,
+            fade: 0.0,
+        };
+        ItemDefinition {
+            item_type,
+            name: name.to_string(),
+            description: String::new(),
+            short_description: String::new(),
+            inventory_image: ItemImage {
+                name: image.to_string(),
+                animation: TileAnimation::None,
+            },
+            wield_image: none(),
+            inventory_overlay: none(),
+            wield_overlay: none(),
+            wield_scale: V3f {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
+            stack_max: 99,
+            usable: false,
+            liquids_pointable: false,
+            tool_capabilities: None,
+            groups: BTreeMap::new(),
+            node_placement_prediction: String::new(),
+            sound_place: silent(),
+            sound_place_failed: silent(),
+            sound_use: silent(),
+            sound_use_air: silent(),
+            range: -1.0,
+            palette_image: String::new(),
+            color: Color {
+                a: 255,
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            place_param2: None,
+            wallmounted_rotate_vertical: false,
+            touch_interaction: TouchInteraction::default(),
+            pointabilities: None,
+            wear_bar: None,
+        }
+    }
+
+    use ferris_luanti_proto::wire::V3f;
+
+    fn lookup(name: &str) -> Option<Item> {
+        let (definition, node) = match name {
+            "stick" => (item_definition(name, ItemType::Craft, "red.png"), None),
+            "pick" => (item_definition(name, ItemType::Tool, "green.png"), None),
+            "stone" => (item_definition(name, ItemType::Node, ""), Some(1)),
+            _ => return None,
+        };
+        Some(Item {
+            definition: Arc::new(definition),
+            node,
+        })
+    }
+
+    fn node(content: u16) -> Option<Arc<ContentFeatures>> {
+        (content == 1).then(|| {
+            let mut f = ContentFeatures {
+                name: "stone".into(),
+                draw_type: DrawType::Normal,
+                ..ContentFeatures::default()
+            };
+            for tile in &mut f.tiles {
+                tile.name = "red.png".into();
+            }
+            Arc::new(f)
+        })
+    }
+
+    fn air(content: u16) -> Option<Arc<ContentFeatures>> {
+        (content == 0)
+            .then(|| Arc::new(ContentFeatures::air()))
+            .or_else(|| node(content))
+    }
+
+    fn inventory(stacks: Vec<ItemStack>) -> Inventory {
+        let mut inventory = Inventory::new();
+        inventory.set_list(InventoryList {
+            name: "main".into(),
+            width: 8,
+            items: stacks,
+        });
+        inventory
+    }
+
+    fn hotbar() -> HudElement {
+        HudElement {
+            kind: HudKind::Hotbar,
+            pos: v2(0.5, 1.0),
+            align: v2(0.0, -1.0),
+            offset: v2(0.0, -4.0),
+            ..HudElement::default()
+        }
+    }
+
+    fn with_items(screen: &Screen<'_>, w: u32, h: u32) -> Image {
+        let mut image = Image::new(w, h, CLEAR);
+        draw(
+            &mut image,
+            screen,
+            &mut Resources {
+                definition: &mut air,
+                items: &mut lookup,
+                media: &mut files,
+            },
+        );
+        image
+    }
+
+    fn eight(stacks: Vec<ItemStack>) -> Inventory {
+        let mut all = stacks;
+        all.resize(32, ItemStack::empty());
+        inventory(all)
+    }
+
+    #[test]
+    fn the_hotbar_is_a_row_of_slots_at_the_bottom_middle() {
+        let map = elements(vec![hotbar()]);
+        let inv = eight(vec![ItemStack::new("stick", 1)]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        // none is chosen, so none has a frame
+        s.selected = 99;
+        let image = with_items(&s, 480, 300);
+        // 8 slots of 48 with 4 around each make 448: from 16 across, the
+        // first slot's picture at 20, 244
+        assert_eq!(image.pixel(30, 254), Some(RED));
+        assert_eq!(image.pixel(67, 291), Some(RED));
+        // an empty slot is a dark backing, and the space between is bare
+        assert_eq!(image.pixel(80, 254), Some(BLACK_HALF));
+        assert_eq!(image.pixel(70, 254), Some(CLEAR));
+        // the last slot ends at 16 + 448 - 4
+        assert_eq!(image.pixel(459, 254), Some(BLACK_HALF));
+        assert_eq!(image.pixel(461, 254), Some(CLEAR));
+    }
+
+    const BLACK_HALF: Rgba = [0, 0, 0, 128];
+
+    #[test]
+    fn the_chosen_slot_has_a_red_frame_or_the_servers_picture() {
+        let map = elements(vec![hotbar()]);
+        let inv = eight(vec![]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        s.selected = 1;
+        let image = with_items(&s, 480, 300);
+        // slot 1 is at 76, 244; the frame is 4 around it
+        assert_eq!(image.pixel(73, 260), Some(RED));
+        assert_eq!(image.pixel(120, 241), Some(RED));
+        assert_eq!(image.pixel(20, 260), Some(BLACK_HALF));
+        assert_eq!(image.pixel(18, 260), Some(CLEAR));
+        s.hotbar_selected_image = "green.png";
+        let image = with_items(&s, 480, 300);
+        // a picture 8 around the slot instead
+        assert_eq!(image.pixel(69, 260), Some(GREEN));
+        assert_eq!(image.pixel(73, 260), Some(GREEN));
+    }
+
+    #[test]
+    fn a_hotbar_image_goes_behind_all_the_slots() {
+        let map = elements(vec![hotbar()]);
+        let inv = eight(vec![]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        s.hotbar_image = "green.png";
+        let image = with_items(&s, 480, 300);
+        // from 2 before the first slot's frame to 2 after the last, and the
+        // slots have no dark backing
+        assert_eq!(image.pixel(14, 238), Some(GREEN));
+        assert_eq!(image.pixel(30, 254), Some(GREEN));
+        assert_eq!(image.pixel(13, 254), Some(CLEAR));
+    }
+
+    #[test]
+    fn a_hotbar_too_wide_for_the_screen_is_two_rows() {
+        let map = elements(vec![hotbar()]);
+        let mut stacks = vec![ItemStack::empty(); 8];
+        stacks[0] = ItemStack::new("stick", 1);
+        stacks[4] = ItemStack::new("pick", 1);
+        let inv = inventory(stacks);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        let image = with_items(&s, 300, 200);
+        // four slots to a row: the upper row's first at 42, 92, the lower
+        // row's first (the fifth item) at 42, 144
+        assert_eq!(image.pixel(50, 100), Some(RED));
+        assert_eq!(image.pixel(50, 152), Some(GREEN));
+    }
+
+    #[test]
+    fn an_inventory_element_shows_a_list_in_the_direction_given() {
+        let element = |dir| HudElement {
+            kind: HudKind::Inventory,
+            text: "main".into(),
+            number: 3,
+            item: 0,
+            dir,
+            align: v2(1.0, 1.0),
+            ..HudElement::default()
+        };
+        let inv = eight(vec![
+            ItemStack::new("stick", 1),
+            ItemStack::empty(),
+            ItemStack::new("pick", 1),
+        ]);
+        let image = |dir| {
+            let map = elements(vec![element(dir)]);
+            let mut s = screen(&map);
+            s.inventory = Some(&inv);
+            with_items(&s, 200, 200)
+        };
+        // left to right: the stick first
+        let across = image(HUD_DIR_LEFT_RIGHT);
+        assert_eq!(across.pixel(10, 10), Some(RED));
+        assert_eq!(across.pixel(10 + 112, 10), Some(GREEN));
+        // top to bottom
+        let down = image(HUD_DIR_TOP_BOTTOM);
+        assert_eq!(down.pixel(10, 10), Some(RED));
+        assert_eq!(down.pixel(10, 10 + 112), Some(GREEN));
+        // right to left: the stick is last
+        let back = image(HUD_DIR_RIGHT_LEFT);
+        assert_eq!(back.pixel(10, 10), Some(GREEN));
+        assert_eq!(back.pixel(10 + 112, 10), Some(RED));
+    }
+
+    #[test]
+    fn a_node_without_a_picture_is_drawn_as_a_cube() {
+        let map = elements(vec![hotbar()]);
+        let inv = eight(vec![ItemStack::new("stone", 1)]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        let image = with_items(&s, 480, 300);
+        // the slot's middle is the cube's red; its corner is bare backing
+        assert_eq!(image.pixel(44, 268).map(|p| p[3]), Some(255));
+        assert_ne!(image.pixel(44, 268), Some(BLACK_HALF));
+        assert_eq!(image.pixel(21, 245), Some(BLACK_HALF));
+    }
+
+    #[test]
+    fn an_item_that_is_not_known_is_an_unknown_picture() {
+        let map = elements(vec![hotbar()]);
+        let inv = eight(vec![ItemStack::new("mystery", 1)]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        let image = with_items(&s, 480, 300);
+        // there is no such picture, so the checker stands in
+        assert_eq!(image.pixel(20, 244), Some([255, 0, 255, 255]));
+    }
+
+    #[test]
+    fn a_stack_shows_its_count_and_a_tool_its_wear() {
+        let map = elements(vec![hotbar()]);
+        let mut worn = ItemStack::new("pick", 1);
+        worn.wear = 32768;
+        let inv = eight(vec![ItemStack::new("stick", 5), worn]);
+        let mut s = screen(&map);
+        s.inventory = Some(&inv);
+        let image = with_items(&s, 480, 300);
+        // a white digit in the first slot's bottom right 12 by 16
+        let white = (56..68).any(|x| (276..292).any(|y| image.pixel(x, y) == Some([255; 4])));
+        assert!(white);
+        // the second slot has none (it is one pick), but a bar 3 high, 3 from
+        // the bottom and 3 from the sides: half of it orange, half black
+        assert_eq!(image.pixel(76 + 4, 244 + 48 - 5), Some([255, 201, 0, 255]));
+        assert_eq!(image.pixel(76 + 44, 244 + 48 - 5), Some([0, 0, 0, 255]));
+        assert_ne!(image.pixel(76 + 44, 244 + 48 - 9), Some([255; 4]));
     }
 }

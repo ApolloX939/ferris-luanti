@@ -20,11 +20,14 @@ mod shapes;
 #[cfg(test)]
 mod testing;
 
+use ferris_luanti_proto::inventory::ItemStack;
+
 use crate::camera::Camera;
 use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
 pub use item::Item;
+pub(crate) use item::{said, tint};
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
@@ -179,7 +182,10 @@ fn turned([u, v]: [f32; 2], quarters: u8) -> [f32; 2] {
 
 /// The 256 colors of a palette image, which is stretched over them
 /// (`TextureSource::getPalette`).
-fn palette(name: &str, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<Rgba>> {
+pub(crate) fn palette(
+    name: &str,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<Rgba>> {
     let image = texture::make(name, media)?;
     let count = (u64::from(image.width()) * u64::from(image.height())).min(256) as u32;
     let step = 256 / count.max(1);
@@ -565,6 +571,75 @@ pub fn of_world(
         }
     }
     built.objects(objects, camera, &mut definition, items, media);
+    built.mesh
+}
+
+/// The faces of the icon of an item that has no inventory image, as Luanti
+/// shows it in an inventory: turned 45 degrees about the vertical and then
+/// tipped 30 degrees, and shaded by a light from above and the right. Seen
+/// straight on, the icon fills a square from -1 to 1 across and up
+/// (`createItemMesh` and `drawItemStack`). Empty if the item has a picture
+/// to show instead.
+pub fn of_item_icon(
+    stack: &ItemStack,
+    definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    items: &mut dyn FnMut(&str) -> Option<Item>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Mesh {
+    let map = Map {
+        blocks: HashMap::new(),
+        alone: None,
+    };
+    let mut definition = definition;
+    let mut built = Builder {
+        mesh: Mesh::default(),
+        textures: HashMap::new(),
+        map: &map,
+        lighter: Lighter::unshaded(),
+        model_faces: mesh::MAX_MODEL_FACES,
+        models: objects::Models::new(),
+        palettes: HashMap::new(),
+    };
+    let Some((faces, shaded)) = built.icon(stack, &mut definition, items, media) else {
+        return Mesh::default();
+    };
+    // the light's direction, from the surface to the light
+    const TOWARD_LIGHT: [f32; 3] = [0.3, 0.6, -0.2];
+    let turn = |[x, y, z]: [f32; 3]| {
+        // 45 degrees in the XZ plane, then 30 in the YZ plane
+        let (s1, c1) = (-45f32).to_radians().sin_cos();
+        let (s2, c2) = (-30f32).to_radians().sin_cos();
+        let (x, z) = (c1 * x - s1 * z, s1 * x + c1 * z);
+        let (y, z) = (c2 * y - s2 * z, s2 * y + c2 * z);
+        [x, y, z]
+    };
+    for mut face in faces {
+        let [a, b, c, _] = face
+            .corners
+            .map(|c| [c.position.x, c.position.y, c.position.z]);
+        let (one, two): ([f32; 3], [f32; 3]) = (
+            std::array::from_fn(|i| b[i] - a[i]),
+            std::array::from_fn(|i| c[i] - a[i]),
+        );
+        let normal = turn([
+            one[1] * two[2] - one[2] * two[1],
+            one[2] * two[0] - one[0] * two[2],
+            one[0] * two[1] - one[1] * two[0],
+        ]);
+        let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let light = if shaded && length > 0.0 {
+            let along: f32 = (0..3).map(|i| normal[i] / length * TOWARD_LIGHT[i]).sum();
+            (0.5 + along.abs()).min(1.0)
+        } else {
+            1.0
+        };
+        for corner in &mut face.corners {
+            let [x, y, z] = turn([corner.position.x, corner.position.y, corner.position.z]);
+            corner.position = V3f { x, y, z };
+            corner.color = corner.color.map(|v| v * light);
+        }
+        built.mesh.faces.push(face);
+    }
     built.mesh
 }
 

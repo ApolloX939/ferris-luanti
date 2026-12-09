@@ -135,8 +135,34 @@ fn three(text: &str) -> Option<[f32; 3]> {
     numbers.next().is_none().then_some(all)
 }
 
+/// The color an item's pictures are tinted (`getItemstackColor`): the stack's
+/// own, or its palette's, or the definition's. `palette` gives the colors of
+/// a palette image by name.
+pub(crate) fn tint(
+    stack: &ItemStack,
+    def: &ItemDefinition,
+    node: Option<&ContentFeatures>,
+    palette: &mut dyn FnMut(&str) -> Option<Vec<Rgba>>,
+) -> Rgba {
+    if let Some(color) = said(stack, "color").and_then(color::parse) {
+        return color;
+    }
+    let name = match node {
+        Some(features) if def.palette_image.is_empty() => &features.palette_name,
+        _ => &def.palette_image,
+    };
+    let index = said(stack, "palette_index").and_then(|t| t.trim().parse::<i32>().ok());
+    if let Some(index) = index
+        && !name.is_empty()
+        && let Some(colors) = palette(name)
+    {
+        return colors[index.clamp(0, 255) as usize];
+    }
+    [def.color.r, def.color.g, def.color.b, def.color.a]
+}
+
 /// A text a stack's metadata holds, if it is not empty.
-fn said<'a>(stack: &'a ItemStack, key: &str) -> Option<&'a str> {
+pub(crate) fn said<'a>(stack: &'a ItemStack, key: &str) -> Option<&'a str> {
     let text = std::str::from_utf8(stack.metadata.get(key)?).ok()?;
     (!text.is_empty()).then_some(text)
 }
@@ -235,6 +261,61 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The faces of an item's icon, around the origin, one node across for a
+    /// node, if it is drawn as a mesh: an item with no inventory image
+    /// (`createItemMesh`). The second is whether the faces are shaded by the
+    /// way they point.
+    pub(super) fn icon(
+        &mut self,
+        stack: &ItemStack,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        items: &mut dyn FnMut(&str) -> Option<Item>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Option<(Vec<Face>, bool)> {
+        let item = items(&stack.name)?;
+        let def = &*item.definition;
+        let image = said(stack, "inventory_image").unwrap_or(&def.inventory_image.name);
+        if !image.is_empty() || def.item_type != ItemType::Node {
+            return None;
+        }
+        let (id, features) = item.node.and_then(|id| Some((id, definition(id)?)))?;
+        let color = self.stack_color(stack, def, Some(&features), media);
+        let one = [1.0; 3];
+        match features.draw_type {
+            DrawType::Airlike => {
+                let none = Picture::new("no_texture_airlike.png", TileAnimation::None, WHITE);
+                Some((self.pictures([none, None], one, media), false))
+            }
+            DrawType::Plantlike => {
+                let tiles = [&features.tiles[0], &features.overlay_tiles[0]];
+                let pictures = tiles.map(|tile| Picture::of_tile(tile, color));
+                Some((self.pictures(pictures, one, media), false))
+            }
+            DrawType::PlantlikeRooted => {
+                let plant = Picture::of_tile(&features.special_tiles[0], color);
+                Some((self.pictures([plant, None], one, media), false))
+            }
+            _ => {
+                let node = Node {
+                    content: id,
+                    param1: 0xff,
+                    param2: def.place_param2.unwrap_or(0),
+                };
+                let mut faces = self.lone_node(node, Some(color), definition, media);
+                // a node is shown 1.2 across
+                for corner in faces.iter_mut().flat_map(|f| &mut f.corners) {
+                    let p = corner.position;
+                    corner.position = V3f {
+                        x: p.x * 1.2,
+                        y: p.y * 1.2,
+                        z: p.z * 1.2,
+                    };
+                }
+                Some((faces, true))
+            }
+        }
+    }
+
     /// The color of an item that its pictures are tinted
     /// (`getItemstackColor`).
     fn stack_color(
@@ -244,21 +325,9 @@ impl Builder<'_, '_> {
         node: Option<&ContentFeatures>,
         media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Rgba {
-        if let Some(color) = said(stack, "color").and_then(color::parse) {
-            return color;
-        }
-        let palette = match node {
-            Some(features) if def.palette_image.is_empty() => &features.palette_name,
-            _ => &def.palette_image,
-        };
-        let index = said(stack, "palette_index").and_then(|t| t.trim().parse::<i32>().ok());
-        if let Some(index) = index
-            && !palette.is_empty()
-            && let Some(colors) = self.palette(palette, media)
-        {
-            return colors[index.clamp(0, 255) as usize];
-        }
-        [def.color.r, def.color.g, def.color.b, def.color.a]
+        tint(stack, def, node, &mut |name| {
+            self.palette(name, media).cloned()
+        })
     }
 
     /// Flat pictures given a thickness, one over another, `size` large.
@@ -583,6 +652,57 @@ mod tests {
         let mut properties = dropped("wielditem", "", 0.25);
         properties.textures = vec!["stick".into()];
         reaches(&draw(&properties), "stick.png", [0.25, 0.25, 0.025]);
+    }
+
+    /// The mesh of an item's icon.
+    fn icon(item: &str) -> Mesh {
+        let stack = ItemStack::new(item, 1);
+        super::super::of_item_icon(&stack, nodes, &mut items, &mut media)
+    }
+
+    #[test]
+    fn a_node_icon_is_a_cube_seen_from_above_and_a_corner() {
+        let mesh = icon("stone");
+        assert_eq!(mesh.faces.len(), 6);
+        // a cube 1.2 across turned 45 degrees about the vertical, then tipped
+        // 30 degrees: its corners reach 0.6 * 1.414 across and 0.944 up
+        let (low, high) = bounds(&mesh, "stone_");
+        assert!(near(high, [0.8485, 0.9439, high[2]]), "{high:?}");
+        assert!(near(low, [-0.8485, -0.9439, low[2]]), "{low:?}");
+    }
+
+    #[test]
+    fn the_faces_of_an_icon_are_shaded_by_their_new_directions() {
+        let mesh = icon("stone");
+        let shade = |name| faces(&mesh, name).next().unwrap().corners[0].color[0];
+        assert!((shade("stone_top") - 1.0).abs() < 0.001);
+        assert!(
+            (shade("stone_north") - 0.8017).abs() < 0.001,
+            "{}",
+            shade("stone_north")
+        );
+        assert!(
+            (shade("stone_west") - 0.6225).abs() < 0.001,
+            "{}",
+            shade("stone_west")
+        );
+    }
+
+    #[test]
+    fn an_item_with_a_picture_has_no_icon_mesh() {
+        // its inventory image is drawn flat instead
+        assert!(icon("stick").faces.is_empty());
+        assert!(icon("nothing:here").faces.is_empty());
+    }
+
+    #[test]
+    fn a_flat_node_icon_is_its_picture_given_a_thickness() {
+        let mesh = icon("flower");
+        assert!(faces(&mesh, "flower_top").count() > 2);
+        assert_eq!(
+            faces(&mesh, "dew.png").count(),
+            faces(&mesh, "flower_top").count()
+        );
     }
 
     #[test]
