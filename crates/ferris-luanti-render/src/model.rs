@@ -34,11 +34,12 @@ pub struct Model {
 /// The most triangles a model may have; one of more is refused.
 pub const MAX_TRIANGLES: usize = 65_536;
 
-/// Reads a model file, which `name`'s ending says the kind of. Only `.obj` is
-/// read so far. `None` if it cannot be read.
+/// Reads a model file, which `name`'s ending says the kind of. `.obj` and `.b3d`
+/// are read so far. `None` if it cannot be read.
 pub fn load(name: &str, bytes: &[u8]) -> Option<Model> {
     let (_, ending) = name.rsplit_once('.')?;
     match ending.to_ascii_lowercase().as_str() {
+        "b3d" => b3d::load(bytes),
         "obj" => obj::load(bytes),
         _ => None,
     }
@@ -61,6 +62,7 @@ fn facing([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
     }
 }
 
+mod b3d;
 mod obj;
 
 #[cfg(test)]
