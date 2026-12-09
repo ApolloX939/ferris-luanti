@@ -164,7 +164,9 @@ impl TileAnimation {
     }
 }
 
-/// An axis-aligned box (`aabb3f`), two [`V3f`] corners.
+/// An axis-aligned box (`aabb3f`), two [`V3f`] corners. In the boxes of node
+/// and object definitions the unit is one node, so a full node reaches from
+/// -0.5 to 0.5 around its middle, as a mod writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Aabb {
@@ -175,10 +177,20 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    /// A box of a node's shape. The wire has ten units to a node
+    /// (`read_nodebox` multiplies by `BS`).
     fn read(r: &mut Reader<'_>) -> Result<Self, WireError> {
+        let mut corner = || {
+            let V3f { x, y, z } = r.v3f()?;
+            Ok::<_, WireError>(V3f {
+                x: x / 10.0,
+                y: y / 10.0,
+                z: z / 10.0,
+            })
+        };
         Ok(Self {
-            min: r.v3f()?,
-            max: r.v3f()?,
+            min: corner()?,
+            max: corner()?,
         })
     }
 }
@@ -2089,8 +2101,9 @@ mod tests {
                 w.u8(6);
                 w.u8(1);
                 w.u16(2);
-                aabb(&mut w, -0.5, 0.5);
-                aabb(&mut w, 0.0, 0.25);
+                // on the wire ten units are one node
+                aabb(&mut w, -5.0, 5.0);
+                aabb(&mut w, 0.0, 2.5);
             }
             4 => {
                 w.u8(6);
@@ -2099,7 +2112,7 @@ mod tests {
                     // 15 lists; list n holds n % 2 boxes
                     w.u16(n % 2);
                     for _ in 0..n % 2 {
-                        aabb(&mut w, -0.1, 0.1);
+                        aabb(&mut w, -1.0, 1.0);
                     }
                 }
             }
@@ -2207,7 +2220,23 @@ mod tests {
         assert_eq!(f.liquid_range, 6);
         assert_eq!(f.drowning, 1);
         assert!(!f.floodable);
-        assert!(matches!(&f.node_box, NodeBox::Fixed(b) if b.len() == 2));
+        let boxed = |lo: f32, hi: f32| Aabb {
+            min: V3f {
+                x: lo,
+                y: lo,
+                z: lo,
+            },
+            max: V3f {
+                x: hi,
+                y: hi,
+                z: hi,
+            },
+        };
+        // in nodes, as a mod writes them
+        assert_eq!(
+            f.node_box,
+            NodeBox::Fixed(vec![boxed(-0.5, 0.5), boxed(0.0, 0.25)])
+        );
         assert!(matches!(f.selection_box, NodeBox::WallMounted { .. }));
         assert_eq!(f.collision_box, NodeBox::Leveled(vec![]));
         assert_eq!(f.sound_footstep.name, "step");
