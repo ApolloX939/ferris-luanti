@@ -39,7 +39,7 @@
 //!
 //! The functions are pure and know nothing of the session.
 
-use ferris_luanti_proto::content::{Aabb, ContentFeatures};
+use ferris_luanti_proto::content::{Aabb, ContentFeatures, NodeBox};
 use ferris_luanti_proto::map::Node;
 use ferris_luanti_proto::nodebox;
 pub use ferris_luanti_proto::nodebox::{FULL_NODE, connected_neighbors, face, needs_neighbors};
@@ -533,7 +533,19 @@ pub fn collision_boxes(features: &ContentFeatures, node: Node, neighbors: u8) ->
     if !features.walkable {
         return Vec::new();
     }
-    nodebox::boxes(&features.collision_box, features, node, neighbors)
+    // Without fixed boxes of its own a node collides as it is drawn
+    // (`MapNode::getCollisionBoxes`)
+    let own = match &features.collision_box {
+        NodeBox::Fixed(boxes) | NodeBox::Leveled(boxes) => !boxes.is_empty(),
+        NodeBox::Connected(c) => !c.fixed.is_empty(),
+        NodeBox::Regular | NodeBox::WallMounted { .. } => false,
+    };
+    let shape = if own {
+        &features.collision_box
+    } else {
+        &features.node_box
+    };
+    nodebox::boxes(shape, features, node, neighbors)
 }
 
 /// What [`step`] asks to know about the world.
@@ -1421,7 +1433,7 @@ fn move_axis(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferris_luanti_proto::content::{DrawType, NodeBox, ParamType2};
+    use ferris_luanti_proto::content::{DrawType, ParamType2};
 
     /// A flat floor of full nodes whose top is at y = 0.5, a wall of full
     /// nodes at x = 5, and whatever else a test adds.
@@ -1758,6 +1770,32 @@ mod tests {
         assert!(collision_boxes(&air, Node::new(0), 0).is_empty());
     }
 
+    #[test]
+    fn a_node_without_its_own_collision_box_collides_as_it_is_drawn() {
+        let lower_half = Aabb {
+            max: V3f {
+                x: 0.5,
+                y: 0.0,
+                z: 0.5,
+            },
+            ..FULL_NODE
+        };
+        // a slab or stair gives only its node box
+        for collision_box in [
+            NodeBox::Regular,
+            NodeBox::Fixed(Vec::new()),
+            NodeBox::Connected(Box::default()),
+        ] {
+            let slab = ContentFeatures {
+                walkable: true,
+                node_box: NodeBox::Fixed(vec![lower_half]),
+                collision_box,
+                ..ContentFeatures::default()
+            };
+            assert_eq!(collision_boxes(&slab, Node::new(1), 0), [lower_half]);
+        }
+    }
+
     fn features(collision_box: NodeBox) -> ContentFeatures {
         ContentFeatures {
             walkable: true,
@@ -1831,13 +1869,16 @@ mod tests {
 
     #[test]
     fn wallmounted_boxes_follow_the_wall() {
+        // Luanti only ever collides with a wall-mounted shape as a node box
         let f = ContentFeatures {
+            walkable: true,
             param_type_2: ParamType2::Wallmounted,
-            ..features(NodeBox::WallMounted {
+            node_box: NodeBox::WallMounted {
                 top: bx((-0.5, 0.4, -0.5), (0.5, 0.5, 0.5)),
                 bottom: bx((-0.5, -0.5, -0.5), (0.5, -0.4, 0.5)),
                 side: bx((-0.5, -0.5, -0.5), (-0.4, 0.5, 0.5)),
-            })
+            },
+            ..ContentFeatures::default()
         };
         let b = |p| collision_boxes(&f, with_param2(p), 0)[0];
         assert_eq!(b(0).min.y, 0.4);

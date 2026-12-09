@@ -1914,6 +1914,94 @@ async fn a_sneaking_player_stays_on_a_block_and_a_walking_one_falls_off() {
 
 #[tokio::test]
 #[ignore = "needs the server from docker/luanti-test"]
+async fn a_player_walks_up_onto_a_slab_without_jumping() {
+    let _turn = WORLD_CHANGES.lock().await;
+    use ferris_luanti_proto::wire::{V3f, V3s16};
+    use ferris_luanti_session::client::Client;
+    use ferris_luanti_session::physics::WalkInput;
+
+    let mut config = Config::new(unique_name("h"));
+    config.media = MediaPolicy::None;
+    config.view_range = 2;
+    let mut client = Client::connect(server_addr(), config, SrpLogin::new("pw"))
+        .await
+        .expect("could not reach the test server; is docker/luanti-test running?");
+    wait_until(&mut client, "the first inventory", |c| {
+        c.session().inventory().list("main").is_some()
+    })
+    .await;
+    client
+        .send_command("giveme", "stairs:slab_stone 2")
+        .await
+        .unwrap();
+    wait_until(&mut client, "the slabs", |c| {
+        c.session()
+            .wielded_item()
+            .is_some_and(|i| i.name == "stairs:slab_stone")
+    })
+    .await;
+    land_on_fresh_ground(&mut client).await;
+
+    let (dx, dz) = run_column();
+    let ground = timeout(Duration::from_secs(30), async {
+        loop {
+            let found = candidate_columns(dx, dz)
+                .into_iter()
+                .find_map(|(dx, dz)| surface_at(&client, dx, dz));
+            if let Some(ground) = found {
+                return ground;
+            }
+            client
+                .next_event()
+                .await
+                .expect("client error")
+                .expect("closed");
+        }
+    })
+    .await
+    .expect("no ground to build on");
+    let slab = V3s16 {
+        y: ground.y + 1,
+        ..ground
+    };
+    client.place(ground, slab).await.unwrap();
+    wait_until(&mut client, "the slab", |c| {
+        c.session()
+            .world()
+            .node(slab)
+            .and_then(|n| c.session().node_name(n.content))
+            == Some("stairs:slab_stone")
+    })
+    .await;
+    // half a node above the ground's top
+    let top = f32::from(ground.y) + 1.0;
+    let center = V3f {
+        x: f32::from(slab.x),
+        y: top,
+        z: f32::from(slab.z),
+    };
+
+    // walk at it, hopping over what else is in the way but not near it, so
+    // only a step takes the player up
+    let (up, back) = walk_until(
+        &mut client,
+        |p| {
+            let mut input = WalkInput::toward(p, center);
+            input.jump = (p.x - center.x).hypot(p.z - center.z) > 2.0 && p.y < top - 0.6;
+            input
+        },
+        |p| (p.y - top).abs() < 0.05 && (p.x - center.x).hypot(p.z - center.z) < 0.4,
+        Duration::from_secs(15),
+    )
+    .await;
+    let p = client.session().player().position();
+    assert!(up, "never got on the slab: {p:?}, its top is {top}");
+    assert_eq!(back, 0, "the server moved the player back");
+    client.disconnect().await.expect("disconnect failed");
+}
+
+#[tokio::test]
+#[ignore = "needs the server from docker/luanti-test"]
 async fn a_player_climbs_a_ladder_up_and_down() {
     let _turn = WORLD_CHANGES.lock().await;
     use ferris_luanti_proto::wire::V3s16;
