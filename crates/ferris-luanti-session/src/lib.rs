@@ -8,6 +8,7 @@ pub mod client;
 pub mod command;
 mod daylight;
 pub mod http_media;
+pub mod hud;
 pub mod media_cache;
 pub mod net;
 pub mod path;

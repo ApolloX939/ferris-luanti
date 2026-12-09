@@ -1000,6 +1000,7 @@ pub struct Session<A> {
     chat: ChatState,
     world: World,
     daylight: Daylight,
+    hud: crate::hud::Hud,
     playback: Playback,
     /// Blocks received and not yet acknowledged to the server.
     block_acks: Vec<V3s16>,
@@ -1095,6 +1096,7 @@ impl<A: AuthProvider> Session<A> {
             join_deadline: None,
             world: World::new(),
             daylight: Daylight::default(),
+            hud: crate::hud::Hud::default(),
             playback: Playback::default(),
             block_acks: Vec::new(),
             inventory: Inventory::new(),
@@ -1503,6 +1505,11 @@ impl<A: AuthProvider> Session<A> {
     /// 1000, daylight, until the server has said anything.
     pub fn day_night_ratio(&self, now: Duration) -> u16 {
         self.daylight.day_night_ratio(now)
+    }
+
+    /// What the server has put on the player's screen.
+    pub fn hud(&self) -> &crate::hud::Hud {
+        &self.hud
     }
 
     /// How the server wants the view lit, [`Lighting::default`] until it
@@ -2685,7 +2692,21 @@ impl<A: AuthProvider> Session<A> {
                     .push_back(Event::DetachedInventoryChanged { name });
                 Ok(())
             }
+            (
+                State::Joining | State::Ready,
+                message @ (ToClient::HudAdd { .. }
+                | ToClient::HudRemove { .. }
+                | ToClient::HudChange { .. }
+                | ToClient::HudSetFlags { .. }),
+            ) => {
+                self.hud.handle(&message);
+                Ok(())
+            }
             (State::Joining | State::Ready, ToClient::HudSetParam { param, value }) => {
+                self.hud.handle(&ToClient::HudSetParam {
+                    param,
+                    value: value.clone(),
+                });
                 // only the hotbar size is used: four bytes, a big-endian
                 // number from 1 to 32 (`handleCommand_HudSetParam`)
                 if param == ferris_luanti_proto::message::HUD_PARAM_HOTBAR_ITEMCOUNT
@@ -5791,6 +5812,42 @@ EndInventory
         // and a larger hotbar than the list has is still the list's size
         feed(&mut s, &set(vec![0, 0, 0, 32]));
         assert_eq!(s.hotbar_size(), 8);
+    }
+
+    #[test]
+    fn the_servers_hud_is_kept() {
+        use ferris_luanti_proto::hud::{HUD_FLAG_CROSSHAIR, HudChange, HudElement, HudKind};
+        let mut s = ready();
+        events(&mut s);
+        let element = HudElement {
+            kind: HudKind::Statbar,
+            text: "heart.png".into(),
+            number: 20,
+            ..HudElement::default()
+        };
+        for message in [
+            ToClient::HudAdd { id: 1, element },
+            ToClient::HudChange {
+                id: 1,
+                change: HudChange::Number(14),
+            },
+            ToClient::HudSetFlags {
+                flags: 0,
+                mask: HUD_FLAG_CROSSHAIR,
+            },
+            ToClient::HudSetParam {
+                param: 2,
+                value: b"slots.png".to_vec(),
+            },
+        ] {
+            feed(&mut s, &message.encode().unwrap());
+        }
+        let hud = s.hud();
+        assert_eq!(hud.elements()[&1].number, 14);
+        assert!(!hud.shows(HUD_FLAG_CROSSHAIR));
+        assert_eq!(hud.hotbar_image(), "slots.png");
+        feed(&mut s, &ToClient::HudRemove { id: 1 }.encode().unwrap());
+        assert!(s.hud().elements().is_empty());
     }
 
     #[test]

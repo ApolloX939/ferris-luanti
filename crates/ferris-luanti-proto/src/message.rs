@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 use crate::compress::{MAX_DECOMPRESSED_SIZE, zlib_decompress, zstd_decompress};
+use crate::hud::{HudChange, HudElement};
 use crate::inventory::InventoryAction;
 use crate::map::{Node, block_over_limit};
 use crate::nodemeta::{MetaPositions, NodeMetadata, read_list, write_list};
@@ -79,6 +80,14 @@ pub mod command {
     pub const TOCLIENT_PRIVILEGES: u16 = 0x41;
     /// `TOCLIENT_DETACHED_INVENTORY`.
     pub const TOCLIENT_DETACHED_INVENTORY: u16 = 0x43;
+    /// `TOCLIENT_HUDADD`.
+    pub const TOCLIENT_HUDADD: u16 = 0x49;
+    /// `TOCLIENT_HUDRM`.
+    pub const TOCLIENT_HUDRM: u16 = 0x4a;
+    /// `TOCLIENT_HUDCHANGE`.
+    pub const TOCLIENT_HUDCHANGE: u16 = 0x4b;
+    /// `TOCLIENT_HUD_SET_FLAGS`.
+    pub const TOCLIENT_HUD_SET_FLAGS: u16 = 0x4c;
     /// `TOCLIENT_HUD_SET_PARAM`.
     pub const TOCLIENT_HUD_SET_PARAM: u16 = 0x4d;
     /// `TOCLIENT_BREATH`
@@ -1214,6 +1223,37 @@ pub enum ToClient {
         /// `None` if the server removes the inventory.
         data: Option<Vec<u8>>,
     },
+    /// `TOCLIENT_HUDADD`: the server puts an element on the screen. The id is
+    /// the server's, which later messages name it by.
+    HudAdd {
+        /// The element's id.
+        id: u32,
+        /// The element.
+        element: HudElement,
+    },
+    /// `TOCLIENT_HUDRM`: the server takes an element off the screen.
+    HudRemove {
+        /// The element's id.
+        id: u32,
+    },
+    /// `TOCLIENT_HUDCHANGE`: the server changes one field of an element. A
+    /// field this does not know decodes as [`ToClient::Other`], as Luanti's
+    /// client ignores it.
+    HudChange {
+        /// The element's id.
+        id: u32,
+        /// The field and its new value.
+        change: HudChange,
+    },
+    /// `TOCLIENT_HUD_SET_FLAGS`: which parts of the screen show. Only the
+    /// bits of `mask` are set to those of `flags` (`HUD_FLAG_*` in
+    /// [`hud`](crate::hud)).
+    HudSetFlags {
+        /// The new values.
+        flags: u32,
+        /// Which bits they are for.
+        mask: u32,
+    },
     /// `TOCLIENT_HUD_SET_PARAM`: `u16 param`, then the value as a `u16` length
     /// and bytes (`Client::handleCommand_HudSetParam`). Param 1 is the hotbar
     /// size, a big-endian `s32` ([`HUD_PARAM_HOTBAR_ITEMCOUNT`]).
@@ -1544,6 +1584,25 @@ impl ToClient {
                     Ok(Self::DetachedInventory { name, data: None })
                 }
             }
+            command::TOCLIENT_HUDADD => Ok(Self::HudAdd {
+                id: r.u32()?,
+                element: HudElement::read(&mut r, protocol)?,
+            }),
+            command::TOCLIENT_HUDRM => Ok(Self::HudRemove { id: r.u32()? }),
+            command::TOCLIENT_HUDCHANGE => {
+                let id = r.u32()?;
+                Ok(match HudChange::read(&mut r, protocol)? {
+                    Some(change) => Self::HudChange { id, change },
+                    None => Self::Other {
+                        command: cmd,
+                        data: payload[2..].to_vec(),
+                    },
+                })
+            }
+            command::TOCLIENT_HUD_SET_FLAGS => Ok(Self::HudSetFlags {
+                flags: r.u32()?,
+                mask: r.u32()?,
+            }),
             command::TOCLIENT_HUD_SET_PARAM => Ok(Self::HudSetParam {
                 param: r.u16()?,
                 value: r.string()?.to_vec(),
@@ -1708,6 +1767,10 @@ impl ToClient {
             Self::MovePlayerRel { .. } => command::TOCLIENT_MOVE_PLAYER_REL,
             Self::Privileges(_) => command::TOCLIENT_PRIVILEGES,
             Self::DetachedInventory { .. } => command::TOCLIENT_DETACHED_INVENTORY,
+            Self::HudAdd { .. } => command::TOCLIENT_HUDADD,
+            Self::HudRemove { .. } => command::TOCLIENT_HUDRM,
+            Self::HudChange { .. } => command::TOCLIENT_HUDCHANGE,
+            Self::HudSetFlags { .. } => command::TOCLIENT_HUD_SET_FLAGS,
             Self::HudSetParam { .. } => command::TOCLIENT_HUD_SET_PARAM,
             Self::BlockData { .. } => command::TOCLIENT_BLOCKDATA,
             Self::AddNode { .. } => command::TOCLIENT_ADDNODE,
@@ -1845,6 +1908,19 @@ impl ToClient {
                     }
                     None => w.bool(false),
                 }
+            }
+            Self::HudAdd { id, element } => {
+                w.u32(*id);
+                element.write(&mut w)?;
+            }
+            Self::HudRemove { id } => w.u32(*id),
+            Self::HudChange { id, change } => {
+                w.u32(*id);
+                change.write(&mut w)?;
+            }
+            Self::HudSetFlags { flags, mask } => {
+                w.u32(*flags);
+                w.u32(*mask);
             }
             Self::HudSetParam { param, value } => {
                 w.u16(*param);
@@ -2079,6 +2155,8 @@ mod tests {
     }
 
     use super::*;
+    use crate::hud::HudKind;
+    use crate::wire::V2f;
 
     // Test vectors are written by hand from the layouts in networkprotocol.h.
 
@@ -2714,7 +2792,49 @@ mod tests {
     /// model, since a modeled one would decode to its own variant.
     fn random_message(rng: &mut Rng) -> ToClient {
         let methods = |rng: &mut Rng| AuthMethods(rng.next() as u32);
-        match rng.below(36) {
+        match rng.below(40) {
+            36 => ToClient::HudAdd {
+                id: rng.next() as u32,
+                element: HudElement {
+                    kind: HudKind::from_u8(rng.below(10) as u8),
+                    pos: V2f {
+                        x: rng.below(100) as f32,
+                        y: rng.below(100) as f32,
+                    },
+                    name: rng.string(8),
+                    text: rng.string(12),
+                    number: rng.next() as u32,
+                    item: rng.next() as u32,
+                    dir: rng.below(4) as u32,
+                    size: V2f {
+                        x: rng.below(64) as f32,
+                        y: rng.below(64) as f32,
+                    },
+                    z_index: rng.next() as i16,
+                    text2: rng.string(12),
+                    style: rng.below(8) as u32,
+                    hideable: rng.below(2) == 1,
+                    ..HudElement::default()
+                },
+            },
+            37 => ToClient::HudRemove {
+                id: rng.next() as u32,
+            },
+            38 => ToClient::HudChange {
+                id: rng.next() as u32,
+                change: match rng.below(3) {
+                    0 => HudChange::Number(rng.next() as u32),
+                    1 => HudChange::Text(rng.string(10)),
+                    _ => HudChange::Offset(V2f {
+                        x: rng.below(50) as f32,
+                        y: rng.below(50) as f32,
+                    }),
+                },
+            },
+            39 => ToClient::HudSetFlags {
+                flags: rng.next() as u32,
+                mask: rng.next() as u32,
+            },
             34 => ToClient::DayNightOverride {
                 enabled: rng.below(2) == 1,
                 ratio: rng.next() as u16,
@@ -3586,6 +3706,46 @@ mod tests {
         );
         // an update cut before its length is an error, as in Luanti
         assert!(ToClient::decode(&[0x00, 0x43, 0, 1, b'x', 1, 0]).is_err());
+        // the screen's elements
+        let mut w = Writer::new();
+        w.u16(0x49);
+        w.u32(7);
+        HudElement {
+            kind: HudKind::Text,
+            text: "hello".into(),
+            number: 0x00ff_0000,
+            ..HudElement::default()
+        }
+        .write(&mut w)
+        .unwrap();
+        let bytes = w.into_bytes();
+        let ToClient::HudAdd { id, element } = ToClient::decode(&bytes).unwrap() else {
+            panic!();
+        };
+        assert_eq!(
+            (id, element.kind, element.text.as_str()),
+            (7, HudKind::Text, "hello")
+        );
+        assert_eq!(
+            ToClient::decode(&[0x00, 0x4a, 0, 0, 0, 9]).unwrap(),
+            ToClient::HudRemove { id: 9 }
+        );
+        assert_eq!(
+            ToClient::decode(&[0x00, 0x4b, 0, 0, 0, 9, 4, 0, 0, 0, 12]).unwrap(),
+            ToClient::HudChange {
+                id: 9,
+                change: HudChange::Number(12)
+            }
+        );
+        // a stat that is not known is ignored
+        assert!(matches!(
+            ToClient::decode(&[0x00, 0x4b, 0, 0, 0, 9, 99]).unwrap(),
+            ToClient::Other { command: 0x4b, .. }
+        ));
+        assert_eq!(
+            ToClient::decode(&[0x00, 0x4c, 0, 0, 0, 5, 0, 0, 0, 7]).unwrap(),
+            ToClient::HudSetFlags { flags: 5, mask: 7 }
+        );
         // the hotbar size: param 1, four bytes
         assert_eq!(
             ToClient::decode(&[0x00, 0x4d, 0, 1, 0, 4, 0, 0, 0, 5]).unwrap(),
