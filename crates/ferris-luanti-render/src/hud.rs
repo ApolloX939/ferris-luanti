@@ -12,6 +12,7 @@ use ferris_luanti_proto::hud::{
     HUD_STYLE_ITALIC, HudElement, HudKind,
 };
 
+mod builtin;
 mod font;
 mod items;
 mod layer;
@@ -117,7 +118,14 @@ impl Context<'_, '_> {
     /// A texture by name, made once.
     fn texture(&mut self, name: &str) -> Option<&Image> {
         if !self.textures.contains_key(name) {
-            let made = texture::make(name, &mut *self.res.media);
+            // what the caller has comes first; hearts and the like are drawn
+            // if it has none
+            let made = if (self.res.media)(name).is_none() {
+                builtin::picture(name)
+            } else {
+                None
+            }
+            .or_else(|| texture::make(name, &mut *self.res.media));
             self.textures.insert(name.to_string(), made);
         }
         self.textures[name].as_ref()
@@ -1061,5 +1069,34 @@ mod tests {
             row(&image, 0, 0, 8),
             [GREEN, GREEN, GREEN, GREEN, RED, RED, RED, RED]
         );
+    }
+
+    #[test]
+    fn hearts_are_drawn_when_the_caller_has_no_picture() {
+        let element = |text: &str| HudElement {
+            kind: HudKind::Statbar,
+            text: text.into(),
+            number: 2,
+            item: 2,
+            ..HudElement::default()
+        };
+        let map = elements(vec![element("heart.png")]);
+        let image = drawn(&screen(&map), 20, 20);
+        let [r, g, _, a] = image.pixel(8, 7).unwrap();
+        assert!(r > 150 && g < 80 && a == 255);
+        // a file of that name is used instead
+        let own = Image::new(2, 2, GREEN);
+        let mut image = Image::new(20, 20, CLEAR);
+        let mut media = |name: &str| (name == "heart.png").then(|| own.to_png());
+        draw(
+            &mut image,
+            &screen(&map),
+            &mut Resources {
+                definition: &mut |_| None,
+                items: &mut |_| None,
+                media: &mut media,
+            },
+        );
+        assert_eq!(image.pixel(0, 0), Some(GREEN));
     }
 }
