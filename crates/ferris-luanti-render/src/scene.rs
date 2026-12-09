@@ -6,9 +6,13 @@ use std::sync::Arc;
 use ferris_luanti_proto::content::{
     CONTENT_AIR, CONTENT_IGNORE, ContentFeatures, DrawType, TileAnimation, TileDef,
 };
-use ferris_luanti_proto::map::MapBlock;
+use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
+
+mod shapes;
+#[cfg(test)]
+mod testing;
 
 use crate::canvas::Vertex;
 use crate::image::Rgba;
@@ -140,6 +144,47 @@ fn palette(name: &str, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option
     Some(colors)
 }
 
+/// The map blocks, looked up node by node.
+struct Map<'a> {
+    blocks: HashMap<V3s16, &'a MapBlock>,
+}
+
+impl Map<'_> {
+    /// The node at a node position, if its block is there.
+    fn node(&self, p: [i32; 3]) -> Option<Node> {
+        let [x, y, z] = p.map(|c| i16::try_from(c.div_euclid(16)));
+        let block = self.blocks.get(&V3s16 {
+            x: x.ok()?,
+            y: y.ok()?,
+            z: z.ok()?,
+        })?;
+        let [x, y, z] = p.map(|c| c.rem_euclid(16) as usize);
+        block.nodes().get(x + y * 16 + z * 256).copied()
+    }
+}
+
+/// The node whose faces are being made.
+struct Here {
+    at: [i32; 3],
+    node: Node,
+    features: Arc<ContentFeatures>,
+    /// Its color, where a tile has none of its own.
+    color: Rgba,
+}
+
+impl Here {
+    /// The position of the neighbor `toward` this way.
+    fn next(&self, toward: [i8; 3]) -> [i32; 3] {
+        std::array::from_fn(|i| self.at[i] + i32::from(toward[i]))
+    }
+
+    /// For each side, which tile it shows and the quarter turns of it, for
+    /// the way this node faces.
+    fn turns(&self) -> &'static [(usize, u8); 6] {
+        &FACEDIRS[usize::from(face_dir(&self.features, self.node))]
+    }
+}
+
 /// The faces as they are gathered.
 #[derive(Default)]
 struct Builder {
@@ -167,57 +212,95 @@ impl Builder {
             self.mesh.textures.len() - 1
         })
     }
+
+    /// Adds a face showing one of a node's tiles, and the overlay over it.
+    /// `corners` are from the node's middle.
+    fn quad(&mut self, here: &Here, tile: usize, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4]) {
+        let features = &here.features;
+        for tile in [&features.tiles[tile], &features.overlay_tiles[tile]] {
+            if tile.name.is_empty() {
+                continue;
+            }
+            let color = tile.color.map_or(here.color, |c| [c.r, c.g, c.b, c.a]);
+            let corners = std::array::from_fn(|i| {
+                let [x, y, z] = std::array::from_fn(|a| here.at[a] as f32 + corners[i][a]);
+                Vertex {
+                    position: V3f { x, y, z },
+                    uv: uv[i],
+                    color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
+                }
+            });
+            let texture = self.texture(tile);
+            self.mesh.faces.push(Face {
+                corners,
+                texture,
+                backface_culling: tile.backface_culling,
+            });
+        }
+    }
+
+    /// A solid cube, leaving out the sides that cannot be seen.
+    fn cube(
+        &mut self,
+        here: &Here,
+        map: &Map<'_>,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    ) {
+        for (side, (toward, corners)) in SIDES.iter().enumerate() {
+            let Some(next) = map.node(here.next(*toward)) else {
+                continue;
+            };
+            let hidden = next.content == here.node.content
+                || next.content == CONTENT_IGNORE
+                || (next.content != CONTENT_AIR
+                    && definition(next.content).is_some_and(|f| f.draw_type == DrawType::Normal));
+            if hidden {
+                continue;
+            }
+            let (tile, quarters) = here.turns()[side];
+            let corners = corners.map(|c| c.map(|v| f32::from(v) * 0.5));
+            self.quad(
+                here,
+                tile,
+                corners,
+                CORNER_UV.map(|uv| turned(uv, quarters)),
+            );
+        }
+    }
 }
 
 /// The faces of the nodes in `blocks`, each block with its block position.
 /// `definition` gives the definition of a content id, and `media` the file of
 /// an image name, for palettes.
 ///
-/// A cube's side is left out where it cannot be seen: against another cube or
-/// the same node, and against a block that is not in `blocks`.
+/// Sides that cannot be seen are left out, as Luanti leaves them out: a cube's
+/// against another cube or more of the same node, or against a block that is
+/// not in `blocks`.
 pub fn of_blocks(
     blocks: &[(V3s16, &MapBlock)],
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Mesh {
-    let by_position: HashMap<V3s16, &MapBlock> = blocks.iter().copied().collect();
-    let node = |p: [i32; 3]| {
-        let [x, y, z] = p.map(|c| i16::try_from(c.div_euclid(16)));
-        let block = by_position.get(&V3s16 {
-            x: x.ok()?,
-            y: y.ok()?,
-            z: z.ok()?,
-        })?;
-        let [x, y, z] = p.map(|c| c.rem_euclid(16) as usize);
-        block.nodes().get(x + y * 16 + z * 256).copied()
+    let map = Map {
+        blocks: blocks.iter().copied().collect(),
     };
     let mut built = Builder::default();
     let mut palettes: HashMap<String, Option<Vec<Rgba>>> = HashMap::new();
     for &(position, block) in blocks {
-        for (index, here) in block.nodes().iter().enumerate() {
-            if matches!(here.content, CONTENT_AIR | CONTENT_IGNORE) {
+        for (index, node) in block.nodes().iter().enumerate() {
+            if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
                 continue;
             }
-            let Some(features) = definition(here.content) else {
+            let Some(features) = definition(node.content) else {
                 continue;
             };
-            if features.draw_type != DrawType::Normal {
-                continue;
-            }
-            let p = [
-                i32::from(position.x) * 16 + (index % 16) as i32,
-                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
-                i32::from(position.z) * 16 + (index / 256) as i32,
-            ];
-            let turns = &FACEDIRS[usize::from(face_dir(&features, *here))];
-            // the node's own color, where a tile has none
-            let own = (!features.palette_name.is_empty())
+            let color = (!features.palette_name.is_empty())
                 .then(|| {
                     palettes
                         .entry(features.palette_name.clone())
                         .or_insert_with(|| palette(&features.palette_name, media))
                         .as_ref()
-                        .map(|colors| colors[usize::from(here.param2)])
+                        .map(|colors| colors[usize::from(node.param2)])
                 })
                 .flatten()
                 .unwrap_or([
@@ -226,41 +309,25 @@ pub fn of_blocks(
                     features.color.b,
                     features.color.a,
                 ]);
-            for (side, (toward, corners)) in SIDES.iter().enumerate() {
-                let next = std::array::from_fn(|i| p[i] + i32::from(toward[i]));
-                let Some(next) = node(next) else {
-                    continue;
-                };
-                let hidden = next.content == here.content
-                    || next.content == CONTENT_IGNORE
-                    || (next.content != CONTENT_AIR
-                        && definition(next.content)
-                            .is_some_and(|f| f.draw_type == DrawType::Normal));
-                if hidden {
-                    continue;
+            let here = Here {
+                at: [
+                    i32::from(position.x) * 16 + (index % 16) as i32,
+                    i32::from(position.y) * 16 + (index / 16 % 16) as i32,
+                    i32::from(position.z) * 16 + (index / 256) as i32,
+                ],
+                node: *node,
+                features,
+                color,
+            };
+            match here.features.draw_type {
+                DrawType::Normal => built.cube(&here, &map, &mut definition),
+                DrawType::Nodebox => built.node_box(&here, &map, &mut definition),
+                DrawType::Allfaces | DrawType::AllfacesOptional => built.all_faces(&here),
+                // connected glass is off in Luanti unless a player turns it on
+                DrawType::Glasslike | DrawType::GlasslikeFramedOptional => {
+                    built.glass(&here, &map);
                 }
-                let (tile, quarters) = turns[side];
-                for tile in [&features.tiles[tile], &features.overlay_tiles[tile]] {
-                    if tile.name.is_empty() {
-                        continue;
-                    }
-                    let color = tile.color.map_or(own, |c| [c.r, c.g, c.b, c.a]);
-                    let corners = std::array::from_fn(|i| {
-                        let [x, y, z] =
-                            std::array::from_fn(|a| p[a] as f32 + f32::from(corners[i][a]) * 0.5);
-                        Vertex {
-                            position: V3f { x, y, z },
-                            uv: turned(CORNER_UV[i], quarters),
-                            color: std::array::from_fn(|c| f32::from(color[c]) / 255.0),
-                        }
-                    });
-                    let texture = built.texture(tile);
-                    built.mesh.faces.push(Face {
-                        corners,
-                        texture,
-                        backface_culling: tile.backface_culling,
-                    });
-                }
+                _ => {}
             }
         }
     }
@@ -272,7 +339,6 @@ pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use ferris_luanti_proto::content::ParamType2;
-    use ferris_luanti_proto::map::Node;
     use ferris_luanti_proto::wire::Color;
 
     use super::*;
