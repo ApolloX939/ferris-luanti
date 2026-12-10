@@ -18,80 +18,131 @@ const LONGEST: Duration = Duration::from_millis(200);
 /// Farther than this at once, in nodes, is not a step but a jump.
 const JUMP: f32 = 5.0;
 
+/// A turn is watched for longer the wider it is: this long, and a second more
+/// for every so many degrees. A half turn takes 350 ms.
+const TURN_START: Duration = Duration::from_millis(50);
+const DEGREES_A_SECOND: f32 = 600.0;
+
 /// A place and a turn, in nodes and degrees.
 type Place = (V3f, V3f);
 
-/// One thing on its way.
+/// One value on its way to another.
 #[derive(Debug, Clone, Copy)]
-struct Glide {
-    from: Place,
-    to: Place,
+struct Leg {
+    from: V3f,
+    to: V3f,
     start: Duration,
     over: Duration,
 }
 
-impl Glide {
+impl Leg {
     /// One that is there already.
-    fn at(place: Place, now: Duration) -> Self {
+    fn at(value: V3f, now: Duration) -> Self {
         Self {
-            from: place,
-            to: place,
+            from: value,
+            to: value,
             start: now,
             over: Duration::ZERO,
         }
     }
 
-    /// Where it is shown, and whether it is still on its way.
-    fn shown(&self, now: Duration) -> (Place, bool) {
+    /// Where it is shown, and whether it is still on its way. `step` goes
+    /// from one number to another as far as it is told.
+    fn shown(&self, now: Duration, step: fn(f32, f32, f32) -> f32) -> (V3f, bool) {
         let gone = now.saturating_sub(self.start);
         if gone >= self.over {
             return (self.to, false);
         }
         let part = gone.as_secs_f32() / self.over.as_secs_f32();
-        let between = |a: f32, b: f32| a + (b - a) * part;
-        // the short way round
-        let turned = |a: f32, b: f32| a + ((b - a + 180.0).rem_euclid(360.0) - 180.0) * part;
         let (from, to) = (self.from, self.to);
-        let position = V3f {
-            x: between(from.0.x, to.0.x),
-            y: between(from.0.y, to.0.y),
-            z: between(from.0.z, to.0.z),
+        let value = V3f {
+            x: step(from.x, to.x, part),
+            y: step(from.y, to.y, part),
+            z: step(from.z, to.z, part),
         };
-        let rotation = V3f {
-            x: turned(from.1.x, to.1.x),
-            y: turned(from.1.y, to.1.y),
-            z: turned(from.1.z, to.1.z),
-        };
-        ((position, rotation), true)
+        (value, true)
+    }
+
+    /// How long news of this one's changes are apart.
+    fn pace(&self, now: Duration) -> Duration {
+        let since = now.saturating_sub(self.start);
+        if since > LONGEST {
+            SHORTEST
+        } else {
+            since.max(SHORTEST)
+        }
+    }
+}
+
+fn straight(from: f32, to: f32, part: f32) -> f32 {
+    from + (to - from) * part
+}
+
+/// The degrees from one angle to another, the short way round.
+fn apart(from: f32, to: f32) -> f32 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn round_about(from: f32, to: f32, part: f32) -> f32 {
+    from + apart(from, to) * part
+}
+
+/// One thing on its way.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    position: Leg,
+    turn: Leg,
+}
+
+impl Glide {
+    /// One that is there already.
+    fn at((position, turn): Place, now: Duration) -> Self {
+        Self {
+            position: Leg::at(position, now),
+            turn: Leg::at(turn, now),
+        }
+    }
+
+    /// Where it is shown, and whether it is still on its way.
+    fn shown(&self, now: Duration) -> (Place, bool) {
+        let (position, stepping) = self.position.shown(now, straight);
+        let (turn, turning) = self.turn.shown(now, round_about);
+        ((position, turn), stepping || turning)
     }
 
     /// Takes in where it is now said to be.
     fn head_for(&mut self, to: Place, now: Duration) {
-        if to == self.to {
-            return;
+        let ((position, turn), _) = self.shown(now);
+        if to.0 != self.position.to {
+            let far = [
+                to.0.x - position.x,
+                to.0.y - position.y,
+                to.0.z - position.z,
+            ];
+            if far.iter().map(|d| d * d).sum::<f32>() > JUMP * JUMP {
+                *self = Self::at(to, now);
+                return;
+            }
+            self.position = Leg {
+                from: position,
+                to: to.0,
+                start: now,
+                over: self.position.pace(now),
+            };
         }
-        let ((position, rotation), _) = self.shown(now);
-        let far = [
-            to.0.x - position.x,
-            to.0.y - position.y,
-            to.0.z - position.z,
-        ];
-        if far.iter().map(|d| d * d).sum::<f32>() > JUMP * JUMP {
-            *self = Self::at(to, now);
-            return;
+        if to.1 != self.turn.to {
+            let widest = [(turn.x, to.1.x), (turn.y, to.1.y), (turn.z, to.1.z)]
+                .iter()
+                .map(|&(from, to)| apart(from, to).abs())
+                .fold(0.0, f32::max);
+            let watched = TURN_START + Duration::from_secs_f32(widest / DEGREES_A_SECOND);
+            self.turn = Leg {
+                from: turn,
+                to: to.1,
+                start: now,
+                over: watched.max(self.turn.pace(now)),
+            };
         }
-        let since = now.saturating_sub(self.start);
-        let over = if since > LONGEST {
-            SHORTEST
-        } else {
-            since.max(SHORTEST)
-        };
-        *self = Self {
-            from: (position, rotation),
-            to,
-            start: now,
-            over,
-        };
     }
 }
 
@@ -207,6 +258,34 @@ mod tests {
     }
 
     #[test]
+    fn a_wider_turn_takes_longer() {
+        let mut motion = Motion::default();
+        object(&mut motion, 0, at(0.0, 0.0));
+        // a half turn: 350 ms
+        object(&mut motion, 1000, at(0.0, 180.0));
+        let ((_, yaw), _) = object(&mut motion, 1175, at(0.0, 180.0));
+        assert_eq!(yaw.abs().round(), 90.0);
+        assert!(object(&mut motion, 1340, at(0.0, 180.0)).1);
+        assert!(!object(&mut motion, 1360, at(0.0, 180.0)).1);
+        // a quarter turn: 200 ms
+        object(&mut motion, 2000, at(0.0, 90.0));
+        assert!(object(&mut motion, 2190, at(0.0, 90.0)).1);
+        assert!(!object(&mut motion, 2210, at(0.0, 90.0)).1);
+    }
+
+    #[test]
+    fn a_step_does_not_hurry_a_turn() {
+        let mut motion = Motion::default();
+        object(&mut motion, 0, at(0.0, 0.0));
+        object(&mut motion, 1000, at(0.0, 180.0));
+        object(&mut motion, 1100, at(1.0, 180.0));
+        // the step is over, the turn is half way
+        let ((x, yaw), moving) = object(&mut motion, 1200, at(1.0, 180.0));
+        assert_eq!((x, moving), (1.0, true));
+        assert!(yaw.abs() < 120.0, "{yaw}");
+    }
+
+    #[test]
     fn a_jump_is_not_glided() {
         let mut motion = Motion::default();
         object(&mut motion, 0, at(0.0, 0.0));
@@ -221,10 +300,10 @@ mod tests {
         let mut motion = Motion::default();
         let none = [];
         motion.sample(ms(0), Some(pose(0.0, 0.0)), none);
-        motion.sample(ms(1000), Some(pose(1.0, 180.0)), none);
-        let (shown, moving) = motion.sample(ms(1050), Some(pose(1.0, 180.0)), none);
+        motion.sample(ms(1000), Some(pose(1.0, 30.0)), none);
+        let (shown, moving) = motion.sample(ms(1050), Some(pose(1.0, 30.0)), none);
         let half = shown.player.unwrap();
-        assert_eq!((half.feet.x, half.yaw.abs(), moving), (0.5, 90.0, true));
+        assert_eq!((half.feet.x, half.yaw, moving), (0.5, 15.0, true));
     }
 
     #[test]

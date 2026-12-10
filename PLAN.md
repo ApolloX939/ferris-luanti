@@ -196,7 +196,7 @@ Watching is built first, and control later; the link between bot and viewer is d
 
 Knowing about armor and ender chests belongs to the viewer, not to the library.
 
-The view moves every frame, not only when the world is built again: the bot, its view and every object glide from where they are shown to where they are said to be, turns too, in about a tenth of a second. A jump of more than a few nodes shows at once.
+The view moves every frame, not only when the world is built again: the bot, its view and every object glide from where they are shown to where they are said to be: a step in about a tenth of a second, a turn longer the wider it is (a half turn about a third of a second). A jump of more than a few nodes shows at once.
 
 **Bot and viewers**
 
