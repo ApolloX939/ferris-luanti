@@ -14,11 +14,11 @@ use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
 use ferris_luanti::session::{Event, Mirror, SessionError};
-use ferris_luanti::viewer::link::ToViewer;
+use ferris_luanti::viewer::link::{Menu, ToViewer};
 use ferris_luanti_render::form::Drawn;
 use ferris_luanti_render::image::Image;
 
-use crate::inventory;
+use crate::forms;
 use crate::media::Pictures;
 use crate::xray::XRay;
 
@@ -86,6 +86,8 @@ pub(crate) struct Built {
     pub(crate) screen: Option<Image>,
     /// The inventory screen, if it is wanted and there is one.
     pub(crate) inventory: Option<Drawn>,
+    /// The form over the view, if the bot has one open.
+    pub(crate) popup: Option<Drawn>,
 }
 
 /// The thread that builds the scenes of one copy. Dropping it ends it.
@@ -133,6 +135,7 @@ fn build(
 ) {
     let mut pictures: Option<Pictures> = None;
     let mut wanted: Option<Wanted> = None;
+    let mut menu: Option<Menu> = None;
     let mut changed = false;
     let mut last: Option<Instant> = None;
     loop {
@@ -153,6 +156,7 @@ fn build(
             Ok(first) => {
                 for news in std::iter::once(first).chain(news.try_iter()) {
                     match news {
+                        News::Frame(ToViewer::Form(open)) => menu = open,
                         News::Frame(frame) => {
                             // the window's copy says what is wrong with it
                             let _ = follow(&mut copy, &frame, started.elapsed());
@@ -220,15 +224,22 @@ fn build(
         let inventory = wanted.as_ref().and_then(|wanted| {
             let width = wanted.inventory_width;
             (width > 0)
-                .then(|| inventory::draw(copy.session(), &mut media, width, wanted.scale))
+                .then(|| forms::inventory(copy.session(), &mut media, width, wanted.scale))
                 .flatten()
         });
+        let popup = wanted
+            .as_ref()
+            .zip(menu.as_ref())
+            .and_then(|(wanted, menu)| {
+                forms::popup(copy.session(), &mut media, menu, wanted.size, wanted.scale)
+            });
         last = Some(Instant::now());
         let built = Built {
             scene,
             pictures: pictures.clone(),
             screen,
             inventory,
+            popup,
         };
         if to.send(built).is_err() {
             return;
