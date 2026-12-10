@@ -3,7 +3,7 @@
 use std::io::{self, BufReader};
 use std::net::{TcpStream, ToSocketAddrs};
 
-use super::link::{Hello, ToViewer, VERSION};
+use super::link::{Hello, ToBot, ToViewer, VERSION};
 
 /// What a bot sends.
 #[derive(Debug)]
@@ -15,6 +15,11 @@ impl Incoming {
     /// Waits for the next frame. An error means the link is over.
     pub fn next_frame(&mut self) -> io::Result<ToViewer> {
         ToViewer::read(&mut self.from)
+    }
+
+    /// Tells the bot something.
+    pub fn ask(&mut self, request: &ToBot) -> io::Result<()> {
+        request.write(self.from.get_mut())
     }
 
     /// The socket, so that another thread can shut the link down.

@@ -6,12 +6,15 @@
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
 mod link;
+mod media;
 
+use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
 use eframe::egui;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
+use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::{ChatKind, ToClient};
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::proto::wire::V3f;
@@ -19,6 +22,7 @@ use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
 
 use link::{Heard, Link};
+use media::Pictures;
 
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
@@ -150,6 +154,11 @@ pub struct Viewer {
     /// Why there is no link, if something went wrong.
     problem: Option<String>,
     link: Option<Link>,
+    /// The folder media files are kept in.
+    media_folder: PathBuf,
+    /// The textures and models, as far as they have been fetched; `Some(None)`
+    /// if the bot has none to give.
+    pictures: Option<Option<Pictures>>,
     /// The bot's state, rebuilt from what it sends.
     copy: Option<Mirror>,
     /// What the copy's times are counted from.
@@ -166,6 +175,8 @@ impl Default for Viewer {
             token: String::new(),
             problem: None,
             link: None,
+            media_folder: media::usual_folder(),
+            pictures: None,
             copy: None,
             started: Instant::now(),
             tab: Tab::default(),
@@ -193,6 +204,9 @@ impl Viewer {
     /// Fills in the connect form and, with both, submits it.
     pub fn start(&mut self, arguments: Arguments, ctx: &egui::Context) {
         let both = arguments.address.is_some() && arguments.token.is_some();
+        if let Some(folder) = arguments.media_cache {
+            self.media_folder = folder;
+        }
         if let Some(address) = arguments.address {
             self.address = address;
         }
@@ -213,12 +227,14 @@ impl Viewer {
         self.problem = None;
         let address = self.address.trim().to_string();
         let token = self.token.trim().to_string();
-        self.link = Some(Link::new(address, token, ctx.clone()));
+        let folder = self.media_folder.clone();
+        self.link = Some(Link::new(address, token, folder, ctx.clone()));
     }
 
     fn disconnect(&mut self) {
         self.link = None;
         self.copy = None;
+        self.pictures = None;
         // what was last known of a bot that is gone is still true of it
         if !matches!(
             self.watched.connection,
@@ -233,6 +249,7 @@ impl Viewer {
         while let Some(link) = &self.link {
             match link.heard.try_recv() {
                 Ok(Heard::Frame(frame)) => self.hear(frame),
+                Ok(Heard::Media(pictures)) => self.pictures = Some(pictures),
                 Ok(Heard::Over(why)) => {
                     self.disconnect();
                     self.problem = Some(why);
@@ -259,6 +276,7 @@ impl Viewer {
                 self.watched.position = None;
                 self.watched.chat.clear();
                 self.copy = None;
+                self.pictures = None;
                 Mirror::new(&player_name, protocol, now).map(|copy| {
                     self.copy = Some(copy);
                     Vec::new()
@@ -296,6 +314,8 @@ impl Viewer {
                 };
                 return;
             }
+            // the link's thread sees to these
+            ToViewer::Media(_) | ToViewer::File { .. } => return,
             ToViewer::Activity(text) => {
                 keep(&mut self.watched.activity, &text);
                 return;
@@ -336,6 +356,12 @@ impl Viewer {
         }
     }
 
+    /// The media file of this name, once it has been fetched.
+    pub fn media(&self, name: &str) -> Option<Vec<u8>> {
+        let pictures = self.pictures.as_ref()?.as_ref()?;
+        pictures.cache.get(pictures.files.get(name)?)
+    }
+
     /// Draws the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
         if self.side_open {
@@ -355,6 +381,16 @@ impl Viewer {
         Panel::bottom("position").show(ui, |ui| self.position_bar(ui));
         CentralPanel::default().show(ui, |ui| {
             ui.label(self.watched.connection.text());
+            match &self.pictures {
+                Some(Some(pictures)) => {
+                    let (here, all) = pictures.count();
+                    ui.label(format!("Textures and models: {here} of {all}"));
+                }
+                Some(None) => {
+                    ui.label("The bot keeps no media cache, so there is nothing to draw with");
+                }
+                None => {}
+            }
             if self.link.is_none() {
                 self.form(ui);
             }
@@ -448,24 +484,28 @@ pub struct Arguments {
     pub address: Option<String>,
     /// Its token.
     pub token: Option<String>,
+    /// The folder media files are kept in, in place of the usual one.
+    pub media_cache: Option<PathBuf>,
 }
 
 impl Arguments {
-    /// Reads `--address` and `--token`, each followed by its value.
+    /// Reads `--address`, `--token` and `--media-cache`, each followed by
+    /// its value.
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut parsed = Self::default();
         let mut arguments = arguments.into_iter();
         while let Some(name) = arguments.next() {
-            let into = match name.as_str() {
-                "--address" => &mut parsed.address,
-                "--token" => &mut parsed.token,
-                _ => return Err(format!("unknown argument {name}")),
-            };
-            *into = Some(
+            let mut value = || {
                 arguments
                     .next()
-                    .ok_or_else(|| format!("{name} needs a value"))?,
-            );
+                    .ok_or_else(|| format!("{name} needs a value"))
+            };
+            match name.as_str() {
+                "--address" => parsed.address = Some(value()?),
+                "--token" => parsed.token = Some(value()?),
+                "--media-cache" => parsed.media_cache = Some(value()?.into()),
+                _ => return Err(format!("unknown argument {name}")),
+            }
         }
         Ok(parsed)
     }
@@ -505,7 +545,11 @@ impl eframe::App for Viewer {
 mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use ferris_luanti::media_cache::sha1_of;
+    use ferris_luanti::viewer::link::{Hello, ToBot};
     use ferris_luanti::viewer::{Options, Viewers};
+    use std::net::TcpListener;
+    use std::path::Path;
 
     use super::*;
 
@@ -635,7 +679,7 @@ mod tests {
         harness.state_mut().start(
             Arguments {
                 address: Some(viewers.address().to_string()),
-                token: None,
+                ..Arguments::default()
             },
             &egui::Context::default(),
         );
@@ -660,6 +704,7 @@ mod tests {
             Arguments {
                 address: Some(viewers.address().to_string()),
                 token: Some("guess".into()),
+                ..Arguments::default()
             },
             &egui::Context::default(),
         );
@@ -668,6 +713,7 @@ mod tests {
             Arguments {
                 address: Some("not an address".into()),
                 token: Some("guess".into()),
+                ..Arguments::default()
             },
             &egui::Context::default(),
         );
@@ -683,10 +729,110 @@ mod tests {
             Ok(Arguments {
                 address: Some("127.0.0.1:5".into()),
                 token: Some("abc".into()),
+                media_cache: None,
             })
         );
+        let kept = parse(&["--media-cache", "somewhere"]).unwrap();
+        assert_eq!(kept.media_cache, Some("somewhere".into()));
         assert!(parse(&["--token"]).is_err());
         assert!(parse(&["--colour", "red"]).is_err());
+    }
+
+    /// A bot made up of the link's frames: it takes one viewer, tells it the
+    /// files and hands back what `answers` gives for each hash it is asked.
+    /// Returns where it is and, once the viewer has gone, what was asked.
+    fn bot_with_media(
+        files: Option<Vec<(String, [u8; 20])>>,
+        answers: fn([u8; 20]) -> Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<Vec<[u8; 20]>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            Hello::read(&mut stream).unwrap();
+            let welcome = ToViewer::Welcome {
+                player_name: "ada".into(),
+                protocol: 51,
+            };
+            welcome.write(&mut stream).unwrap();
+            ToViewer::Media(files).write(&mut stream).unwrap();
+            let mut asked = Vec::new();
+            while let Ok(ToBot::Want(wanted)) = ToBot::read(&mut stream) {
+                for sha1 in wanted {
+                    asked.push(sha1);
+                    let data = answers(sha1);
+                    ToViewer::File { sha1, data }.write(&mut stream).unwrap();
+                }
+            }
+            asked
+        });
+        (address, asked)
+    }
+
+    /// An empty folder of this test's own.
+    fn folder(name: &str) -> PathBuf {
+        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferris-luanti-viewer-{name}-{nanos}"))
+    }
+
+    fn connect_to(address: &str, folder: &Path) -> Harness<'static, Viewer> {
+        let mut harness = window(Viewer::default());
+        harness.state_mut().start(
+            Arguments {
+                address: Some(address.into()),
+                token: Some("any".into()),
+                media_cache: Some(folder.into()),
+            },
+            &egui::Context::default(),
+        );
+        harness
+    }
+
+    #[test]
+    fn the_textures_and_models_that_are_lacking_are_fetched_and_kept() {
+        let folder = folder("fetch");
+        let files = |names: &[&str]| {
+            let files = names
+                .iter()
+                .map(|name| (name.to_string(), sha1_of(name.as_bytes())));
+            Some(files.collect())
+        };
+        // a file's contents are its name here
+        let honest: fn([u8; 20]) -> Vec<u8> = |sha1| {
+            ["a.png", "m.B3D", "new.jpg"]
+                .into_iter()
+                .find(|name| sha1_of(name.as_bytes()) == sha1)
+                .map_or(b"not what was asked".to_vec(), |name| name.into())
+        };
+        // the sounds are not wanted, and one file comes damaged
+        let (address, asked) =
+            bot_with_media(files(&["a.png", "m.B3D", "s.ogg", "bad.png"]), honest);
+        let mut harness = connect_to(&address, &folder);
+        wait_for(&mut harness, "Textures and models: 2 of 3");
+        assert_eq!(harness.state().media("a.png"), Some(b"a.png".to_vec()));
+        assert_eq!(harness.state().media("bad.png"), None);
+        assert_eq!(harness.state().media("s.ogg"), None);
+        drop(harness);
+        assert_eq!(asked.join().unwrap().len(), 3);
+
+        // what was kept is not asked for again
+        let (address, asked) = bot_with_media(files(&["a.png", "m.B3D", "new.jpg"]), honest);
+        let mut harness = connect_to(&address, &folder);
+        wait_for(&mut harness, "Textures and models: 3 of 3");
+        drop(harness);
+        assert_eq!(asked.join().unwrap(), [sha1_of(b"new.jpg")]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_bot_with_no_media_cache_is_said_to_have_nothing_to_draw_with() {
+        let folder = folder("none");
+        let (address, asked) = bot_with_media(None, |_| Vec::new());
+        let mut harness = connect_to(&address, &folder);
+        wait_for(&mut harness, "The bot keeps no media cache");
+        drop(harness);
+        assert!(asked.join().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -9,7 +9,9 @@ fn main() -> ExitCode {
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {
-            eprintln!("{error}\nusage: ferris-luanti-client [--address ADDRESS] [--token TOKEN]");
+            eprintln!(
+                "{error}\nusage: ferris-luanti-client [--address ADDRESS] [--token TOKEN] [--media-cache FOLDER]"
+            );
             return ExitCode::from(2);
         }
     };
