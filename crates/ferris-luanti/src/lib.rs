@@ -54,7 +54,7 @@
 //! | Walking | [`Client::walk`] with [`physics::WalkInput`] |
 //! | Going somewhere | [`Client::go_to`], or [`Client::find_path`] and [`Client::walk_path`] |
 //! | Inventories | [`Session::inventory`], [`Client::move_items`], [`Client::craft`] |
-//! | Menus (formspecs) | [`Event::ShowFormspec`], [`Session::open_form`], [`proto::formspec::Form`] |
+//! | Menus (formspecs) | [`Event::ShowFormspec`], [`Session::open_form`], [`Session::shown_form`], [`proto::formspec::Form`] |
 //!
 //! The protocol layer (messages, wire types, the formspec parser) is in
 //! [`proto`], free of I/O and testable on byte slices. The session logic in
