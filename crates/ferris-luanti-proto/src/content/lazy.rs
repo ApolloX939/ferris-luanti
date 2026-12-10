@@ -40,6 +40,11 @@ pub struct LazyItemDefinitions {
 }
 
 impl LazyItemDefinitions {
+    /// The bytes that were indexed.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Indexes the decompressed body of `TOCLIENT_ITEMDEF`, as a server of
     /// the latest protocol writes it.
     pub fn index(data: Vec<u8>) -> Result<Self, WireError> {
@@ -137,6 +142,11 @@ pub struct LazyNodeDefinitions {
 }
 
 impl LazyNodeDefinitions {
+    /// The bytes that were indexed.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Indexes the decompressed body of `TOCLIENT_NODEDEF`.
     pub fn index(data: Vec<u8>) -> Result<Self, WireError> {
         let mut nodes = BTreeMap::new();
