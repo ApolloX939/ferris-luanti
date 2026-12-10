@@ -229,6 +229,16 @@ pub trait Watcher<A>: Send {
     /// The connection is over: the client has nothing more to give.
     fn ended(&mut self);
 
+    /// Does to the session what the one watching asks of the bot, if it may.
+    /// What it returns is when it wants to be called again, on the session's
+    /// own clock; it is also called when [`wake`](Self::wake) rings. This is
+    /// only while the client reads from the connection, as
+    /// [`Client::next_event`] does. The default does nothing.
+    fn act(&mut self, session: &mut Session<A>, now: Duration) -> Option<Duration> {
+        let _ = (session, now);
+        None
+    }
+
     /// Rung by the watcher to have [`changed`](Self::changed) called while
     /// the client is only waiting.
     fn wake(&self) -> Arc<Notify>;
@@ -740,6 +750,11 @@ impl<A: AuthProvider> Client<A> {
             if self.closed {
                 return Ok(None);
             }
+            let again = self
+                .watcher
+                .as_mut()
+                .and_then(|watcher| watcher.0.act(&mut self.session, self.start.elapsed()))
+                .map(|at| self.start + at);
             self.send_pending().await?;
             if let Some(event) = self.session.poll_event() {
                 return Ok(Some(event));
@@ -756,6 +771,12 @@ impl<A: AuthProvider> Client<A> {
             tokio::select! {
                 // the loop comes round and shows the watcher the session
                 () = woken(watcher.as_deref()) => {}
+                () = async {
+                    match again {
+                        Some(at) => sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
                 incoming = self.transport.next() => {
                     let Some(incoming) = incoming? else {
                         // A close before `Ready` that the server did not
@@ -2168,6 +2189,67 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_millis(300), client.next_event());
         let _ = waited.await;
         assert!(told.lock().unwrap().contains(&"looking".to_string()));
+    }
+
+    /// Says a line for whoever watches, and asks to be back soon, thrice.
+    struct Speaker {
+        turns: std::sync::Arc<std::sync::Mutex<u32>>,
+        wake: std::sync::Arc<Notify>,
+    }
+
+    impl Watcher<StubAuth> for Speaker {
+        fn restarted(&mut self) {}
+        fn received(&mut self, _: &Session<StubAuth>, _: &[u8]) {}
+        fn event(&mut self, _: &Session<StubAuth>, _: &Event) {}
+        fn changed(&mut self, _: &Session<StubAuth>, _: std::time::Duration) {}
+        fn ended(&mut self) {}
+
+        fn wake(&self) -> std::sync::Arc<Notify> {
+            self.wake.clone()
+        }
+
+        fn act(
+            &mut self,
+            session: &mut Session<StubAuth>,
+            now: std::time::Duration,
+        ) -> Option<std::time::Duration> {
+            let mut turns = self.turns.lock().unwrap();
+            if session.state() != State::Ready || *turns == 3 {
+                return None;
+            }
+            *turns += 1;
+            session.send_chat("from the watcher", now).unwrap();
+            Some(now + std::time::Duration::from_millis(10))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_watcher_acts_while_the_program_only_waits() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            for _ in 0..3 {
+                // a line of chat
+                while server_recv(&mut server).await[..2] != [0x00, 0x32] {}
+            }
+            server
+        });
+        let turns = std::sync::Arc::new(std::sync::Mutex::new(0));
+        client.set_watcher(Speaker {
+            turns: turns.clone(),
+            wake: std::sync::Arc::new(Notify::new()),
+        });
+        client.wait_ready().await.unwrap();
+        let waiting = async { while client.next_event().await.unwrap().is_some() {} };
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::select! {
+                () = waiting => {}
+                server = server_task => drop(server.unwrap()),
+            }
+        })
+        .await
+        .expect("three lines");
+        assert_eq!(*turns.lock().unwrap(), 3);
     }
 
     #[tokio::test]
