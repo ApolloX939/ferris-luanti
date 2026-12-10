@@ -2,10 +2,26 @@
 //!
 //! The window has the view of the world with the player's position and the chat
 //! under it, and a column that can be hidden: tabs over what the bot program
-//! says it is doing. It does not connect to a bot yet.
+//! says it is doing. It connects to a bot that accepts viewers
+//! (`ferris_luanti::viewer`) from a form, or from the command line.
+
+mod link;
+
+use std::sync::mpsc::TryRecvError;
+use std::time::Instant;
 
 use eframe::egui;
-use egui::{CentralPanel, Panel, ScrollArea, Ui};
+use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
+use ferris_luanti::proto::message::{ChatKind, ToClient};
+use ferris_luanti::proto::text::unescape_enriched;
+use ferris_luanti::proto::wire::V3f;
+use ferris_luanti::session::{Event, Mirror};
+use ferris_luanti::viewer::link::{Status, ToViewer};
+
+use link::{Heard, Link};
+
+/// How many lines of chat and of activity are kept.
+const KEPT: usize = 500;
 
 /// How the bot stands with its server.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -23,6 +39,8 @@ pub enum Connection {
     Kicked(String),
     /// The player is dead.
     Died,
+    /// The bot has closed its connection to the server.
+    Closed,
 }
 
 impl Connection {
@@ -34,6 +52,7 @@ impl Connection {
             Self::Reconnecting => "Reconnecting".into(),
             Self::Kicked(reason) => format!("Kicked: {reason}"),
             Self::Died => "Died".into(),
+            Self::Closed => "The bot's connection is closed".into(),
         }
     }
 }
@@ -121,10 +140,20 @@ impl Tab {
 }
 
 /// The viewer's window.
-#[derive(Debug)]
 pub struct Viewer {
     /// What is shown.
     pub watched: Watched,
+    /// The bot's address, as in the form.
+    address: String,
+    /// Its token, as in the form.
+    token: String,
+    /// Why there is no link, if something went wrong.
+    problem: Option<String>,
+    link: Option<Link>,
+    /// The bot's state, rebuilt from what it sends.
+    copy: Option<Mirror>,
+    /// What the copy's times are counted from.
+    started: Instant,
     tab: Tab,
     side_open: bool,
 }
@@ -133,6 +162,12 @@ impl Default for Viewer {
     fn default() -> Self {
         Self {
             watched: Watched::default(),
+            address: String::new(),
+            token: String::new(),
+            problem: None,
+            link: None,
+            copy: None,
+            started: Instant::now(),
             tab: Tab::default(),
             side_open: true,
         }
@@ -155,6 +190,152 @@ impl Viewer {
         .collect()
     }
 
+    /// Fills in the connect form and, with both, submits it.
+    pub fn start(&mut self, arguments: Arguments, ctx: &egui::Context) {
+        let both = arguments.address.is_some() && arguments.token.is_some();
+        if let Some(address) = arguments.address {
+            self.address = address;
+        }
+        if let Some(token) = arguments.token {
+            self.token = token;
+        }
+        if both {
+            self.connect(ctx);
+        }
+    }
+
+    fn connect(&mut self, ctx: &egui::Context) {
+        self.disconnect();
+        self.watched = Watched {
+            connection: Connection::Connecting,
+            ..Watched::default()
+        };
+        self.problem = None;
+        let address = self.address.trim().to_string();
+        let token = self.token.trim().to_string();
+        self.link = Some(Link::new(address, token, ctx.clone()));
+    }
+
+    fn disconnect(&mut self) {
+        self.link = None;
+        self.copy = None;
+        // what was last known of a bot that is gone is still true of it
+        if !matches!(
+            self.watched.connection,
+            Connection::Kicked(_) | Connection::Closed
+        ) {
+            self.watched.connection = Connection::NoBot;
+        }
+    }
+
+    /// Takes in what the bot has sent since the last call.
+    pub fn listen(&mut self) {
+        while let Some(link) = &self.link {
+            match link.heard.try_recv() {
+                Ok(Heard::Frame(frame)) => self.hear(frame),
+                Ok(Heard::Over(why)) => {
+                    self.disconnect();
+                    self.problem = Some(why);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.disconnect(),
+            }
+        }
+    }
+
+    /// Takes in one thing a bot sent.
+    pub fn hear(&mut self, frame: ToViewer) {
+        let now = self.started.elapsed();
+        let applied = match frame {
+            ToViewer::Refused(why) => {
+                self.disconnect();
+                self.problem = Some(why);
+                return;
+            }
+            ToViewer::Welcome {
+                player_name,
+                protocol,
+            } => {
+                self.watched.position = None;
+                self.watched.chat.clear();
+                self.copy = None;
+                Mirror::new(&player_name, protocol, now).map(|copy| {
+                    self.copy = Some(copy);
+                    Vec::new()
+                })
+            }
+            ToViewer::Message(bytes) => match (&mut self.copy, ToClient::decode(&bytes)) {
+                (Some(copy), Ok(message)) => copy.apply(message, now),
+                (_, Err(error)) => Err(error.into()),
+                (None, _) => return,
+            },
+            ToViewer::Payload(bytes) => match &mut self.copy {
+                Some(copy) => copy.apply_payload(&bytes, now),
+                None => return,
+            },
+            ToViewer::Player {
+                position: [x, y, z],
+                pitch,
+                yaw,
+                wield_index,
+            } => match &mut self.copy {
+                Some(copy) => {
+                    copy.place(V3f { x, y, z }, pitch, yaw, wield_index);
+                    Ok(Vec::new())
+                }
+                None => return,
+            },
+            ToViewer::Status(status) => {
+                self.watched.connection = match status {
+                    Status::Connecting => Connection::Connecting,
+                    Status::Playing => Connection::Playing,
+                    Status::Reconnecting => Connection::Reconnecting,
+                    Status::Died => Connection::Died,
+                    Status::Denied(why) => Connection::Kicked(why),
+                    Status::Closed => Connection::Closed,
+                };
+                return;
+            }
+            ToViewer::Activity(text) => {
+                keep(&mut self.watched.activity, &text);
+                return;
+            }
+        };
+        match applied {
+            Ok(events) => self.follow(&events),
+            Err(error) => {
+                self.disconnect();
+                self.problem = Some(format!("Could not follow the bot: {error}"));
+            }
+        }
+    }
+
+    /// Shows what the copy's changes changed.
+    fn follow(&mut self, events: &[Event]) {
+        for event in events {
+            if let Event::Chat {
+                kind,
+                sender,
+                message,
+                ..
+            } = event
+            {
+                let line = match kind {
+                    ChatKind::Normal if !sender.is_empty() => format!("<{sender}> {message}"),
+                    _ => message.clone(),
+                };
+                keep(&mut self.watched.chat, &unescape_enriched(&line));
+            }
+        }
+        if let Some(copy) = &self.copy {
+            self.watched.position = copy
+                .session()
+                .player()
+                .position()
+                .map(|at| [at.x, at.y, at.z].map(f64::from));
+        }
+    }
+
     /// Draws the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
         if self.side_open {
@@ -174,8 +355,37 @@ impl Viewer {
         Panel::bottom("position").show(ui, |ui| self.position_bar(ui));
         CentralPanel::default().show(ui, |ui| {
             ui.label(self.watched.connection.text());
+            if self.link.is_none() {
+                self.form(ui);
+            }
             ui.allocate_space(ui.available_size());
         });
+    }
+
+    /// Where a bot is and what it wants to be told.
+    fn form(&mut self, ui: &mut Ui) {
+        ui.add_space(16.0);
+        let mut submitted = false;
+        egui::Grid::new("connect").num_columns(2).show(ui, |ui| {
+            for (name, value, secret) in [
+                ("Address", &mut self.address, false),
+                ("Token", &mut self.token, true),
+            ] {
+                let label = ui.label(name);
+                let field = ui
+                    .add(TextEdit::singleline(value).password(secret))
+                    .labelled_by(label.id);
+                submitted |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.end_row();
+            }
+        });
+        submitted |= ui.button("Connect").clicked();
+        if let Some(problem) = &self.problem {
+            ui.label(problem);
+        }
+        if submitted {
+            self.connect(ui.ctx());
+        }
     }
 
     fn position_bar(&mut self, ui: &mut Ui) {
@@ -196,6 +406,9 @@ impl Viewer {
                 };
                 if ui.button(toggle).clicked() {
                     self.side_open = !self.side_open;
+                }
+                if self.link.is_some() && ui.button("Disconnect").clicked() {
+                    self.disconnect();
                 }
                 ui.label(self.watched.control.text());
             });
@@ -228,6 +441,43 @@ impl Viewer {
     }
 }
 
+/// What the command line asks to connect to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Arguments {
+    /// The bot's address.
+    pub address: Option<String>,
+    /// Its token.
+    pub token: Option<String>,
+}
+
+impl Arguments {
+    /// Reads `--address` and `--token`, each followed by its value.
+    pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut parsed = Self::default();
+        let mut arguments = arguments.into_iter();
+        while let Some(name) = arguments.next() {
+            let into = match name.as_str() {
+                "--address" => &mut parsed.address,
+                "--token" => &mut parsed.token,
+                _ => return Err(format!("unknown argument {name}")),
+            };
+            *into = Some(
+                arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a value"))?,
+            );
+        }
+        Ok(parsed)
+    }
+}
+
+/// Adds the lines of `text`, dropping the oldest past what is kept.
+fn keep(lines: &mut Vec<String>, text: &str) {
+    lines.extend(text.lines().map(String::from));
+    let over = lines.len().saturating_sub(KEPT);
+    lines.drain(..over);
+}
+
 /// Lines of text that stay scrolled to the newest.
 fn lines(ui: &mut Ui, id: &str, lines: &[String]) {
     ScrollArea::vertical()
@@ -242,6 +492,10 @@ fn lines(ui: &mut Ui, id: &str, lines: &[String]) {
 }
 
 impl eframe::App for Viewer {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.listen();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
@@ -251,6 +505,7 @@ impl eframe::App for Viewer {
 mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use ferris_luanti::viewer::{Options, Viewers};
 
     use super::*;
 
@@ -286,6 +541,152 @@ mod tests {
         // only where the game has them
         assert!(harness.query_by_label("Armor").is_none());
         assert!(harness.query_by_label("Ender").is_none());
+    }
+
+    fn shows(harness: &Harness<'_, Viewer>, text: &str) -> bool {
+        harness.query_by_label_contains(text).is_some()
+    }
+
+    /// Runs the window until it shows `text`.
+    #[track_caller]
+    fn wait_for(harness: &mut Harness<'_, Viewer>, text: &str) {
+        for _ in 0..500 {
+            harness.state_mut().listen();
+            harness.run();
+            if shows(harness, text) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never showed {text}");
+    }
+
+    fn message(message: ToClient) -> Vec<u8> {
+        message.encode().unwrap()
+    }
+
+    fn said(name: &str, text: &str) -> ToClient {
+        ToClient::ChatMessage {
+            kind: ChatKind::Normal,
+            sender: name.into(),
+            message: text.into(),
+            timestamp: 0,
+        }
+    }
+
+    #[test]
+    fn what_a_bot_sends_is_shown() {
+        let mut viewer = Viewer::default();
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        viewer.hear(ToViewer::Message(message(said("bob", "before"))));
+        viewer.hear(ToViewer::Payload(message(said("bob", "\x1b(c@red)after"))));
+        viewer.hear(ToViewer::Player {
+            position: [1.0, 2.0, 3.0],
+            pitch: 0.0,
+            yaw: 0.0,
+            wield_index: 0,
+        });
+        viewer.hear(ToViewer::Status(Status::Playing));
+        viewer.hear(ToViewer::Activity("Mining".into()));
+        let mut harness = window(viewer);
+        for text in [
+            "<bob> before",
+            "<bob> after",
+            "x 1.0",
+            "z 3.0",
+            "Playing",
+            "Mining",
+        ] {
+            assert!(shows(&harness, text), "{text}");
+        }
+        // a new copy starts over, but keeps what the program said
+        harness.state_mut().hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        harness.run();
+        assert!(!shows(&harness, "<bob> before"));
+        assert!(shows(&harness, "x -"));
+        assert!(shows(&harness, "Mining"));
+        for (status, text) in [
+            (Status::Connecting, "Connecting"),
+            (Status::Reconnecting, "Reconnecting"),
+            (Status::Died, "Died"),
+            (Status::Denied("flying".into()), "Kicked: flying"),
+            (Status::Closed, "The bot's connection is closed"),
+        ] {
+            harness.state_mut().hear(ToViewer::Status(status));
+            harness.run();
+            assert!(shows(&harness, text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_form_connects_to_a_bot_and_a_lost_bot_brings_it_back() {
+        let viewers = Viewers::listen(Options::default()).unwrap();
+        viewers.activity("Waiting");
+        let mut harness = window(Viewer::default());
+        for text in ["Address", "Token", "Connect"] {
+            assert!(shows(&harness, text), "{text}");
+        }
+        harness.state_mut().start(
+            Arguments {
+                address: Some(viewers.address().to_string()),
+                token: None,
+            },
+            &egui::Context::default(),
+        );
+        // with no token it waits for one
+        harness.run();
+        assert!(shows(&harness, "Connect"));
+        harness.state_mut().token = viewers.token().into();
+        click(&mut harness, "Connect");
+        wait_for(&mut harness, "Waiting");
+        assert!(shows(&harness, "Disconnect"));
+        assert!(harness.query_by_label("Connect").is_none());
+        drop(viewers);
+        wait_for(&mut harness, "Lost the link to the bot");
+        assert!(shows(&harness, "Connect"));
+    }
+
+    #[test]
+    fn a_refusal_and_an_address_nobody_is_at_are_said() {
+        let viewers = Viewers::listen(Options::default()).unwrap();
+        let mut harness = window(Viewer::default());
+        harness.state_mut().start(
+            Arguments {
+                address: Some(viewers.address().to_string()),
+                token: Some("guess".into()),
+            },
+            &egui::Context::default(),
+        );
+        wait_for(&mut harness, "wrong token");
+        harness.state_mut().start(
+            Arguments {
+                address: Some("not an address".into()),
+                token: Some("guess".into()),
+            },
+            &egui::Context::default(),
+        );
+        wait_for(&mut harness, "Could not connect");
+    }
+
+    #[test]
+    fn the_command_line_takes_an_address_and_a_token() {
+        let parse = |words: &[&str]| Arguments::parse(words.iter().map(|w| w.to_string()));
+        assert_eq!(parse(&[]), Ok(Arguments::default()));
+        assert_eq!(
+            parse(&["--token", "abc", "--address", "127.0.0.1:5"]),
+            Ok(Arguments {
+                address: Some("127.0.0.1:5".into()),
+                token: Some("abc".into()),
+            })
+        );
+        assert!(parse(&["--token"]).is_err());
+        assert!(parse(&["--colour", "red"]).is_err());
     }
 
     #[test]
