@@ -296,7 +296,10 @@ impl Painter {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.camera_bound, &[]);
-            pass.set_vertex_buffer(0, corners.slice(..));
+            // with nothing to draw there is no slice of corners to take
+            if corners.size() > 0 {
+                pass.set_vertex_buffer(0, corners.slice(..));
+            }
             for run in runs {
                 let pipeline = self.pipelines.iter().find(|(kind, _)| *kind == run.kind);
                 let texture = mesh
@@ -549,6 +552,19 @@ mod tests {
                 both_sides,
             ],
         }
+    }
+
+    #[test]
+    fn a_scene_with_nothing_in_it_is_all_sky() {
+        let Some((device, queue)) = card() else {
+            eprintln!("no graphics card to test with: skipped");
+            return;
+        };
+        let mut painter = Painter::new(&device, &queue);
+        let sky = [10, 20, 30, 255];
+        let camera = Camera::at(V3f::default());
+        let picture = painter.paint(&Mesh::default(), &camera, [4, 2], sky, &mut |_| None);
+        assert_eq!(read(&device, &queue, &picture), sky.repeat(8));
     }
 
     #[test]
