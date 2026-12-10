@@ -121,6 +121,9 @@ pub use ferris_luanti_session::{
 /// Pictures of what the client sees (the `screenshot` feature).
 #[cfg(feature = "screenshot")]
 pub mod screenshot;
+/// Letting a viewer watch the client (the `viewer` feature).
+#[cfg(feature = "viewer")]
+pub mod viewer;
 /// Long-term memory (the `storage` feature).
 #[cfg(feature = "storage")]
 pub use ferris_luanti_storage as storage;
