@@ -34,6 +34,9 @@ fn run(arguments: Arguments) -> eframe::Result {
         options,
         Box::new(move |window| {
             let mut viewer = Viewer::default();
+            if let Some(file) = Viewer::usual_options_file() {
+                viewer.keep_options_in(file);
+            }
             viewer.start(arguments, &window.egui_ctx);
             Ok(Box::new(viewer))
         }),

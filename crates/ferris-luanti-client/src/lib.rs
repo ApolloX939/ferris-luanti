@@ -8,6 +8,7 @@
 pub mod gpu;
 mod link;
 mod media;
+mod saved;
 #[cfg(test)]
 mod testing;
 mod view;
@@ -32,6 +33,7 @@ use ferris_luanti_render::image::Image;
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
+use saved::Saved;
 use view::{Builder, Built, Wanted};
 use xray::XRay;
 
@@ -197,6 +199,8 @@ pub struct Viewer {
     /// Whether the chosen nodes are seen through.
     xray_on: bool,
     xray: XRay,
+    /// The file the options are kept in, if they are, and what is in it.
+    options_file: Option<(PathBuf, Saved)>,
     /// What the list of nodes is narrowed to.
     node_search: String,
     /// A drawing of the player's screen that has not been taken.
@@ -246,6 +250,7 @@ impl Default for Viewer {
             xray_on: false,
             xray: XRay::default(),
             node_search: String::new(),
+            options_file: None,
             screen: None,
             overlay: None,
             builder: None,
@@ -278,6 +283,39 @@ impl Viewer {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Takes up the options kept in `file`, and keeps them there from now
+    /// on. X-ray is off, whatever it was.
+    pub fn keep_options_in(&mut self, file: PathBuf) {
+        let saved = Saved::read(&file);
+        self.view = saved.view;
+        self.light = saved.light;
+        self.xray = saved.xray.clone();
+        self.options_file = Some((file, saved));
+    }
+
+    /// Where the options are usually kept, if this system says where.
+    pub fn usual_options_file() -> Option<PathBuf> {
+        saved::usual_file()
+    }
+
+    /// Writes the options down, if they have changed.
+    fn save_options(&mut self) {
+        let Some((file, kept)) = &mut self.options_file else {
+            return;
+        };
+        if (kept.view, kept.light, &kept.xray) == (self.view, self.light, &self.xray) {
+            return;
+        }
+        *kept = Saved {
+            view: self.view,
+            light: self.light,
+            xray: self.xray.clone(),
+        };
+        if let Err(error) = kept.write(file) {
+            eprintln!("could not keep the options: {error}");
+        }
     }
 
     /// Fills in the connect form and, with both, submits it.
@@ -604,6 +642,7 @@ impl Viewer {
             }
             ui.allocate_space(ui.available_size());
         });
+        self.save_options();
     }
 
     /// Puts a new drawing of the player's screen in the window.
@@ -1489,6 +1528,37 @@ mod tests {
         assert_eq!(told.light, Light::Full);
         click(&mut harness, "Clear");
         assert!(harness.state().xray.nodes.is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_options_are_kept_but_x_ray_starts_off() {
+        let folder = folder("options");
+        let file = folder.join("kept").join("viewer.txt");
+        let mut viewer = Viewer::default();
+        viewer.keep_options_in(file.clone());
+        // a file that is not there yet is no trouble
+        assert_eq!(viewer.view, View::FirstPerson);
+        viewer.xray.nodes.insert("default:stone".into());
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "Third person");
+        click(&mut harness, "Full brightness");
+        click(&mut harness, "X-ray mode (many servers ban it)");
+        click(&mut harness, "Outlined");
+
+        let mut next = Viewer::default();
+        next.keep_options_in(file.clone());
+        assert_eq!(next.view, View::ThirdPerson);
+        assert_eq!(next.light, Light::Full);
+        assert!(next.xray.outline);
+        assert!(next.xray.nodes.contains("default:stone"));
+        assert!(!next.xray_on);
+
+        std::fs::write(&file, "nonsense\nview=sideways\n").unwrap();
+        let mut spoiled = Viewer::default();
+        spoiled.keep_options_in(file);
+        assert_eq!(spoiled.view, View::FirstPerson);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
