@@ -347,7 +347,7 @@ pub struct Screen {
 
 /// Draws over `image` what [`take`] puts over the world: the player's screen
 /// as `session` holds it at `now`. `camera` is the one the world is seen
-/// from, as [`scene`] gives it. On a see-through picture, the result can be
+/// from, as [`scene()`] gives it. On a see-through picture, the result can be
 /// laid over a world drawn by other means.
 ///
 /// # Errors
