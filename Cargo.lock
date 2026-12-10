@@ -1275,6 +1275,8 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "ferris-luanti",
+ "ferris-luanti-render",
+ "pollster",
 ]
 
 [[package]]

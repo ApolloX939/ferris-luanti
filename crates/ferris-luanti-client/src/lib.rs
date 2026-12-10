@@ -5,6 +5,7 @@
 //! says it is doing. It connects to a bot that accepts viewers
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
+pub mod gpu;
 mod link;
 mod media;
 
