@@ -13,7 +13,7 @@ use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
-use super::link::{Hello, Menu, Status, ToBot, ToViewer, VERSION};
+use super::link::{Control, Hello, Menu, Status, ToBot, ToViewer, VERSION};
 use super::seal::{self, SealedRead, SealedWrite};
 
 /// How long a connection may take to say its hello, and a viewer to take a
@@ -86,6 +86,9 @@ struct Hub {
     form: Option<Menu>,
     /// Which watcher speaks for the bot; an older one is not listened to.
     watch: u64,
+    rule: Rule,
+    /// The number the last viewer was given.
+    viewers: u64,
     greeting: usize,
     closed: bool,
     /// The bot's media cache, and the files in it that are its server's.
@@ -107,10 +110,82 @@ impl Hub {
         self.watching.retain(|viewer| viewer.send(&bytes));
     }
 
+    /// Tells the viewers whose control has changed how it stands now.
+    fn tell_control(&mut self) {
+        let rule = self.rule;
+        for viewers in [&mut self.waiting, &mut self.watching] {
+            viewers.retain_mut(|viewer| {
+                let control = rule.of(viewer.number, viewer.local);
+                control == std::mem::replace(&mut viewer.told, control)
+                    || viewer.send(&Arc::new(encode(&ToViewer::Control(control))))
+            });
+        }
+    }
+
+    /// Forgets a viewer that has gone.
+    fn left(&mut self, number: u64) {
+        self.waiting.retain(|viewer| viewer.number != number);
+        self.watching.retain(|viewer| viewer.number != number);
+        self.rule.give(number);
+        self.tell_control();
+    }
+
     fn set_status(&mut self, status: Status) {
         if status != self.status {
             self.status = status.clone();
             self.tell_all(&ToViewer::Status(status));
+        }
+    }
+}
+
+/// Who may control the bot, and who does.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rule {
+    allowed: bool,
+    /// Whether it ever was: off is not the same as never.
+    once_allowed: bool,
+    made_token: bool,
+    /// The number of the viewer that has control.
+    holder: Option<u64>,
+}
+
+impl Rule {
+    /// How it stands for a viewer, `local` if it is on this computer.
+    fn of(&self, number: u64, local: bool) -> Control {
+        if !self.allowed {
+            if self.once_allowed {
+                Control::Off
+            } else {
+                Control::WatchOnly
+            }
+        } else if !local && !self.made_token {
+            Control::NotFromHere
+        } else {
+            match self.holder {
+                Some(holder) if holder == number => Control::Yours,
+                Some(_) => Control::Taken,
+                None => Control::Free,
+            }
+        }
+    }
+
+    fn allow(&mut self, allowed: bool) {
+        self.allowed = allowed;
+        self.once_allowed |= allowed;
+        if !allowed {
+            self.holder = None;
+        }
+    }
+
+    fn take(&mut self, number: u64, local: bool) {
+        if self.of(number, local) == Control::Free {
+            self.holder = Some(number);
+        }
+    }
+
+    fn give(&mut self, number: u64) {
+        if self.holder == Some(number) {
+            self.holder = None;
         }
     }
 }
@@ -128,12 +203,19 @@ enum Out {
 /// queued has gone; the thread that reads the viewer's requests holds it only
 /// weakly.
 #[derive(Debug)]
-struct Viewer(Arc<SyncSender<Out>>);
+struct Viewer {
+    queue: Arc<SyncSender<Out>>,
+    number: u64,
+    /// Whether it is on this computer.
+    local: bool,
+    /// How it was last told control stands.
+    told: Control,
+}
 
 impl Viewer {
     /// Whether the viewer is still there and keeping up.
     fn send(&self, bytes: &Arc<Vec<u8>>) -> bool {
-        self.0.try_send(Out::Frames(bytes.clone())).is_ok()
+        self.queue.try_send(Out::Frames(bytes.clone())).is_ok()
     }
 }
 
@@ -150,6 +232,7 @@ fn encode(frame: &ToViewer) -> Vec<u8> {
 impl Viewers {
     /// Starts accepting viewers.
     pub fn listen(options: Options) -> io::Result<Self> {
+        let made_token = options.token.is_none();
         let token = match options.token {
             Some(token) => token,
             None => new_token()?,
@@ -158,7 +241,13 @@ impl Viewers {
         let address = listener.local_addr()?;
         let shared = Arc::new(Shared {
             token,
-            hub: Mutex::default(),
+            hub: Mutex::new(Hub {
+                rule: Rule {
+                    made_token,
+                    ..Rule::default()
+                },
+                ..Hub::default()
+            }),
             wake: Arc::default(),
         });
         let accepting = thread::Builder::new().name("viewers".into()).spawn({
@@ -205,6 +294,15 @@ impl Viewers {
             number,
             server,
         }
+    }
+
+    /// Allows a viewer to take control of the bot, or turns that off, which
+    /// takes it from whoever has it. It is off until allowed. A viewer on
+    /// another computer may only take it if the library made the token.
+    pub fn allow_control(&self, allowed: bool) {
+        let mut hub = self.shared.hub();
+        hub.rule.allow(allowed);
+        hub.tell_control();
     }
 
     /// Tells viewers what the bot is doing, in the program's words.
@@ -272,11 +370,11 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
 }
 
 /// One connection, from its hello to its end.
-fn serve(mut stream: TcpStream, shared: &Shared) {
+fn serve(mut stream: TcpStream, shared: &Arc<Shared>) {
     let queue = greet(&mut stream, shared);
     shared.hub().greeting -= 1;
     if let Ok(Some(mut viewer)) = queue
-        && listen_to(viewer.from, viewer.requests).is_ok()
+        && listen_to(viewer.from, viewer.requests, viewer.number, shared.clone()).is_ok()
     {
         let _ = send(&mut viewer.to, &viewer.queue, shared);
     }
@@ -286,20 +384,48 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
 
 /// Passes on what the viewer asks, on a thread of its own: it may ask while
 /// it is being sent to.
-fn listen_to(mut from: From, to: Weak<SyncSender<Out>>) -> io::Result<()> {
+fn listen_to(
+    mut from: From,
+    to: Weak<SyncSender<Out>>,
+    number: u64,
+    shared: Arc<Shared>,
+) -> io::Result<()> {
     // a viewer that has nothing to ask says nothing
     from.get_ref().get_ref().set_read_timeout(None)?;
     thread::Builder::new()
         .name("viewer requests".into())
         .spawn(move || {
-            while let Ok(ToBot::Want(files)) = ToBot::read(&mut from) {
-                match to.upgrade() {
-                    Some(to) if to.send(Out::Files(files)).is_ok() => {}
-                    _ => break,
+            while let Ok(request) = ToBot::read(&mut from) {
+                match request {
+                    ToBot::Want(files) => match to.upgrade() {
+                        Some(to) if to.send(Out::Files(files)).is_ok() => {}
+                        _ => break,
+                    },
+                    ToBot::Control(take) => ask_control(&shared, number, take),
                 }
             }
+            shared.hub().left(number);
         })?;
     Ok(())
+}
+
+/// Gives a viewer control if it may have it, or takes it back.
+fn ask_control(shared: &Shared, number: u64, take: bool) {
+    let mut hub = shared.hub();
+    let viewer = hub.waiting.iter().chain(&hub.watching);
+    let Some(local) = viewer
+        .filter(|viewer| viewer.number == number)
+        .map(|viewer| viewer.local)
+        .next()
+    else {
+        return;
+    };
+    if take {
+        hub.rule.take(number, local);
+    } else {
+        hub.rule.give(number);
+    }
+    hub.tell_control();
 }
 
 /// Sends what is queued, and between that the files asked for, one at a time.
@@ -348,6 +474,7 @@ struct LetIn {
     queue: Receiver<Out>,
     /// A way to add to it.
     requests: Weak<SyncSender<Out>>,
+    number: u64,
     from: From,
     to: To,
 }
@@ -357,6 +484,7 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.set_nodelay(true)?;
+    let local = stream.peer_addr()?.ip().to_canonical().is_loopback();
     let Some(keys) = seal::answer(&mut &*stream, &mut &*stream, &shared.token)? else {
         return Ok(None);
     };
@@ -367,22 +495,31 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
         return Ok(None);
     }
     let (sender, queue) = sync_channel(BACKLOG);
-    let viewer = Viewer(Arc::new(sender));
-    let requests = Arc::downgrade(&viewer.0);
     let mut hub = shared.hub();
     if hub.closed {
         return Ok(None);
     }
+    hub.viewers += 1;
+    let number = hub.viewers;
+    let viewer = Viewer {
+        queue: Arc::new(sender),
+        number,
+        local,
+        told: Control::default(),
+    };
+    let requests = Arc::downgrade(&viewer.queue);
     viewer.send(&Arc::new(encode(&ToViewer::Status(hub.status.clone()))));
     if let Some(activity) = &hub.activity {
         viewer.send(&Arc::new(encode(&ToViewer::Activity(activity.clone()))));
     }
     hub.waiting.push(viewer);
+    hub.tell_control();
     drop(hub);
     shared.wake.notify_one();
     Ok(Some(LetIn {
         queue,
         requests,
+        number,
         from,
         to,
     }))
@@ -586,7 +723,7 @@ mod tests {
     use std::io::Read;
 
     use super::*;
-    use crate::viewer::link::{Menu, Status, ToBot, ToViewer};
+    use crate::viewer::link::{Control, Menu, Status, ToBot, ToViewer};
     use crate::viewer::{Incoming, connect};
 
     const NOW: Duration = Duration::ZERO;
@@ -693,6 +830,81 @@ mod tests {
         let mut stranger = connect(viewers.address(), "guess").unwrap();
         assert!(matches!(next(&mut stranger), ToViewer::Refused(_)));
         assert!(stranger.next_frame().is_err());
+    }
+
+    fn heard(viewer: &mut Incoming, control: Control) {
+        assert_eq!(next(viewer), ToViewer::Control(control));
+    }
+
+    #[test]
+    fn one_viewer_at_a_time_has_control_once_the_program_allows_it() {
+        let viewers = listen();
+        let mut a = viewer(&viewers);
+        let mut b = viewer(&viewers);
+        viewers.allow_control(true);
+        heard(&mut a, Control::Free);
+        heard(&mut b, Control::Free);
+        a.ask(&ToBot::Control(true)).unwrap();
+        heard(&mut a, Control::Yours);
+        heard(&mut b, Control::Taken);
+        a.ask(&ToBot::Control(false)).unwrap();
+        heard(&mut a, Control::Free);
+        heard(&mut b, Control::Free);
+        a.ask(&ToBot::Control(true)).unwrap();
+        heard(&mut b, Control::Taken);
+        // one that leaves gives it up
+        drop(a);
+        heard(&mut b, Control::Free);
+        b.ask(&ToBot::Control(true)).unwrap();
+        heard(&mut b, Control::Yours);
+        viewers.allow_control(false);
+        heard(&mut b, Control::Off);
+        // and does not have it back when it is on again
+        viewers.allow_control(true);
+        heard(&mut b, Control::Free);
+    }
+
+    #[test]
+    fn a_viewer_that_joins_hears_how_control_stands() {
+        let viewers = listen();
+        viewers.allow_control(true);
+        let mut a = viewer(&viewers);
+        heard(&mut a, Control::Free);
+        a.ask(&ToBot::Control(true)).unwrap();
+        heard(&mut a, Control::Yours);
+        heard(&mut viewer(&viewers), Control::Taken);
+    }
+
+    #[test]
+    fn who_may_have_control() {
+        let mut rule = Rule {
+            made_token: true,
+            ..Rule::default()
+        };
+        assert_eq!(rule.of(1, true), Control::WatchOnly);
+        rule.take(1, true);
+        assert_eq!(rule.of(1, true), Control::WatchOnly);
+        rule.allow(true);
+        rule.take(1, true);
+        // a second is refused
+        rule.take(2, true);
+        assert_eq!(rule.of(1, true), Control::Yours);
+        assert_eq!(rule.of(2, true), Control::Taken);
+        rule.give(2);
+        assert_eq!(rule.of(1, true), Control::Yours);
+        rule.allow(false);
+        assert_eq!(rule.of(1, true), Control::Off);
+        rule.allow(true);
+        assert_eq!(rule.of(1, true), Control::Free);
+        // from another computer, with the library's token
+        rule.take(3, false);
+        assert_eq!(rule.of(3, false), Control::Yours);
+        rule.give(3);
+        // and with one the program picked
+        rule.made_token = false;
+        assert_eq!(rule.of(3, false), Control::NotFromHere);
+        rule.take(3, false);
+        assert_eq!(rule.of(1, true), Control::Free);
     }
 
     #[test]

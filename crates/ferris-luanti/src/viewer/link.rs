@@ -71,6 +71,26 @@ pub enum Menu {
     },
 }
 
+/// How control of the bot stands, as one viewer is told. One at a time may
+/// have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Control {
+    /// The bot program never allows it.
+    #[default]
+    WatchOnly,
+    /// The bot program has turned it off.
+    Off,
+    /// This viewer is on another computer, and the bot program picked the
+    /// token: from there it takes one the library made.
+    NotFromHere,
+    /// Nobody has it.
+    Free,
+    /// This viewer has it.
+    Yours,
+    /// Another viewer has it.
+    Taken,
+}
+
 /// What a bot tells a viewer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToViewer {
@@ -109,6 +129,8 @@ pub enum ToViewer {
     Status(Status),
     /// What the bot program says the bot is doing.
     Activity(String),
+    /// How control stands. A viewer told nothing may only watch.
+    Control(Control),
     /// The media files the bot's server has, each name with the SHA-1 of its
     /// contents; `None` if the bot keeps no media cache to send them from.
     Media(Option<Vec<(String, [u8; 20])>>),
@@ -128,6 +150,9 @@ pub enum ToViewer {
 pub enum ToBot {
     /// Send the files with these SHA-1s: no more than [`MAX_WANTED`].
     Want(Vec<[u8; 20]>),
+    /// Asks for control, or gives it up. [`ToViewer::Control`] says what came
+    /// of it; one that is refused hears nothing new.
+    Control(bool),
 }
 
 impl ToBot {

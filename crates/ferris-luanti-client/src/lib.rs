@@ -28,6 +28,7 @@ use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::screenshot::{Light, View};
 use ferris_luanti::session::{Event, Mirror};
+pub use ferris_luanti::viewer::link::Control;
 use ferris_luanti::viewer::link::{Menu, Status, ToViewer};
 use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
@@ -93,31 +94,15 @@ impl Connection {
     }
 }
 
-/// Whether this viewer can control the bot at the moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Control {
-    /// The bot program never allows it.
-    #[default]
-    WatchOnly,
-    /// The bot program has turned it off for now.
-    Off,
-    /// Nobody has it.
-    Free,
-    /// This viewer has it.
-    Yours,
-    /// This viewer has it, but the bot program is acting, which comes first.
-    BotActing,
-}
-
-impl Control {
-    fn text(self) -> &'static str {
-        match self {
-            Self::WatchOnly => "👁 Watch only",
-            Self::Off => "🔒 Control is off",
-            Self::Free => "🔓 Control is free",
-            Self::Yours => "🎮 You have control",
-            Self::BotActing => "⏸ The bot is acting: your input is ignored",
-        }
+/// How control of the bot stands, in words.
+fn control_text(control: Control) -> &'static str {
+    match control {
+        Control::WatchOnly => "👁 Watch only",
+        Control::Off => "🔒 Control is off",
+        Control::NotFromHere => "🔒 No control from another computer with this token",
+        Control::Free => "🔓 Control is free",
+        Control::Yours => "🎮 You have control",
+        Control::Taken => "👥 Another viewer has control",
     }
 }
 
@@ -398,6 +383,8 @@ impl Viewer {
     fn disconnect(&mut self) {
         self.link = None;
         self.bot_address = None;
+        // nobody controls a bot through no link
+        self.watched.control = Control::WatchOnly;
         self.joined = None;
         self.copy = None;
         self.pictures = None;
@@ -485,6 +472,10 @@ impl Viewer {
             }
             ToViewer::Activity(text) => {
                 keep(&mut self.watched.activity, &text);
+                return;
+            }
+            ToViewer::Control(control) => {
+                self.watched.control = control;
                 return;
             }
             // what changes the state; the link's thread sees to the media
@@ -849,7 +840,7 @@ impl Viewer {
                 if ui.button("Switch view (C)").clicked() {
                     self.switch_view();
                 }
-                ui.label(self.watched.control.text());
+                ui.label(control_text(self.watched.control));
             });
         });
     }
@@ -2133,7 +2124,7 @@ mod tests {
             position: Some([1.0, -2.25, 30.5]),
             chat: vec!["<ada> hi".into()],
             activity: vec!["Looking for iron".into()],
-            control: Control::BotActing,
+            control: Control::Yours,
             ..Watched::default()
         };
         let viewer = Viewer {
@@ -2148,7 +2139,7 @@ mod tests {
             "z 30.5",
             "<ada> hi",
             "Looking for iron",
-            "⏸ The bot is acting: your input is ignored",
+            "🎮 You have control",
         ] {
             assert!(harness.query_by_label(text).is_some(), "{text}");
         }
