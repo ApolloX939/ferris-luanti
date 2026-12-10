@@ -9,6 +9,7 @@ mod forms;
 pub mod gpu;
 mod link;
 mod media;
+mod motion;
 mod saved;
 #[cfg(test)]
 mod testing;
@@ -26,16 +27,19 @@ use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
-use ferris_luanti::screenshot::{Light, View};
+use ferris_luanti::screenshot::{self, Light, Pose, View};
 use ferris_luanti::session::{Event, Mirror};
 pub use ferris_luanti::viewer::link::Control;
 use ferris_luanti::viewer::link::{Menu, Status, ToViewer};
+use ferris_luanti_render::camera::Camera;
 use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
+use ferris_luanti_render::scene::Mesh;
 
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
+use motion::Motion;
 use saved::Saved;
 use view::{Builder, Built, Wanted};
 use xray::XRay;
@@ -224,6 +228,16 @@ pub struct Viewer {
     builder: Option<Builder>,
     /// The last scene built.
     built: Option<Built>,
+    /// That scene's world, once it is on the card.
+    world: Option<gpu::World>,
+    /// Where the bot and what moves around it are shown.
+    motion: Motion,
+    /// What is read once to draw what moves.
+    models: screenshot::Cache,
+    /// Where it was last seen from, and what moves as it was drawn.
+    moving: Option<(Camera, Mesh)>,
+    /// Whether something is still on its way.
+    in_motion: bool,
     /// Whether the last scene is not in the picture yet.
     changed: bool,
     /// For the threads to ask for a repaint through.
@@ -276,6 +290,11 @@ impl Default for Viewer {
             popup_hidden: false,
             builder: None,
             built: None,
+            world: None,
+            motion: Motion::default(),
+            models: screenshot::Cache::default(),
+            moving: None,
+            in_motion: false,
             changed: false,
             ctx: egui::Context::default(),
             new_server: false,
@@ -360,7 +379,7 @@ impl Viewer {
         self.disconnect();
         // another bot's last picture is not this one's
         self.shown = false;
-        self.built = None;
+        self.drop_scene();
         self.builder = None;
         self.screen = None;
         self.overlay = None;
@@ -440,6 +459,7 @@ impl Viewer {
                 self.pictures = None;
                 self.close_form();
                 self.new_server = true;
+                self.drop_scene();
                 // one copy for the window and one for the thread that builds
                 let copies = Mirror::new(&player_name, protocol, now)
                     .and_then(|copy| Ok((copy, Mirror::new(&player_name, protocol, now)?)));
@@ -584,7 +604,13 @@ impl Viewer {
             if self.menu.is_some() {
                 self.new_popup = Some(built.popup.take());
             }
+            // a file that was not there may be now
+            let had = self.built.as_ref().map(|old| old.pictures.count());
+            if had != Some(built.pictures.count()) {
+                self.models = screenshot::Cache::default();
+            }
             self.built = Some(built);
+            self.world = None;
             self.changed = true;
         }
     }
@@ -597,13 +623,65 @@ impl Viewer {
         self.screen.take()
     }
 
+    /// Forgets what was drawn of a world.
+    fn drop_scene(&mut self) {
+        self.built = None;
+        self.world = None;
+        self.moving = None;
+        self.motion = Motion::default();
+        self.in_motion = false;
+    }
+
+    /// Shows what moves a step further on its way, and says whether it is
+    /// drawn any differently for that.
+    fn move_on(&mut self) -> bool {
+        self.in_motion = false;
+        let (Some(copy), Some(built)) = (&self.copy, &self.built) else {
+            // what was last seen of a bot that is gone stays
+            return false;
+        };
+        let session = copy.session();
+        let now = self.started.elapsed();
+        let player = session.player();
+        let pose = player.position().map(|feet| Pose {
+            feet,
+            pitch: player.pitch(),
+            yaw: player.yaw(),
+        });
+        let objects = session
+            .world()
+            .objects()
+            .map(|o| (o.id, o.position, o.rotation));
+        let (shown, in_motion) = self.motion.sample(now, pose, objects);
+        self.in_motion = in_motion;
+        let pictures = &built.pictures;
+        let mut media = |name: &str| pictures.get(name);
+        let Ok((mesh, camera)) = screenshot::moving(
+            session,
+            now,
+            &mut media,
+            built.view,
+            built.light,
+            &shown,
+            &mut self.models,
+        ) else {
+            return false;
+        };
+        let drawn = Some((camera, mesh));
+        let differs = drawn != self.moving;
+        self.moving = drawn;
+        differs
+    }
+
     /// A new picture of the world from the bot's eyes, if there is a new
-    /// scene or the window's part for it has another size. The scenes are
-    /// built on another thread, so one is not there at once.
+    /// scene, something in it has moved or the window's part for it has
+    /// another size. The scenes are built on another thread, so one is not
+    /// there at once.
     pub fn draw_world(&mut self, painter: &mut Painter) -> Option<wgpu::Texture> {
         self.receive();
         let size = self.view_size;
-        if !(self.changed || size != self.painted_size) || size.contains(&0) {
+        let moved = self.move_on();
+        if !(moved || self.changed || size != self.painted_size) || size.contains(&0) {
             return None;
         }
         let Built {
@@ -613,7 +691,15 @@ impl Viewer {
             painter.forget();
         }
         let mut media = |name: &str| pictures.get(name);
-        let picture = painter.paint(&scene.mesh, &scene.camera, size, scene.sky, &mut media);
+        let world = self
+            .world
+            .get_or_insert_with(|| painter.upload(&scene.mesh, &mut media));
+        let nothing = Mesh::default();
+        let (camera, moving) = self
+            .moving
+            .as_ref()
+            .map_or((&scene.camera, &nothing), |(camera, mesh)| (camera, mesh));
+        let picture = painter.paint_with(world, moving, camera, size, scene.sky, &mut media);
         self.changed = false;
         self.painted_size = size;
         Some(picture)
@@ -628,6 +714,10 @@ impl Viewer {
             .unwrap_or_else(|| Painter::new(&state.device, &state.queue));
         let drawn = self.draw_world(&mut painter);
         self.painter = Some(painter);
+        // the next step of what is on its way may not differ yet
+        if self.in_motion {
+            ctx.request_repaint();
+        }
         if let Some(picture) = drawn {
             let view = picture.create_view(&Default::default());
             let mut renderer = state.renderer.write();
@@ -1141,7 +1231,7 @@ mod tests {
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
     use ferris_luanti::proto::nodemeta::NodeMetadata;
     use ferris_luanti::proto::object::{
-        ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties,
+        ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties, PositionUpdate,
     };
     use ferris_luanti::proto::wire::V3f;
     use ferris_luanti::proto::wire::V3s16;
@@ -1506,9 +1596,82 @@ mod tests {
             yaw: 180.0,
             wield_index: 0,
         });
-        let turned = wait(&mut viewer);
+        let mut turned = wait(&mut viewer);
+        while viewer.in_motion {
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(picture) = viewer.draw_world(&mut painter) {
+                turned = picture;
+            }
+        }
         let pixels = read(&device, &queue, &turned);
         assert!(pixels[(25 * 80 + 40) * 4] < pixels[(25 * 80 + 40) * 4 + 2]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_view_and_what_is_in_it_glide_from_place_to_place() {
+        let Some((device, queue)) = card() else {
+            eprintln!("no graphics card to test with: skipped");
+            return;
+        };
+        let folder = folder("glide");
+        let mut viewer = placed(&folder);
+        let mut painter = Painter::new(&device, &queue);
+        for _ in 0..500 {
+            if viewer.draw_world(&mut painter).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // a node to the side, for the bot and the cube
+        viewer.hear(ToViewer::Player {
+            position: [1.0, 0.0, 0.0],
+            pitch: 0.0,
+            yaw: 0.0,
+            wield_index: 0,
+        });
+        let update = ObjectCommand::UpdatePosition(PositionUpdate {
+            position: V3f {
+                x: 10.0,
+                y: 16.0,
+                z: 20.0,
+            },
+            velocity: V3f::default(),
+            acceleration: V3f::default(),
+            rotation: V3f::default(),
+            interpolate: true,
+            is_end: false,
+            update_interval: 0.1,
+        });
+        let moved = ToClient::ActiveObjectMessages(vec![ObjectMessage {
+            id: 2,
+            data: update.encode(),
+        }]);
+        viewer.hear(ToViewer::Message(moved.encode().unwrap()));
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            viewer.draw_world(&mut painter);
+            let (camera, mesh) = viewer.moving.as_ref().unwrap();
+            let corners = mesh.faces.iter().flat_map(|face| face.corners);
+            let count = (mesh.faces.len() * 4) as f32;
+            let cube = corners.map(|c| c.position.x).sum::<f32>() / count;
+            seen.push((camera.position.x, cube));
+            if !viewer.in_motion {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let on_the_way = |x: f32| x > 0.05 && x < 0.95;
+        assert!(
+            seen.iter().any(|&(camera, _)| on_the_way(camera)),
+            "{seen:?}"
+        );
+        assert!(seen.iter().any(|&(_, cube)| on_the_way(cube)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(1.0, 1.0)));
+        // and then it is left alone
+        std::thread::sleep(REDRAW * 2);
+        viewer.draw_world(&mut painter);
+        assert!(viewer.draw_world(&mut painter).is_none());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1704,7 +1867,8 @@ mod tests {
         viewer.hear(ToViewer::Message(block.encode().unwrap()));
         // a node that is always defined
         viewer.xray.nodes.insert("unknown".into());
-        // the node's sides and the cube's, and then only the cube's
+        // the node's sides, and then none: the cube moves, so it is not of
+        // the world
         let faces = |viewer: &Viewer| {
             viewer
                 .built
@@ -1713,25 +1877,25 @@ mod tests {
         };
         for _ in 0..500 {
             viewer.take_screen();
-            if faces(&viewer) > 6 {
+            if faces(&viewer) == 6 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         // chosen, but X-ray is off
-        assert!(faces(&viewer) > 6);
+        assert_eq!(faces(&viewer), 6);
         let mut harness = window(viewer);
         click(&mut harness, "Options");
         click(&mut harness, "X-ray mode (many servers ban it)");
         assert!(shows(&harness, "1 chosen"));
         for _ in 0..500 {
             harness.state_mut().take_screen();
-            if faces(harness.state()) == 6 {
+            if faces(harness.state()) == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(faces(harness.state()), 6);
+        assert_eq!(faces(harness.state()), 0);
         let told = harness.state().told.as_ref().unwrap();
         assert_eq!(told.light, Light::Full);
         click(&mut harness, "Clear");

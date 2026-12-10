@@ -81,7 +81,11 @@ pub(crate) struct Wanted {
 /// A scene, and what its textures are made from.
 #[derive(Debug)]
 pub(crate) struct Built {
+    /// The world without what moves in it, which the window draws itself.
     pub(crate) scene: Scene,
+    /// How the player and the light are seen in it.
+    pub(crate) view: View,
+    pub(crate) light: Light,
     pub(crate) pictures: Pictures,
     /// What lies over it, see-through where the player's screen has nothing,
     /// once the window's size is known.
@@ -186,7 +190,7 @@ fn build(
             .map_or(View::FirstPerson, |wanted| wanted.view);
         let light = wanted.as_ref().map_or(Light::Server, |wanted| wanted.light);
         let xray = wanted.as_ref().and_then(|wanted| wanted.xray.clone());
-        let scene = screenshot::scene_redefined(
+        let scene = screenshot::still_redefined(
             copy.session(),
             started.elapsed(),
             &mut media,
@@ -246,6 +250,8 @@ fn build(
         last = Some(Instant::now());
         let built = Built {
             scene,
+            view,
+            light,
             pictures: pictures.clone(),
             screen,
             side,
