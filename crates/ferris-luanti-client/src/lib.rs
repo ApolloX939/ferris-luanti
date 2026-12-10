@@ -23,7 +23,7 @@ use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
 use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
-use ferris_luanti::screenshot::View;
+use ferris_luanti::screenshot::{Light, View};
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
 use ferris_luanti_render::image::Image;
@@ -178,6 +178,8 @@ pub struct Viewer {
     told: Option<Wanted>,
     /// Where the player is seen from.
     view: View,
+    /// How the world is lit.
+    light: Light,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -219,6 +221,7 @@ impl Default for Viewer {
             scale: 1.0,
             told: None,
             view: View::FirstPerson,
+            light: Light::Server,
             screen: None,
             overlay: None,
             builder: None,
@@ -430,6 +433,7 @@ impl Viewer {
     fn tell(&mut self) {
         let wanted = Wanted {
             view: self.view,
+            light: self.light,
             size: self.view_size,
             scale: self.scale,
         };
@@ -660,6 +664,10 @@ impl Viewer {
         ui.strong("View");
         ui.radio_value(&mut self.view, View::FirstPerson, "First person");
         ui.radio_value(&mut self.view, View::ThirdPerson, "Third person");
+        ui.add_space(8.0);
+        ui.strong("Lighting");
+        ui.radio_value(&mut self.light, Light::Server, "As the server has it");
+        ui.radio_value(&mut self.light, Light::Full, "Full brightness");
     }
 
     fn side(&mut self, ui: &mut Ui) {
@@ -1247,6 +1255,37 @@ mod tests {
         viewer.view = View::ThirdPerson;
         wait_for_screen(&mut viewer);
         assert!(at(&viewer).z < 0.0, "{:?}", at(&viewer));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_world_is_lit_as_the_server_has_it_or_fully() {
+        let folder = folder("light");
+        let mut viewer = placed(&folder);
+        let midnight = ToClient::TimeOfDay {
+            time: 0,
+            speed: 0.0,
+        };
+        viewer.hear(ToViewer::Message(midnight.encode().unwrap()));
+        wait_for_screen(&mut viewer);
+        let sky = |viewer: &Viewer| viewer.built.as_ref().unwrap().scene.sky;
+        let night = sky(&viewer);
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "Full brightness");
+        assert_eq!(harness.state().light, Light::Full);
+        // a scene asked for before the click may come first
+        for _ in 0..500 {
+            harness.state_mut().take_screen();
+            if sky(harness.state()) != night {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let day = sky(harness.state());
+        assert!(day[2] > night[2], "{day:?} {night:?}");
+        click(&mut harness, "As the server has it");
+        assert_eq!(harness.state().light, Light::Server);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

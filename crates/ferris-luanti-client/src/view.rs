@@ -60,6 +60,8 @@ enum News {
 pub(crate) struct Wanted {
     /// Where the player is seen from.
     pub(crate) view: View,
+    /// How the world is lit.
+    pub(crate) light: Light,
     /// In pixels.
     pub(crate) size: [u32; 2],
     /// How many pixels a point of the window is.
@@ -164,13 +166,8 @@ fn build(
         changed = false;
         let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
         let view = wanted.map_or(View::FirstPerson, |wanted| wanted.view);
-        let scene = screenshot::scene(
-            copy.session(),
-            started.elapsed(),
-            &mut media,
-            view,
-            Light::Server,
-        );
+        let light = wanted.map_or(Light::Server, |wanted| wanted.light);
+        let scene = screenshot::scene(copy.session(), started.elapsed(), &mut media, view, light);
         // it fails until the bot is placed and the definitions have come
         let Ok(scene) = scene else {
             continue;
@@ -182,7 +179,7 @@ fn build(
             let mut image = Image::new(size[0], size[1], [0; 4]);
             let how = Screen {
                 view,
-                light: Light::Server,
+                light,
                 hud: true,
                 scale,
             };
