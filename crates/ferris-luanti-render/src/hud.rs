@@ -14,6 +14,7 @@ use ferris_luanti_proto::hud::{
 
 mod builtin;
 mod font;
+pub mod form;
 mod items;
 mod layer;
 mod rich;
@@ -721,7 +722,7 @@ mod tests {
     use ferris_luanti_proto::inventory::{InventoryList, ItemStack};
     use ferris_luanti_proto::wire::Color;
 
-    fn item_definition(name: &str, item_type: ItemType, image: &str) -> ItemDefinition {
+    pub(super) fn item_definition(name: &str, item_type: ItemType, image: &str) -> ItemDefinition {
         let none = || ItemImage {
             name: String::new(),
             animation: TileAnimation::None,

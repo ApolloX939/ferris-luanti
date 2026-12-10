@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod canvas;
 mod color;
+pub use hud::form;
 pub mod hud;
 pub mod image;
 pub mod model;
