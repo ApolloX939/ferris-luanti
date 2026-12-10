@@ -86,6 +86,10 @@ impl Maker<'_> {
 
     /// Applies one modifier. One that cannot be applied changes nothing.
     fn modify(&mut self, base: &mut Option<Image>, modifier: &str, depth: u8) {
+        if let Some(faces) = modifier.strip_prefix("inventorycube{") {
+            self.inventory_cube(base, faces, depth);
+            return;
+        }
         let (kind, rest) = match modifier.find(':') {
             Some(i) => (&modifier[..i], &modifier[i + 1..]),
             None => (modifier, ""),
@@ -206,6 +210,63 @@ impl Maker<'_> {
                 }
             }
         }
+    }
+
+    /// `[inventorycube{top{left{right`, the picture of a node as a cube. Each
+    /// face is a whole name, with `&` for `^`. It cannot go over another image.
+    fn inventory_cube(&mut self, base: &mut Option<Image>, faces: &str, depth: u8) {
+        if base.is_some() {
+            return;
+        }
+        let mut names = faces.split('{').map(|name| name.replace('&', "^"));
+        let mut face = || self.whole(&names.next()?, depth + 1);
+        let (Some(top), Some(left), Some(right)) = (face(), face(), face()) else {
+            return;
+        };
+        let largest = [&top, &left, &right]
+            .iter()
+            .map(|face| face.width().max(face.height()))
+            .max()
+            .unwrap_or(0);
+        // as large as Luanti makes it
+        let side = 9 * largest.next_power_of_two().clamp(4, 64);
+        let mut cube = Image::new(side, side, [0; 4]);
+        self.spend(&cube);
+        for y in 0..side {
+            for x in 0..side {
+                let across = (x as f32 + 0.5) / side as f32;
+                let down = (y as f32 + 0.5) / side as f32;
+                // where in each face this is, and how much light the face gets
+                let seen = [
+                    (
+                        &top,
+                        across - 2.0 * down + 0.5,
+                        across + 2.0 * down - 0.5,
+                        1.0,
+                    ),
+                    (&left, 2.0 * across, 2.0 * down - 0.5 - across, 0.836_66),
+                    (
+                        &right,
+                        2.0 * across - 1.0,
+                        2.0 * down + across - 1.5,
+                        0.670_82,
+                    ),
+                ];
+                let within = |at: f32| (0.0..1.0).contains(&at);
+                let Some((face, u, v, light)) = seen
+                    .into_iter()
+                    .find(|(_, u, v, _)| within(*u) && within(*v))
+                else {
+                    continue;
+                };
+                let at = |part: f32, length: u32| ((part * length as f32) as u32).min(length - 1);
+                if let Some([r, g, b, a]) = face.pixel(at(u, face.width()), at(v, face.height())) {
+                    let shade = |value: u8| (f32::from(value) * light) as u8;
+                    cube.set_pixel(x, y, [shade(r), shade(g), shade(b), a]);
+                }
+            }
+        }
+        *base = Some(cube);
     }
 
     /// `[combine:WxH:X,Y=name:...`
@@ -559,6 +620,21 @@ mod tests {
             .flat_map(|y| (0..image.width()).map(move |x| (x, y)))
             .map(|(x, y)| image.pixel(x, y).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn an_inventory_cube_shows_its_top_and_two_sides() {
+        let cube = made("[inventorycube{red.png{big.png{gray.png&dot.png");
+        // the textures are made at least 4 pixels, and the cube 9 times that
+        assert_eq!((cube.width(), cube.height()), (36, 36));
+        assert_eq!(cube.pixel(18, 8), Some(RED));
+        // the left side is a little darker, the right one darker still
+        assert_eq!(cube.pixel(8, 22), Some([0, 213, 0, 255]));
+        assert_eq!(cube.pixel(30, 27), Some([67, 67, 67, 255]));
+        // around the cube there is nothing
+        for corner in [(0, 0), (35, 0), (0, 35), (35, 35)] {
+            assert_eq!(cube.pixel(corner.0, corner.1), Some(CLEAR));
+        }
     }
 
     #[test]
