@@ -21,6 +21,13 @@ pub const MAX_HELLO: usize = 4 << 10;
 const JSON: u8 = 0;
 const MESSAGE: u8 = 1;
 const PAYLOAD: u8 = 2;
+const FILE: u8 = 3;
+
+/// The longest frame a bot takes from a viewer it has let in.
+pub const MAX_REQUEST: usize = 64 << 10;
+
+/// How many files a viewer asks for in one frame at most.
+pub const MAX_WANTED: usize = 500;
 
 /// The first and so far only thing a viewer says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +88,40 @@ pub enum ToViewer {
     Status(Status),
     /// What the bot program says the bot is doing.
     Activity(String),
+    /// The media files the bot's server has, each name with the SHA-1 of its
+    /// contents; `None` if the bot keeps no media cache to send them from.
+    Media(Option<Vec<(String, [u8; 20])>>),
+    /// A file a viewer asked for.
+    File {
+        /// The SHA-1 it was asked for by.
+        #[serde(skip)]
+        sha1: [u8; 20],
+        /// Its contents.
+        #[serde(skip)]
+        data: Vec<u8>,
+    },
+}
+
+/// What a viewer tells a bot, once it has been let in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToBot {
+    /// Send the files with these SHA-1s: no more than [`MAX_WANTED`].
+    Want(Vec<[u8; 20]>),
+}
+
+impl ToBot {
+    /// Writes the frame.
+    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        write(to, JSON, &serde_json::to_vec(self)?)
+    }
+
+    /// Reads a frame, which may be no longer than [`MAX_REQUEST`].
+    pub fn read(from: &mut impl Read) -> io::Result<Self> {
+        match read(from, MAX_REQUEST)? {
+            (JSON, body) => Ok(serde_json::from_slice(&body)?),
+            _ => Err(invalid("not a request")),
+        }
+    }
 }
 
 /// Writes one frame.
@@ -138,6 +179,7 @@ impl ToViewer {
         match self {
             Self::Message(bytes) => write(to, MESSAGE, bytes),
             Self::Payload(bytes) => write(to, PAYLOAD, bytes),
+            Self::File { sha1, data } => write(to, FILE, &[&sha1[..], data].concat()),
             other => write(to, JSON, &serde_json::to_vec(other)?),
         }
     }
@@ -147,6 +189,13 @@ impl ToViewer {
         match read(from, MAX_FRAME)? {
             (MESSAGE, body) => Ok(Self::Message(body)),
             (PAYLOAD, body) => Ok(Self::Payload(body)),
+            (FILE, body) => match body.split_first_chunk() {
+                Some((&sha1, data)) => Ok(Self::File {
+                    sha1,
+                    data: data.to_vec(),
+                }),
+                None => Err(invalid("a file without its hash")),
+            },
             (JSON, body) => Ok(serde_json::from_slice(&body)?),
             _ => Err(invalid("a frame of an unknown kind")),
         }
@@ -174,6 +223,12 @@ mod tests {
             },
             ToViewer::Status(Status::Denied("banned".into())),
             ToViewer::Activity("digging".into()),
+            ToViewer::Media(None),
+            ToViewer::Media(Some(vec![("a.png".into(), [7; 20])])),
+            ToViewer::File {
+                sha1: [9; 20],
+                data: vec![1, 2, 3],
+            },
         ]
     }
 
@@ -204,6 +259,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_goes_as_its_hash_and_its_bytes() {
+        let mut bytes = Vec::new();
+        let file = ToViewer::File {
+            sha1: [5; 20],
+            data: vec![9],
+        };
+        file.write(&mut bytes).unwrap();
+        assert_eq!(bytes[..6], [0, 0, 0, 22, FILE, 5]);
+        assert_eq!(bytes.len(), 26);
+    }
+
+    #[test]
+    fn a_viewer_asks_for_files_in_short_frames() {
+        let want = ToBot::Want(vec![[1; 20]; MAX_WANTED]);
+        let mut bytes = Vec::new();
+        want.write(&mut bytes).unwrap();
+        assert!(bytes.len() <= MAX_REQUEST, "{}", bytes.len());
+        assert_eq!(ToBot::read(&mut bytes.as_slice()).unwrap(), want);
+        let long = u32::try_from(MAX_REQUEST + 1).unwrap().to_be_bytes();
+        let error = ToBot::read(&mut long.as_slice()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn bad_frames_are_errors() {
         // longer than a hello may be, said before it is read
         let long = u32::try_from(MAX_HELLO + 2).unwrap().to_be_bytes();
@@ -214,6 +293,8 @@ mod tests {
             &[0, 0, 0, 1, 77],
             &[0, 0, 0, 2, JSON, b'{'],
             &[0, 0, 0, 9, PAYLOAD, 1],
+            // a file too short to hold its hash
+            &[0, 0, 0, 2, FILE, 1],
         ] {
             assert!(ToViewer::read(&mut &*bad).is_err(), "{bad:?}");
         }

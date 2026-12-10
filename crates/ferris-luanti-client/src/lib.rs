@@ -296,6 +296,7 @@ impl Viewer {
                 };
                 return;
             }
+            ToViewer::Media(_) | ToViewer::File { .. } => return,
             ToViewer::Activity(text) => {
                 keep(&mut self.watched.activity, &text);
                 return;
