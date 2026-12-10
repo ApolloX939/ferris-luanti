@@ -12,9 +12,10 @@ use eframe::egui::Context;
 use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
-use ferris_luanti::screenshot::{self, Light, Scene, View};
+use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
 use ferris_luanti::session::{Event, Mirror, SessionError};
 use ferris_luanti::viewer::link::ToViewer;
+use ferris_luanti_render::image::Image;
 
 use crate::media::Pictures;
 
@@ -51,6 +52,16 @@ pub(crate) fn follow(
 enum News {
     Frame(ToViewer),
     Pictures(Option<Pictures>),
+    Window(Window),
+}
+
+/// What the player's screen is drawn to fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Window {
+    /// In pixels.
+    pub(crate) size: [u32; 2],
+    /// How many pixels a point of the window is.
+    pub(crate) scale: f32,
 }
 
 /// A scene, and what its textures are made from.
@@ -58,6 +69,9 @@ enum News {
 pub(crate) struct Built {
     pub(crate) scene: Scene,
     pub(crate) pictures: Pictures,
+    /// What lies over it, see-through where the player's screen has nothing,
+    /// once the window's size is known.
+    pub(crate) screen: Option<Image>,
 }
 
 /// The thread that builds the scenes of one copy. Dropping it ends it.
@@ -86,6 +100,10 @@ impl Builder {
         let _ = self.news.send(News::Pictures(pictures.cloned()));
     }
 
+    pub(crate) fn fit(&self, window: Window) {
+        let _ = self.news.send(News::Window(window));
+    }
+
     /// The latest scene since the last call, if there is one.
     pub(crate) fn latest(&self) -> Option<Built> {
         self.built.try_iter().last()
@@ -100,6 +118,7 @@ fn build(
     ctx: &Context,
 ) {
     let mut pictures: Option<Pictures> = None;
+    let mut window: Option<Window> = None;
     let mut changed = false;
     let mut last: Option<Instant> = None;
     loop {
@@ -125,6 +144,7 @@ fn build(
                             let _ = follow(&mut copy, &frame, started.elapsed());
                         }
                         News::Pictures(new) => pictures = new,
+                        News::Window(new) => window = Some(new),
                     }
                     changed = true;
                 }
@@ -152,10 +172,32 @@ fn build(
         let Ok(scene) = scene else {
             continue;
         };
+        let screen = window.and_then(|Window { size, scale }| {
+            if size.contains(&0) {
+                return None;
+            }
+            let mut image = Image::new(size[0], size[1], [0; 4]);
+            let how = Screen {
+                view: View::FirstPerson,
+                light: Light::Server,
+                hud: true,
+                scale,
+            };
+            let drawn = screenshot::screen(
+                &mut image,
+                copy.session(),
+                started.elapsed(),
+                &mut media,
+                &scene.camera,
+                &how,
+            );
+            drawn.is_ok().then_some(image)
+        });
         last = Some(Instant::now());
         let built = Built {
             scene,
             pictures: pictures.clone(),
+            screen,
         };
         if to.send(built).is_err() {
             return;
