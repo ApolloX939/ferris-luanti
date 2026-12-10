@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use ferris_luanti_proto::formspec::{
     Element, FieldKind, Formspec, ListLocation, Placed, Pos, Size, TableColumn, TooltipTarget,
+    unescape,
 };
 use ferris_luanti_proto::hud::HudElement;
 use ferris_luanti_proto::inventory::ItemStack;
+use ferris_luanti_proto::object::ObjectProperties;
 use ferris_luanti_proto::text::translate_without_catalog;
 use ferris_luanti_proto::wire::V3f;
 
@@ -22,6 +24,7 @@ use super::{Context, Resources, Screen, font, rich};
 use crate::camera::Camera;
 use crate::color;
 use crate::image::{Image, Rgba};
+use crate::picture;
 use crate::scene::{self, Item};
 use style::{Style, Styles, kind_of};
 use text::TableLook;
@@ -52,6 +55,14 @@ const CURRENT_TAB: Rgba = [100, 100, 100, 255];
 
 /// How far a scrollbar goes, unless the form says otherwise.
 const SCROLL_END: f32 = 1000.0;
+
+/// How far a scroll container moves for one step of its scrollbar, in slots,
+/// unless it says otherwise.
+const SCROLL_STEP: f32 = 0.1;
+
+/// How far away a model is seen from, in its own sizes: far enough that it is
+/// nearly straight on.
+const MODEL_DISTANCE: f32 = 1000.0;
 
 /// A form has none of the elements a server puts on the screen.
 static NO_ELEMENTS: BTreeMap<u32, HudElement> = BTreeMap::new();
@@ -185,17 +196,19 @@ pub fn draw<'r, 'i>(
         columns: Vec::new(),
         table_look: TableLook::default(),
     };
+    // what is in a scroll container is where its scrollbar has it
+    let placed = scrolled(&layout.items, &spec.elements);
     // list colors have no place, so they are not in the layout
     for element in &spec.elements {
         painting.settings(element);
     }
-    for item in &layout.items {
+    for item in &placed {
         painting.background(item, size);
     }
-    for item in &layout.items {
-        painting.element(item);
+    for group in placed.chunk_by(|a, b| a.clip == b.clip) {
+        painting.group(group);
     }
-    painting.tooltips(&spec.elements, &layout.items);
+    painting.tooltips(&spec.elements, &placed);
     let tips = painting.tips;
     Some(Drawn {
         image,
@@ -259,6 +272,106 @@ impl Painting<'_, '_, '_> {
             _ => return,
         };
         self.picture(texture, middle.as_deref(), area);
+    }
+
+    /// Draws elements that are cut to the same part of the window.
+    fn group(&mut self, group: &[Placed<'_>]) {
+        let Some((pos, size)) = group.first().and_then(|item| item.clip) else {
+            for item in group {
+                self.element(item);
+            }
+            return;
+        };
+        let clip = self.area(pos, size);
+        let (width, height) = (self.context.image.width(), self.context.image.height());
+        // drawn apart, and then only what is inside put on the window
+        let window = std::mem::replace(self.context.image, Image::new(width, height, [0; 4]));
+        let tips = self.tips.len();
+        for item in group {
+            self.element(item);
+        }
+        let layer = std::mem::replace(self.context.image, window);
+        layer::blit(self.context.image, &layer, clip, clip, [255; 4], None);
+        let inside = self.tips.split_off(tips);
+        self.tips.extend(inside.into_iter().filter_map(|mut tip| {
+            tip.area = within(tip.area, clip)?;
+            Some(tip)
+        }));
+    }
+
+    /// A model of the server's media, turned and as large as fits.
+    fn model(&mut self, mesh: &str, textures: &[String], turned: Option<Pos>, area: Rect) {
+        let turned = turned.unwrap_or_default();
+        let properties = ObjectProperties {
+            visual: "mesh".to_string(),
+            mesh: mesh.to_string(),
+            textures: textures.iter().map(|name| unescape(name)).collect(),
+            ..ObjectProperties::default()
+        };
+        let bones = BTreeMap::new();
+        let object = scene::Object {
+            position: V3f::default(),
+            velocity: V3f::default(),
+            rotation: V3f {
+                x: turned.x,
+                y: turned.y,
+                z: 0.0,
+            },
+            is_player: false,
+            properties: &properties,
+            texture_modifier: "",
+            playing: &[],
+            bones: &bones,
+            sprite: None,
+            attached: None,
+            hidden: false,
+        };
+        let res = &mut *self.context.res;
+        let seen = scene::of_world(
+            &[],
+            &[object],
+            &Camera::at(V3f::default()),
+            |id| (res.definition)(id),
+            &mut *res.items,
+            &mut *res.media,
+            scene::Light::Full,
+        );
+        let corners = || {
+            seen.faces
+                .iter()
+                .flat_map(|face| face.corners.iter())
+                .map(|corner| [corner.position.x, corner.position.y, corner.position.z])
+        };
+        let Some(first) = corners().next() else {
+            return;
+        };
+        let (low, high) = corners().fold((first, first), |(low, high), at| {
+            (
+                std::array::from_fn(|i| low[i].min(at[i])),
+                std::array::from_fn(|i| high[i].max(at[i])),
+            )
+        });
+        let middle: [f32; 3] = std::array::from_fn(|i| (low[i] + high[i]) / 2.0);
+        let (w, h) = (area.width().max(1) as u32, area.height().max(1) as u32);
+        let aspect = w as f32 / h as f32;
+        // half the height that has to be seen, with a little room
+        let half = ((high[1] - low[1]) / 2.0)
+            .max((high[0] - low[0]) / 2.0 / aspect)
+            .max(f32::EPSILON)
+            * 1.05;
+        let far = half * MODEL_DISTANCE;
+        let mut camera = Camera::at(V3f {
+            x: middle[0],
+            y: middle[1],
+            z: middle[2] - far,
+        });
+        // as for item icons, undoing what a narrow picture adds
+        let widening = (1.6 / aspect).sqrt().clamp(1.0, 1.4);
+        camera.fov = (2.0 * (half / far).atan() / widening).to_degrees();
+        let media = &mut *self.context.res.media;
+        let picture = picture::take(&seen, &camera, w, h, [0; 4], |name| media(name));
+        let whole = Rect::new(0, 0, w as i32, h as i32);
+        layer::blit(self.context.image, &picture, whole, area, [255; 4], None);
     }
 
     fn element(&mut self, item: &Placed<'_>) {
@@ -418,6 +531,16 @@ impl Painting<'_, '_, '_> {
             Element::Hypertext { text, .. } => {
                 if let Some(area) = area {
                     self.hypertext(text, area);
+                }
+            }
+            Element::Model {
+                mesh,
+                textures,
+                rotation,
+                ..
+            } => {
+                if let Some(area) = area {
+                    self.model(mesh, textures, *rotation, area);
                 }
             }
             Element::Box { color, .. } => {
@@ -839,6 +962,76 @@ impl Painting<'_, '_, '_> {
     }
 }
 
+/// The value each scrollbar starts with, by its name.
+fn scrollbars<'a>(elements: &'a [Element], found: &mut HashMap<&'a str, i32>) {
+    for element in elements {
+        match element {
+            Element::Scrollbar { name, value, .. } => {
+                found.insert(name, *value);
+            }
+            Element::Container { elements, .. } | Element::ScrollContainer { elements, .. } => {
+                scrollbars(elements, found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `items` with what is in a scroll container moved as far as it is scrolled.
+fn scrolled<'a>(items: &[Placed<'a>], elements: &[Element]) -> Vec<Placed<'a>> {
+    let mut values = HashMap::new();
+    scrollbars(elements, &mut values);
+    // each container, by the part of the window it cuts to
+    let mut moved = Vec::new();
+    for item in items {
+        if let Element::ScrollContainer {
+            scrollbar,
+            orientation,
+            factor,
+            ..
+        } = item.element
+            && let (Some(pos), Some(size)) = (item.pos, item.size)
+        {
+            let value = values.get(scrollbar.as_str()).copied().unwrap_or(0);
+            let by = value as f32 * factor.unwrap_or(SCROLL_STEP);
+            let by = if orientation == "horizontal" {
+                Pos { x: by, y: 0.0 }
+            } else {
+                Pos { x: 0.0, y: by }
+            };
+            moved.push(((pos, size), by));
+        }
+    }
+    items
+        .iter()
+        .map(|item| {
+            let mut item = item.clone();
+            let by = moved
+                .iter()
+                .find(|(clip, _)| Some(*clip) == item.clip)
+                .map(|(_, by)| *by);
+            if let (Some(pos), Some(by)) = (item.pos, by) {
+                item.pos = Some(Pos {
+                    x: pos.x - by.x,
+                    y: pos.y - by.y,
+                });
+            }
+            item
+        })
+        .collect()
+}
+
+/// The part of a tip's area inside `clip`, if any is.
+fn within([x0, y0, x1, y1]: [i32; 4], clip: Rect) -> Option<[i32; 4]> {
+    let part = [
+        x0.max(clip.x0),
+        y0.max(clip.y0),
+        x1.min(clip.x1),
+        y1.min(clip.y1),
+    ];
+    (part[0] < part[2] && part[1] < part[3]).then_some(part)
+}
+
 /// A box's color, which is see-through unless the text says otherwise.
 fn boxed(text: &str) -> Option<Rgba> {
     let [r, g, b, a] = color::parse(text)?;
@@ -917,6 +1110,16 @@ mod tests {
                 let mut image = Image::new(1, 2, RED);
                 image.set_pixel(0, 1, GREEN);
                 image
+            }
+            // a square facing the viewer
+            "square.obj" => {
+                return Some(
+                    b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\n\
+                      vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+                      vn 0 0 -1\n\
+                      f 1/1/1 4/4/1 3/3/1 2/2/1\n"
+                        .to_vec(),
+                );
             }
             _ => return None,
         };
@@ -1243,6 +1446,38 @@ mod tests {
         // nothing of the tags is written after it
         assert!(!has(&form, [14, 0, 80, 8], RED));
         assert!(has(&form, [0, 8, 6, 14], GREEN));
+    }
+
+    #[test]
+    fn what_is_in_a_scroll_container_is_moved_and_cut_to_it() {
+        // scrolled down by 10 steps of a tenth of a slot
+        let form = on_black(
+            "scroll_container[0,0;2,1;bar;vertical]\
+             image[0,1;1,1;red.png]image[1,0;1,1;green.png]image_button[1,1;1,1;green.png;b;]\
+             tooltip[b;Moved]scroll_container_end[]\
+             scrollbar[3,0;0.5,2;vertical;bar;10]",
+        );
+        let at = |x, y| form.image.pixel(x, y).unwrap();
+        // the red has come up into view, and the first green has left
+        assert_eq!(at(10, 10), RED);
+        assert_eq!(at(30, 10), GREEN);
+        // nothing below the container
+        assert_eq!(at(10, 30), [0, 0, 0, 255]);
+        assert_eq!(form.tips[0].area, [20, 0, 40, 20]);
+    }
+
+    #[test]
+    fn a_model_is_shown_as_large_as_fits() {
+        let form = on_black("model[0,0;2,2;m;square.obj;red.png]");
+        // shaded by the side it is seen from, as in the world
+        let reddish = |x, y| {
+            let [r, g, b, _] = form.image.pixel(x, y).unwrap();
+            r > 150 && g == 0 && b == 0
+        };
+        assert!(reddish(20, 20));
+        // nearly to the edges
+        assert!(reddish(4, 20));
+        assert_eq!(form.image.pixel(60, 20), Some([0, 0, 0, 255]));
     }
 
     #[test]
