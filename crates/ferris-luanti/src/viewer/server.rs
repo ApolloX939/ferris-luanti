@@ -419,6 +419,14 @@ impl<A: AuthProvider> Watcher<A> for Watch {
         let Some(mut hub) = self.hub() else {
             return;
         };
+        // a client watched after its join never says it became ready
+        if hub.status == Status::Connecting && session.state() == State::Ready {
+            hub.set_status(if session.player().hp() == Some(0) {
+                Status::Died
+            } else {
+                Status::Playing
+            });
+        }
         let here = player(session);
         if here != hub.player {
             if let Some(here) = &here {
@@ -598,6 +606,32 @@ mod tests {
         copy(&mut viewer);
         Watcher::<NoLogin>::ended(&mut watch);
         assert_eq!(next(&mut viewer), ToViewer::Status(Status::Closed));
+    }
+
+    #[test]
+    fn a_bot_that_had_joined_before_it_was_watched_is_playing() {
+        let viewers = listen();
+        let mut watch = viewers.watcher();
+        let mut bot = bot();
+        // everything a join waits for
+        for message in [
+            ToClient::ItemDef {
+                data: vec![0, 0, 0, 0, 0],
+            },
+            ToClient::NodeDef {
+                data: vec![1, 0, 0, 0, 0, 0, 0],
+            },
+            ToClient::AnnounceMedia {
+                files: Vec::new(),
+                remote_servers: String::new(),
+            },
+        ] {
+            bot.apply(message, NOW).unwrap();
+        }
+        let mut viewer = viewer(&viewers);
+        look(&mut watch, &bot);
+        assert_eq!(next(&mut viewer), ToViewer::Status(Status::Playing));
+        copy(&mut viewer);
     }
 
     #[test]
