@@ -6,14 +6,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Placed};
+use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Placed, Pos, Size};
 use ferris_luanti_proto::hud::HudElement;
 use ferris_luanti_proto::inventory::ItemStack;
 use ferris_luanti_proto::text::translate_without_catalog;
 use ferris_luanti_proto::wire::V3f;
 
-use super::layer::{self, Rect};
-use super::{Context, Resources, Screen};
+use super::layer::{self, Look, Rect};
+use super::{Context, Resources, Screen, font, rich};
 use crate::camera::Camera;
 use crate::color;
 use crate::image::{Image, Rgba};
@@ -26,6 +26,9 @@ const MAX_SIDE: f32 = 4096.0;
 const BACKGROUND: Rgba = [0, 0, 0, 140];
 const FULL_SCREEN: Rgba = [0, 0, 0, 180];
 const SLOT: Rgba = [128, 128, 128, 255];
+
+/// Half the height of a button in the old coordinates, in slots.
+const OLD_BUTTON: f32 = 15.0 / 13.0 * 0.35;
 
 /// A form has none of the elements a server puts on the screen.
 static NO_ELEMENTS: BTreeMap<u32, HudElement> = BTreeMap::new();
@@ -51,10 +54,11 @@ pub struct Tip {
 }
 
 /// How slots look, which a form may change.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Slots {
     color: Rgba,
     border: Option<Rgba>,
+    image: Option<String>,
 }
 
 /// A form being drawn.
@@ -147,12 +151,16 @@ pub fn draw<'r, 'i>(
         slots: Slots {
             color: SLOT,
             border: None,
+            image: None,
         },
         tips: Vec::new(),
     };
     // list colors have no place, so they are not in the layout
     for element in &spec.elements {
         painting.settings(element);
+    }
+    for item in &layout.items {
+        painting.background(item, size);
     }
     for item in &layout.items {
         painting.element(item);
@@ -170,53 +178,289 @@ impl Painting<'_, '_, '_> {
         (units * self.slot).round() as i32
     }
 
+    /// The pixels from `pos` that are `size` large.
+    fn area(&self, pos: Pos, size: Size) -> Rect {
+        let (x, y) = (self.pixels(pos.x), self.pixels(pos.y));
+        Rect::new(x, y, self.pixels(size.w), self.pixels(size.h))
+    }
+
     /// Takes in what changes how things look and has no place itself.
     fn settings(&mut self, element: &Element) {
-        if let Element::ListColors { slot, border, .. } = element {
-            self.slots.color = color::parse(slot).unwrap_or(self.slots.color);
-            self.slots.border = border.as_deref().and_then(color::parse);
+        match element {
+            Element::ListColors { slot, border, .. } => {
+                self.slots.color = color::parse(slot).unwrap_or(self.slots.color);
+                self.slots.border = border.as_deref().and_then(color::parse);
+            }
+            Element::ListImages { slot, .. } => {
+                self.slots.image = slot.clone().filter(|name| !name.is_empty());
+            }
+            _ => {}
         }
     }
 
+    /// A background, which goes behind everything else. `form` is the size of
+    /// the window.
+    fn background(&mut self, item: &Placed<'_>, form: Size) {
+        let Element::Background {
+            pos,
+            texture,
+            auto_clip,
+            middle,
+            ..
+        } = item.element
+        else {
+            return;
+        };
+        let area = match (item.pos, item.size) {
+            (Some(at), Some(size)) => self.area(at, size),
+            // with the old coordinates, how far past the form is in pixels
+            _ if *auto_clip => {
+                let (x, y) = (pos.x as i32, pos.y as i32);
+                Rect {
+                    x0: -x,
+                    y0: -y,
+                    x1: self.pixels(form.w) + x,
+                    y1: self.pixels(form.h) + y,
+                }
+            }
+            _ => return,
+        };
+        self.picture(texture, middle.as_deref(), area);
+    }
+
     fn element(&mut self, item: &Placed<'_>) {
-        if let (
+        let Some(pos) = item.pos else {
+            return;
+        };
+        let area = item.size.map(|size| self.area(pos, size));
+        match item.element {
             Element::List {
                 location,
                 name,
                 size,
                 start,
                 ..
+            } => self.list(location, name, pos, *size, *start),
+            Element::Image {
+                texture, middle, ..
+            } => {
+                // an image without a size is as large as its texture
+                let area = area.or_else(|| {
+                    let texture = self.context.texture(texture)?;
+                    let (w, h) = (texture.width() as i32, texture.height() as i32);
+                    Some(Rect::new(self.pixels(pos.x), self.pixels(pos.y), w, h))
+                });
+                if let Some(area) = area {
+                    self.picture(texture, middle.as_deref(), area);
+                }
+            }
+            Element::AnimatedImage {
+                texture,
+                frames,
+                frame_start,
+                ..
+            } => {
+                if let Some(area) = area {
+                    self.frame(texture, *frames, *frame_start, area);
+                }
+            }
+            Element::ItemImage { item, .. } => {
+                if let Some(area) = area {
+                    self.item(item, area);
+                }
+            }
+            Element::Box { color, .. } => {
+                if let Some(area) = area
+                    && let Some(color) = boxed(color)
+                {
+                    layer::fill(self.context.image, area, color);
+                }
+            }
+            Element::Label { text, size, .. } => match (size, area) {
+                (Some(_), Some(area)) => self.paragraph(text, area),
+                _ => self.label(text, pos),
             },
-            Some(pos),
-        ) = (item.element, item.pos)
-        {
-            let Some(items) = (self.lists)(location, name) else {
-                return;
-            };
-            // from one slot to the next
-            let (across, down) = if self.real {
-                (1.25, 1.25)
-            } else {
-                (1.25, 15.0 / 13.0)
-            };
-            let (columns, rows) = (size.w.max(0.0) as usize, size.h.max(0.0) as usize);
-            for (i, stack) in items
-                .iter()
-                .skip(*start)
-                .take(columns.saturating_mul(rows))
-                .enumerate()
-            {
-                let x = pos.x + (i % columns) as f32 * across;
-                let y = pos.y + (i / columns) as f32 * down;
-                let side = self.pixels(1.0);
-                let rect = Rect::new(self.pixels(x), self.pixels(y), side, side);
-                self.slot(stack, rect);
+            Element::VertLabel { text, .. } => {
+                let letters: Vec<String> = translate_without_catalog(text)
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .map(String::from)
+                    .collect();
+                let x = self.pixels(pos.x + 0.5) - self.look().scale as i32 * 3;
+                let y = self.pixels(pos.y);
+                self.write(&letters.join("\n"), [x, y]);
+            }
+            _ => {}
+        }
+    }
+
+    /// A texture over `to`: stretched, or with `middle` only its middle
+    /// stretched and its corners as they are.
+    fn picture(&mut self, name: &str, middle: Option<&str>, to: Rect) {
+        let Some(texture) = self.context.texture(name).cloned() else {
+            return;
+        };
+        let (w, h) = (texture.width() as i32, texture.height() as i32);
+        let whole = Rect::new(0, 0, w, h);
+        let middle = middle.and_then(|middle| sliced(middle, w, h));
+        let Some(middle) = middle else {
+            layer::blit(self.context.image, &texture, whole, to, [255; 4], None);
+            return;
+        };
+        let inner = Rect {
+            x0: to.x0 + middle.x0,
+            y0: to.y0 + middle.y0,
+            x1: to.x1 - (w - middle.x1),
+            y1: to.y1 - (h - middle.y1),
+        };
+        let columns = |outer: Rect, inner: Rect| {
+            [
+                (outer.x0, inner.x0),
+                (inner.x0, inner.x1),
+                (inner.x1, outer.x1),
+            ]
+        };
+        let rows = |outer: Rect, inner: Rect| {
+            [
+                (outer.y0, inner.y0),
+                (inner.y0, inner.y1),
+                (inner.y1, outer.y1),
+            ]
+        };
+        for ((sy0, sy1), (ty0, ty1)) in rows(whole, middle).into_iter().zip(rows(to, inner)) {
+            let parts = columns(whole, middle).into_iter().zip(columns(to, inner));
+            for ((sx0, sx1), (tx0, tx1)) in parts {
+                let source = Rect {
+                    x0: sx0,
+                    y0: sy0,
+                    x1: sx1,
+                    y1: sy1,
+                };
+                let target = Rect {
+                    x0: tx0,
+                    y0: ty0,
+                    x1: tx1,
+                    y1: ty1,
+                };
+                layer::blit(self.context.image, &texture, source, target, [255; 4], None);
             }
         }
     }
 
+    /// One frame of a texture that has them one above another, counted
+    /// from 1.
+    fn frame(&mut self, name: &str, frames: u32, frame: u32, to: Rect) {
+        let Some(texture) = self.context.texture(name).cloned() else {
+            return;
+        };
+        let frames = frames.max(1);
+        let (w, h) = (texture.width() as i32, (texture.height() / frames) as i32);
+        let which = (frame.max(1) - 1) % frames;
+        let source = Rect::new(0, which as i32 * h, w, h);
+        layer::blit(self.context.image, &texture, source, to, [255; 4], None);
+    }
+
+    /// An item, written as an item string, as large as fits in `area`.
+    fn item(&mut self, text: &str, area: Rect) {
+        let mut words = text.split_whitespace();
+        let Some(name) = words.next() else {
+            return;
+        };
+        let mut stack = ItemStack::empty();
+        stack.name = name.to_string();
+        stack.count = words.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+        let side = area.width().min(area.height());
+        let (x, y) = (
+            area.x0 + (area.width() - side) / 2,
+            area.y0 + (area.height() - side) / 2,
+        );
+        self.context.item(&stack, Rect::new(x, y, side, side));
+    }
+
+    /// How the form's text looks. Luanti's font is 16 pixels high on a slot
+    /// of about 53.
+    fn look(&self) -> Look {
+        Look {
+            color: [255; 4],
+            scale: ((self.slot / 26.0).round() as u32).max(1),
+            bold: false,
+            italic: false,
+        }
+    }
+
+    /// Writes lines of text from `at`, one under another.
+    fn write(&mut self, text: &str, at: [i32; 2]) {
+        let look = self.look();
+        let down = (font::CELL[1] * look.scale) as i32;
+        for (i, line) in rich::lines(text, look.color).iter().enumerate() {
+            let at = [at[0], at[1] + i as i32 * down];
+            rich::draw(self.context.image, line, at, look);
+        }
+    }
+
+    /// A label without a size: each line around its height, half a slot (two
+    /// fifths in the old coordinates) below the one before.
+    fn label(&mut self, text: &str, pos: Pos) {
+        let look = self.look();
+        let half_height = (font::CELL[1] * look.scale) as i32 / 2;
+        // the layout says where the row of the first line starts
+        let (middle, step) = if self.real {
+            (pos.y + 0.5, 0.5)
+        } else {
+            (pos.y + OLD_BUTTON, 15.0 / 13.0 * 0.4)
+        };
+        for (i, line) in rich::lines(text, look.color).iter().enumerate() {
+            let at = [
+                self.pixels(pos.x),
+                self.pixels(middle + i as f32 * step) - half_height,
+            ];
+            rich::draw(self.context.image, line, at, look);
+        }
+    }
+
+    /// A label with a size: its text broken to fit it.
+    fn paragraph(&mut self, text: &str, area: Rect) {
+        let look = self.look();
+        let across = (area.width() / (font::CELL[0] * look.scale) as i32).max(1) as usize;
+        let down = (font::CELL[1] * look.scale) as i32;
+        let mut y = area.y0;
+        for line in rich::lines(text, look.color) {
+            for part in rich::wrap(&line, across) {
+                if y + down > area.y1 {
+                    return;
+                }
+                rich::draw(self.context.image, part, [area.x0, y], look);
+                y += down;
+            }
+        }
+    }
+
+    fn list(&mut self, location: &ListLocation, name: &str, pos: Pos, size: Size, start: usize) {
+        let Some(items) = (self.lists)(location, name) else {
+            return;
+        };
+        // from one slot to the next
+        let (across, down) = if self.real {
+            (1.25, 1.25)
+        } else {
+            (1.25, 15.0 / 13.0)
+        };
+        let (columns, rows) = (size.w.max(0.0) as usize, size.h.max(0.0) as usize);
+        let shown = items.iter().skip(start).take(columns.saturating_mul(rows));
+        for (i, stack) in shown.enumerate() {
+            let x = pos.x + (i % columns) as f32 * across;
+            let y = pos.y + (i / columns) as f32 * down;
+            let side = self.pixels(1.0);
+            let rect = Rect::new(self.pixels(x), self.pixels(y), side, side);
+            self.slot(stack, rect);
+        }
+    }
+
     fn slot(&mut self, stack: &ItemStack, rect: Rect) {
-        layer::fill(self.context.image, rect, self.slots.color);
+        match self.slots.image.clone() {
+            Some(image) => self.picture(&image, None, rect),
+            None => layer::fill(self.context.image, rect, self.slots.color),
+        }
         if let Some(color) = self.slots.border {
             let (x0, y0, x1, y1) = (rect.x0 - 1, rect.y0 - 1, rect.x1, rect.y1);
             for (from, to) in [
@@ -238,6 +482,35 @@ impl Painting<'_, '_, '_> {
             text,
         });
     }
+}
+
+/// A box's color, which is see-through unless the text says otherwise.
+fn boxed(text: &str) -> Option<Rgba> {
+    let [r, g, b, a] = color::parse(text)?;
+    let said = match text.strip_prefix('#') {
+        Some(digits) => digits.len() == 4 || digits.len() == 8,
+        None => text.contains('#'),
+    };
+    Some([r, g, b, if said { a } else { 0x8C }])
+}
+
+/// The middle of a nine-part picture of `w` by `h` pixels, as `x`, `x,y` or
+/// `x0,y0,x1,y1`; a far side of 0 or less counts from that side.
+fn sliced(text: &str, w: i32, h: i32) -> Option<Rect> {
+    let numbers: Vec<i32> = text
+        .split(',')
+        .map(|part| part.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let [x0, y0, x1, y1] = match numbers[..] {
+        [x] => [x, x, -x, -x],
+        [x, y] => [x, y, -x, -y],
+        [x0, y0, x1, y1] => [x0, y0, x1, y1],
+        _ => return None,
+    };
+    let far = |at: i32, side: i32| if at <= 0 { side.saturating_add(at) } else { at };
+    let (x1, y1) = (far(x1, w), far(y1, h));
+    let fits = 0 <= x0 && x0 <= x1 && x1 <= w && 0 <= y0 && y0 <= y1 && y1 <= h;
+    fits.then_some(Rect { x0, y0, x1, y1 })
 }
 
 /// An item's description, name and number.
@@ -271,8 +544,27 @@ mod tests {
 
     const RED: Rgba = [255, 0, 0, 255];
 
+    const GREEN: Rgba = [0, 255, 0, 255];
+
     fn media(name: &str) -> Option<Vec<u8>> {
-        (name == "red.png").then(|| Image::new(2, 2, RED).to_png())
+        let image = match name {
+            "red.png" => Image::new(2, 2, RED),
+            "green.png" => Image::new(2, 2, GREEN),
+            // a red edge a pixel wide around green
+            "framed.png" => {
+                let mut image = Image::new(3, 3, RED);
+                image.set_pixel(1, 1, GREEN);
+                image
+            }
+            // two frames: red above green
+            "strip.png" => {
+                let mut image = Image::new(1, 2, RED);
+                image.set_pixel(0, 1, GREEN);
+                image
+            }
+            _ => return None,
+        };
+        Some(image.to_png())
     }
 
     fn items(name: &str) -> Option<Item> {
@@ -376,6 +668,79 @@ mod tests {
             &[ItemStack::empty()],
         );
         assert_eq!(form.image.pixel(5, 5), Some([0, 0, 0, 255]));
+    }
+
+    /// A form of 4 by 2 on black, with `elements`.
+    fn on_black(elements: &str) -> Drawn {
+        let spec = format!("formspec_version[4]size[4,2]bgcolor[#000000ff]{elements}");
+        drawn(&spec, &[])
+    }
+
+    #[test]
+    fn images_are_stretched_to_their_size() {
+        let form = on_black("image[1,0;2,1;red.png]animated_image[0,1;1,1;a;strip.png;2;0;2]");
+        let at = |x, y| form.image.pixel(x, y).unwrap();
+        assert_eq!(at(21, 1), RED);
+        assert_eq!(at(58, 18), RED);
+        assert_eq!(at(61, 10), [0, 0, 0, 255]);
+        // the second frame of the strip
+        assert_eq!(at(10, 30), GREEN);
+    }
+
+    #[test]
+    fn a_nine_part_picture_keeps_its_edge_as_it_is() {
+        let form = on_black("image[0,0;2,2;framed.png;1]");
+        let at = |x, y| form.image.pixel(x, y).unwrap();
+        assert_eq!((at(0, 0), at(0, 20), at(39, 39)), (RED, RED, RED));
+        assert_eq!((at(1, 1), at(20, 20), at(38, 38)), (GREEN, GREEN, GREEN));
+    }
+
+    #[test]
+    fn backgrounds_are_behind_everything_wherever_they_are_listed() {
+        let form = on_black("image[0,0;1,1;red.png]background[0,0;4,2;green.png]");
+        assert_eq!(form.image.pixel(10, 10), Some(RED));
+        assert_eq!(form.image.pixel(50, 10), Some(GREEN));
+        // filling the form, however large the element says it is
+        let form = on_black("background9[0,0;0,0;framed.png;true;1]");
+        assert_eq!(form.image.pixel(0, 0), Some(RED));
+        assert_eq!(form.image.pixel(40, 20), Some(GREEN));
+    }
+
+    #[test]
+    fn a_box_is_see_through_unless_it_says_how_solid() {
+        let form = on_black("box[0,0;1,1;#ff0000]box[1,0;1,1;#ff0000ff]box[2,0;1,1;red]");
+        assert_eq!(form.image.pixel(10, 10), Some([140, 0, 0, 255]));
+        assert_eq!(form.image.pixel(30, 10), Some(RED));
+        assert_eq!(form.image.pixel(50, 10), Some([140, 0, 0, 255]));
+    }
+
+    #[test]
+    fn labels_are_written_around_their_height() {
+        let form = on_black("label[0,1;II]vertlabel[3,0;II]");
+        let white = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            (y0..y1).any(|y| (x0..x1).any(|x| form.image.pixel(x, y) == Some([255; 4])))
+        };
+        // across the middle of the row at 20, and nowhere far from it
+        assert!(white(0, 16, 20, 24));
+        assert!(!white(0, 0, 40, 14));
+        assert!(!white(0, 27, 40, 40));
+        // one letter under another
+        assert!(white(50, 0, 70, 8));
+        assert!(white(50, 9, 70, 18));
+    }
+
+    #[test]
+    fn an_item_can_be_shown_on_its_own() {
+        let form = on_black("item_image[1,0;1,1;mod:thing]");
+        assert_eq!(form.image.pixel(30, 10), Some(RED));
+    }
+
+    #[test]
+    fn slots_can_have_a_picture_behind_them() {
+        let spec = "formspec_version[4]size[4,2]listimages[green.png;]\
+                    list[current_player;main;0,0;1,1;]";
+        let form = drawn(spec, &[ItemStack::empty()]);
+        assert_eq!(form.image.pixel(10, 10), Some(GREEN));
     }
 
     #[test]
