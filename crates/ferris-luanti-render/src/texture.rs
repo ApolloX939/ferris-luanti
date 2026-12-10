@@ -22,6 +22,12 @@ pub fn make(name: &str, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Optio
     Maker { media, work: 0 }.whole(name, 0)
 }
 
+/// The images Luanti's client has of its own, which servers name without
+/// sending: only the empty one is asked for in practice.
+fn built_in(name: &str) -> Option<Image> {
+    (name == "blank.png").then(|| Image::new(1, 1, [0; 4]))
+}
+
 /// What stands in for an image there is no file of.
 pub(crate) fn missing() -> Image {
     let mut image = Image::new(2, 2, [255, 0, 255, 255]);
@@ -60,6 +66,7 @@ impl Maker<'_> {
             } else if !part.is_empty() {
                 let top = (self.media)(part)
                     .and_then(|file| Image::from_png(&file).ok())
+                    .or_else(|| built_in(part))
                     .unwrap_or_else(missing);
                 self.over(&mut base, top);
             }
@@ -635,6 +642,12 @@ mod tests {
         for corner in [(0, 0), (35, 0), (0, 35), (35, 35)] {
             assert_eq!(cube.pixel(corner.0, corner.1), Some(CLEAR));
         }
+    }
+
+    #[test]
+    fn the_clients_own_blank_image_needs_no_file() {
+        assert_eq!(pixels("blank.png"), [CLEAR]);
+        assert_eq!(pixels("blank.png^dot.png"), [WHITE, CLEAR, CLEAR, CLEAR]);
     }
 
     #[test]
