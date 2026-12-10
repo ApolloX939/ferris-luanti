@@ -191,7 +191,7 @@ Watching is built first, and control later; the link between bot and viewer is d
 - Inv: the inventory screen the server sends, with as many columns as it has
 - Armor: only if the game or a mod has armor
 - Ender or void chest: only if there is one. View only, unless such a chest is open (test what Mineclonia allows)
-- Options: lighting as the server has it or full brightness everywhere; an X-ray mode, off by default (many servers ban it), drawing chosen nodes invisible or as outlines; connection settings: viewer to bot, and bot to Luanti server. The latter are read only, even for the viewer in control
+- Options: lighting as the server has it or full brightness everywhere; an X-ray mode, off by default (many servers ban it), leaving chosen nodes undrawn; connection settings: viewer to bot, and bot to Luanti server. The latter are read only, even for the viewer in control
 
 Knowing about armor and ender chests belongs to the viewer, not to the library.
 

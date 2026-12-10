@@ -28,7 +28,6 @@ impl Saved {
             match line.split_once('=') {
                 Some(("view", "third")) => saved.view = View::ThirdPerson,
                 Some(("light", "full")) => saved.light = Light::Full,
-                Some(("xray_style", "outline")) => saved.xray.outline = true,
                 Some(("xray_node", name)) => {
                     saved.xray.nodes.insert(name.to_string());
                 }
@@ -47,12 +46,7 @@ impl Saved {
             Light::Server => "server",
             Light::Full => "full",
         };
-        let style = if self.xray.outline {
-            "outline"
-        } else {
-            "hidden"
-        };
-        let mut text = format!("view={view}\nlight={light}\nxray_style={style}\n");
+        let mut text = format!("view={view}\nlight={light}\n");
         // a name with a line break in it could not be read back
         for name in self.xray.nodes.iter().filter(|name| !name.contains('\n')) {
             text.push_str(&format!("xray_node={name}\n"));

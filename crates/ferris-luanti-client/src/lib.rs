@@ -746,10 +746,6 @@ impl Viewer {
         }
         ui.label("The world is drawn at full brightness.");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut self.xray.outline, false, "Hidden");
-            ui.radio_value(&mut self.xray.outline, true, "Outlined");
-        });
-        ui.horizontal(|ui| {
             ui.label(format!("{} chosen", self.xray.nodes.len()));
             if ui.button("Clear").clicked() {
                 self.xray.nodes.clear();
@@ -941,7 +937,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use ferris_luanti::media_cache::sha1_of;
     use ferris_luanti::media_cache::{DirMediaCache, MediaCache};
-    use ferris_luanti::proto::content::CONTENT_UNKNOWN;
+    use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
     use ferris_luanti::proto::map::{MapBlock, Node};
     use ferris_luanti::proto::message::ToClient;
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
@@ -1492,38 +1488,46 @@ mod tests {
     }
 
     #[test]
-    fn x_ray_redraws_the_chosen_nodes_at_full_brightness() {
+    fn x_ray_leaves_out_the_chosen_nodes_at_full_brightness() {
         let folder = folder("xray");
         let mut viewer = placed(&folder);
+        let mut lone = MapBlock::filled(Node::new(CONTENT_AIR));
+        lone.set_node(V3s16 { x: 5, y: 5, z: 5 }, Node::new(CONTENT_UNKNOWN));
         let block = ToClient::BlockData {
             pos: V3s16 { x: 0, y: 0, z: 0 },
-            data: MapBlock::filled(Node::new(CONTENT_UNKNOWN)).encode_network(),
+            data: lone.encode_network(),
         };
         viewer.hear(ToViewer::Message(block.encode().unwrap()));
         // a node that is always defined
         viewer.xray.nodes.insert("unknown".into());
-        viewer.xray.outline = true;
-        let outlined = |viewer: &Viewer| {
-            viewer.built.as_ref().is_some_and(|built| {
-                let textures = &built.scene.mesh.textures;
-                textures.iter().any(|t| t.name == xray::OUTLINE)
-            })
+        // the node's sides and the cube's, and then only the cube's
+        let faces = |viewer: &Viewer| {
+            viewer
+                .built
+                .as_ref()
+                .map_or(0, |built| built.scene.mesh.faces.len())
         };
-        wait_for_screen(&mut viewer);
+        for _ in 0..500 {
+            viewer.take_screen();
+            if faces(&viewer) > 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         // chosen, but X-ray is off
-        assert!(!outlined(&viewer));
+        assert!(faces(&viewer) > 6);
         let mut harness = window(viewer);
         click(&mut harness, "Options");
         click(&mut harness, "X-ray mode (many servers ban it)");
         assert!(shows(&harness, "1 chosen"));
         for _ in 0..500 {
             harness.state_mut().take_screen();
-            if outlined(harness.state()) {
+            if faces(harness.state()) == 6 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(outlined(harness.state()));
+        assert_eq!(faces(harness.state()), 6);
         let told = harness.state().told.as_ref().unwrap();
         assert_eq!(told.light, Light::Full);
         click(&mut harness, "Clear");
@@ -1545,13 +1549,11 @@ mod tests {
         click(&mut harness, "Third person");
         click(&mut harness, "Full brightness");
         click(&mut harness, "X-ray mode (many servers ban it)");
-        click(&mut harness, "Outlined");
 
         let mut next = Viewer::default();
         next.keep_options_in(file.clone());
         assert_eq!(next.view, View::ThirdPerson);
         assert_eq!(next.light, Light::Full);
-        assert!(next.xray.outline);
         assert!(next.xray.nodes.contains("default:stone"));
         assert!(!next.xray_on);
 

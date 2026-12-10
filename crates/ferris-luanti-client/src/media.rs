@@ -8,8 +8,6 @@ use std::path::PathBuf;
 use ferris_luanti::media_cache::{DirMediaCache, MediaCache, sha1_of};
 use ferris_luanti::viewer::link::{MAX_WANTED, ToBot};
 
-use crate::xray;
-
 /// What a viewer draws with. Sounds and translations are not fetched.
 const DRAWABLE: [&str; 10] = [
     "png", "jpg", "jpeg", "tga", "bmp", "obj", "b3d", "gltf", "glb", "x",
@@ -70,12 +68,8 @@ impl Pictures {
         }
     }
 
-    /// The file of this name, if it is here. The X-ray's outline is the
-    /// viewer's own.
+    /// The file of this name, if it is here.
     pub(crate) fn get(&self, name: &str) -> Option<Vec<u8>> {
-        if name == xray::OUTLINE {
-            return Some(xray::outline());
-        }
         self.cache.get(self.files.get(name)?)
     }
 
