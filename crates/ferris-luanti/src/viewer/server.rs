@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
-use ferris_luanti_session::session::{AuthProvider, Event, Session, State};
+use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
-use super::link::{Hello, Status, ToBot, ToViewer, VERSION};
+use super::link::{Hello, Menu, Status, ToBot, ToViewer, VERSION};
 
 /// How long a connection may take to say its hello, and a viewer to take a
 /// frame.
@@ -81,6 +81,8 @@ struct Hub {
     activity: Option<String>,
     /// Where the bot was last said to be.
     player: Option<ToViewer>,
+    /// The form last said to be open.
+    form: Option<Menu>,
     /// Which watcher speaks for the bot; an older one is not listened to.
     watch: u64,
     greeting: usize,
@@ -195,6 +197,7 @@ impl Viewers {
         let mut watching = std::mem::take(&mut hub.watching);
         hub.waiting.append(&mut watching);
         hub.player = None;
+        hub.form = None;
         hub.set_status(Status::Connecting);
         Watch {
             shared: self.shared.clone(),
@@ -426,6 +429,19 @@ fn player<A: AuthProvider>(session: &Session<A>) -> Option<ToViewer> {
     })
 }
 
+/// The form a bot has open, as a viewer is told.
+fn menu<A: AuthProvider>(session: &Session<A>) -> Option<Menu> {
+    Some(match session.shown_form()? {
+        ShownForm::Server { formname, formspec } => Menu::Server {
+            formname: formname.clone(),
+            formspec: formspec.clone(),
+        },
+        ShownForm::Node { pos } => Menu::Node {
+            position: [pos.x, pos.y, pos.z],
+        },
+    })
+}
+
 /// The frames that give a viewer the state as it is, if there is one to
 /// give.
 fn copy<A: AuthProvider>(
@@ -459,6 +475,9 @@ fn copy<A: AuthProvider>(
     if let Some(player) = player(session) {
         bytes.extend(encode(&player));
     }
+    if let Some(form) = menu(session) {
+        bytes.extend(encode(&ToViewer::Form(Some(form))));
+    }
     Some(bytes)
 }
 
@@ -468,6 +487,7 @@ impl<A: AuthProvider> Watcher<A> for Watch {
             let mut watching = std::mem::take(&mut hub.watching);
             hub.waiting.append(&mut watching);
             hub.player = None;
+            hub.form = None;
         }
     }
 
@@ -527,6 +547,11 @@ impl<A: AuthProvider> Watcher<A> for Watch {
             }
             hub.player = here;
         }
+        let form = menu(session);
+        if form != hub.form {
+            hub.tell_watching(&ToViewer::Form(form.clone()));
+            hub.form = form;
+        }
         if !hub.waiting.is_empty()
             && let Some(bytes) = copy(session, self.server.as_deref(), now)
         {
@@ -558,7 +583,7 @@ mod tests {
     use ferris_luanti_session::session::{AuthError, Config, Mechanism, Mirror, NoLogin};
 
     use super::*;
-    use crate::viewer::link::{Status, ToBot, ToViewer};
+    use crate::viewer::link::{Menu, Status, ToBot, ToViewer};
     use crate::viewer::{Incoming, connect};
 
     const NOW: Duration = Duration::ZERO;
@@ -634,6 +659,7 @@ mod tests {
         loop {
             match next(viewer) {
                 ToViewer::Message(bytes) => messages.push(ToClient::decode(&bytes).unwrap()),
+                ToViewer::Form(_) => {}
                 ToViewer::Player { yaw, .. } => {
                     assert_eq!(yaw, 90.0);
                     return messages;
@@ -699,6 +725,39 @@ mod tests {
         assert_eq!(next(&mut second), ToViewer::Activity("walking".into()));
         look(&mut watch, &bot);
         copy(&mut second);
+    }
+
+    #[test]
+    fn viewers_are_told_which_form_is_open() {
+        let viewers = listen();
+        let mut watch = viewers.watcher(None);
+        let mut bot = bot();
+        let show = |bot: &mut Mirror, formspec: &str| {
+            let message = ToClient::ShowFormspec {
+                formname: "chest".into(),
+                formspec: formspec.into(),
+            };
+            bot.apply(message, NOW).unwrap();
+        };
+        let open = ToViewer::Form(Some(Menu::Server {
+            formname: "chest".into(),
+            formspec: "size[1,1]".into(),
+        }));
+        show(&mut bot, "size[1,1]");
+        // one who comes with a form already open hears of it with the copy
+        let mut viewer = viewer(&viewers);
+        look(&mut watch, &bot);
+        copy(&mut viewer);
+        assert_eq!(next(&mut viewer), open);
+        // once for each change
+        look(&mut watch, &bot);
+        show(&mut bot, "");
+        look(&mut watch, &bot);
+        look(&mut watch, &bot);
+        assert_eq!(next(&mut viewer), ToViewer::Form(None));
+        show(&mut bot, "size[1,1]");
+        look(&mut watch, &bot);
+        assert_eq!(next(&mut viewer), open);
     }
 
     #[test]

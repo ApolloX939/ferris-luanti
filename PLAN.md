@@ -157,9 +157,9 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - `ferris-luanti-render` draws them on the CPU, as the `screenshot` feature of `ferris-luanti` and a `Screenshot` request in Python and Go (which need a `media_cache`). First or third person, the server's lighting or full, with or without the player's screen
   - Not drawn: particles; sun, moon, stars and clouds; shadows and other effects; the minimap; digging cracks; view bobbing and the hand's swing; rarer texture modifiers; textures that are not PNG; sprite-sheet and automatic-rotation animation. The server's field-of-view setting is ignored, and the crosshair does not change when it is on an object
 - `ferris-luanti-client`: a connectable viewer
-  - **done:** the window's layout; the link (the `viewer` feature of `ferris-luanti`, and `AcceptViewers` and `Activity` requests in Python and Go); the connection's state, the position, the chat and the bot's activity; the textures and models, fetched from the bot (which needs a media cache) and kept by the viewer; the 3D view, drawn on the graphics card, with the HUD and held item; third person; the Options tab (X-ray draws at full brightness, and is off at every start; the other options are remembered); the Inv tab (the inventory screen drawn as the server's form says, with a tooltip over each item)
+  - **done:** the window's layout; the link (the `viewer` feature of `ferris-luanti`, and `AcceptViewers` and `Activity` requests in Python and Go); the connection's state, the position, the chat and the bot's activity; the textures and models, fetched from the bot (which needs a media cache) and kept by the viewer; the 3D view, drawn on the graphics card, with the HUD and held item; third person; the Options tab (X-ray draws at full brightness, and is off at every start; the other options are remembered); the Inv tab (the inventory screen drawn as the server's form says, with a tooltip over each item); forms the bot has open, popped up over the view until closed as in Luanti or hidden by the person watching; the Armor tab (`3d_armor` and Mineclonia: the worn pieces beside the player's model) and the Ender tab (Mineclonia's ender chest and `void_chest`)
   - Not drawn in a form: animation (`animated_image` shows its first frame); pointed-at and pressed looks; `field[]` without a position; elements this library does not know
-  - Still to do: the Armor and Ender tabs, forms and control
+  - Still to do: control
 
 #### Viewer design
 
@@ -191,7 +191,7 @@ Watching is built first, and control later; the link between bot and viewer is d
 
 - Inv: the inventory screen the server sends, with as many columns as it has
 - Armor: only if the game or a mod has armor
-- Ender or void chest: only if there is one. View only, unless such a chest is open (test what Mineclonia allows)
+- Ender or void chest: only if there is one. View only, unless such a chest is open. Tested 2026-12-09, for control: both send the chest's list to the client at all times; Mineclonia refuses a move in or out unless an ender chest is within reach (open or not), while `void_chest` allows it from anywhere
 - Options: lighting as the server has it or full brightness everywhere; an X-ray mode, off by default (many servers ban it), leaving chosen nodes undrawn; connection settings: viewer to bot, and bot to Luanti server. The latter are read only, even for the viewer in control
 
 Knowing about armor and ender chests belongs to the viewer, not to the library.

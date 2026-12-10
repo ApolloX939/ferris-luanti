@@ -53,3 +53,46 @@ services:
             - ./games:/games:ro
             - ./mods:/mods:ro
             - ./world.mt:/world.mt:ro
+
+    # The viewer's armor and ender chest checks. Only started when named, so
+    # that the tests' servers stay plain.
+    extras:
+        <<: *server
+        profiles: [viewer]
+        entrypoint:
+            - sh
+            - -c
+            - |
+                set -e
+                mkdir -p ~/.minetest /tmp/world/worldmods
+                ln -s /games ~/.minetest/games
+                cp -r /mods/ferris_test /extra-mods/* /tmp/world/worldmods/
+                cp /world.mt /tmp/world/world.mt
+                exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --logfile /tmp/debug.txt
+        ports:
+            - "127.0.0.1:30012:30000/udp"
+        volumes:
+            - ./minetest.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./mods:/mods:ro
+            - ./extra-mods:/extra-mods:ro
+            - ./world.mt:/world.mt:ro
+
+    mineclonia:
+        <<: *server
+        profiles: [viewer]
+        entrypoint:
+            - sh
+            - -c
+            - |
+                set -e
+                mkdir -p ~/.minetest /tmp/world
+                ln -s /games ~/.minetest/games
+                sed s/minetest_game/mineclonia/ /world.mt > /tmp/world/world.mt
+                exec luantiserver --config /etc/minetest/minetest.conf --world /tmp/world --gameid mineclonia --logfile /tmp/debug.txt
+        ports:
+            - "127.0.0.1:30013:30000/udp"
+        volumes:
+            - ./minetest-survival.conf:/etc/minetest/minetest.conf:ro
+            - ./games:/games:ro
+            - ./world.mt:/world.mt:ro

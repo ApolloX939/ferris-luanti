@@ -5,8 +5,8 @@
 //! says it is doing. It connects to a bot that accepts viewers
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
+mod forms;
 pub mod gpu;
-mod inventory;
 mod link;
 mod media;
 mod saved;
@@ -28,7 +28,7 @@ use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::screenshot::{Light, View};
 use ferris_luanti::session::{Event, Mirror};
-use ferris_luanti::viewer::link::{Status, ToViewer};
+use ferris_luanti::viewer::link::{Menu, Status, ToViewer};
 use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
 
@@ -39,8 +39,8 @@ use saved::Saved;
 use view::{Builder, Built, Wanted};
 use xray::XRay;
 
-/// The inventory screen in the window.
-struct Inventory {
+/// A form's picture in the window.
+struct FormPicture {
     picture: egui::TextureHandle,
     /// What is said of its parts.
     tips: Vec<Tip>,
@@ -214,13 +214,23 @@ pub struct Viewer {
     options_file: Option<(PathBuf, Saved)>,
     /// What the list of nodes is narrowed to.
     node_search: String,
-    /// The inventory screen, in the window.
-    inventory: Option<Inventory>,
+    /// The picture of the tab looked at.
+    side_picture: Option<FormPicture>,
+    /// The tab it is of.
+    pictured: Tab,
     /// A drawing of it that is not in the window yet; `Some(None)` if there
     /// is none to show.
-    new_inventory: Option<Option<Drawn>>,
-    /// How wide it may be, in pixels; 0 while its tab is not looked at.
-    inventory_width: u32,
+    new_side: Option<Option<Drawn>>,
+    /// How wide it may be, in pixels; 0 while the tab has no picture.
+    side_width: u32,
+    /// The form the bot has open.
+    menu: Option<Menu>,
+    /// Its picture, over the view.
+    popup: Option<FormPicture>,
+    /// A drawing of it that is not in the window yet.
+    new_popup: Option<Option<Drawn>>,
+    /// Whether the person watching has put it away.
+    popup_hidden: bool,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -271,9 +281,14 @@ impl Default for Viewer {
             options_file: None,
             screen: None,
             overlay: None,
-            inventory: None,
-            new_inventory: None,
-            inventory_width: 0,
+            side_picture: None,
+            pictured: Tab::default(),
+            new_side: None,
+            side_width: 0,
+            menu: None,
+            popup: None,
+            new_popup: None,
+            popup_hidden: false,
             builder: None,
             built: None,
             changed: false,
@@ -364,8 +379,9 @@ impl Viewer {
         self.builder = None;
         self.screen = None;
         self.overlay = None;
-        self.inventory = None;
-        self.new_inventory = None;
+        self.side_picture = None;
+        self.new_side = None;
+        self.close_form();
         self.ctx = ctx.clone();
         self.watched = Watched {
             connection: Connection::Connecting,
@@ -385,6 +401,7 @@ impl Viewer {
         self.joined = None;
         self.copy = None;
         self.pictures = None;
+        self.close_form();
         // what was last known of a bot that is gone is still true of it
         if !matches!(
             self.watched.connection,
@@ -434,6 +451,7 @@ impl Viewer {
                 self.copy = None;
                 self.builder = None;
                 self.pictures = None;
+                self.close_form();
                 self.new_server = true;
                 // one copy for the window and one for the thread that builds
                 let copies = Mirror::new(&player_name, protocol, now)
@@ -455,6 +473,14 @@ impl Viewer {
                     Status::Denied(why) => Connection::Kicked(why),
                     Status::Closed => Connection::Closed,
                 };
+                return;
+            }
+            ToViewer::Form(ref menu) => {
+                self.close_form();
+                self.menu.clone_from(menu);
+                if let Some(builder) = &self.builder {
+                    builder.hear(&frame);
+                }
                 return;
             }
             ToViewer::Activity(text) => {
@@ -502,6 +528,8 @@ impl Viewer {
             }
         }
         if let Some(copy) = &self.copy {
+            self.watched.has_armor = forms::has_armor(copy.session());
+            self.watched.has_ender_chest = forms::has_ender_chest(copy.session());
             self.watched.position = copy
                 .session()
                 .player()
@@ -535,7 +563,8 @@ impl Viewer {
                 self.light
             },
             size: self.view_size,
-            inventory_width: self.inventory_width,
+            tab: self.tab,
+            side_width: self.side_width,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
@@ -554,8 +583,15 @@ impl Viewer {
                 self.screen = Some(screen);
             }
             // while the tab is away, the last drawing is kept
-            if self.inventory_width > 0 {
-                self.new_inventory = Some(built.inventory.take());
+            if let Some((tab, drawn)) = built.side.take()
+                && tab == self.tab
+                && self.side_width > 0
+            {
+                self.pictured = tab;
+                self.new_side = Some(drawn);
+            }
+            if self.menu.is_some() {
+                self.new_popup = Some(built.popup.take());
             }
             self.built = Some(built);
             self.changed = true;
@@ -624,62 +660,61 @@ impl Viewer {
         }
     }
 
-    /// Puts a new drawing of the inventory screen in the window.
-    fn update_inventory(&mut self, ctx: &egui::Context) {
-        let Some(drawn) = self.new_inventory.take() else {
-            return;
-        };
-        self.inventory = drawn.map(|drawn| {
-            let image = &drawn.image;
-            let size = [image.width() as usize, image.height() as usize];
-            let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
-            let options = egui::TextureOptions::NEAREST;
-            let picture = match self.inventory.take() {
-                Some(mut shown) => {
-                    shown.picture.set(colors, options);
-                    shown.picture
-                }
-                None => ctx.load_texture("inventory", colors, options),
-            };
-            Inventory {
-                picture,
-                tips: drawn.tips,
-                behind: drawn.behind,
-            }
-        });
-        ctx.request_repaint();
+    /// Takes down the form over the view.
+    fn close_form(&mut self) {
+        self.menu = None;
+        self.popup = None;
+        self.new_popup = None;
+        self.popup_hidden = false;
     }
 
-    /// The inventory screen, with what is under the pointer said.
-    fn show_inventory(&self, ui: &mut Ui) {
-        let Some(inventory) = &self.inventory else {
+    /// The tab's picture, with what is under the pointer said.
+    fn show_side_picture(&self, ui: &mut Ui) {
+        let Some(shown) = &self.side_picture else {
             return;
         };
-        let scale = ui.ctx().pixels_per_point();
-        let size = inventory.picture.size_vec2() / scale;
-        ScrollArea::vertical().id_salt("inventory").show(ui, |ui| {
+        let name = match self.pictured {
+            Tab::Armor => "Worn armor",
+            Tab::Ender => "Ender chest",
+            Tab::Inventory | Tab::Options => "Inventory screen",
+        };
+        let size = shown.picture.size_vec2() / ui.ctx().pixels_per_point();
+        ScrollArea::vertical().id_salt(name).show(ui, |ui| {
             let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Inventory screen")
-            });
-            if let Some([r, g, b, a]) = inventory.behind {
-                let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            if let Some(color) = shown.behind_color() {
                 ui.painter().rect_filled(area, 0.0, color);
             }
-            cover(ui, inventory.picture.id(), area);
-            let tip = response.hover_pos().and_then(|at| {
-                let at = (at - area.min) * scale;
-                let (x, y) = (at.x as i32, at.y as i32);
-                // what is drawn last is on top
-                inventory.tips.iter().rev().find(|tip| {
-                    let [left, top, right, bottom] = tip.area;
-                    (left..right).contains(&x) && (top..bottom).contains(&y)
-                })
-            });
-            if let Some(tip) = tip {
-                response.on_hover_text_at_pointer(&tip.text);
-            }
+            shown.show(ui, response, area, name);
         });
+    }
+
+    /// The form the bot has open, over the view in `view`, and the button
+    /// that puts it away.
+    fn show_popup(&mut self, ui: &mut Ui, view: egui::Rect) {
+        let Some(popup) = &self.popup else {
+            return;
+        };
+        if !self.popup_hidden {
+            if let Some(color) = popup.behind_color() {
+                ui.painter().rect_filled(view, 0.0, color);
+            }
+            let size = popup.picture.size_vec2() / ui.ctx().pixels_per_point();
+            let area = egui::Rect::from_center_size(view.center(), size);
+            let response = ui.interact(area, ui.id().with("popup"), egui::Sense::hover());
+            popup.show(ui, response, area, "Open form");
+        }
+        let label = if self.popup_hidden {
+            "Show form"
+        } else {
+            "Hide form"
+        };
+        let corner = egui::Rect::from_min_max(
+            egui::pos2(view.right() - 96.0, view.top()),
+            egui::pos2(view.right(), view.top() + 24.0),
+        );
+        if ui.put(corner, egui::Button::new(label)).clicked() {
+            self.popup_hidden = !self.popup_hidden;
+        }
     }
 
     /// Draws the whole window.
@@ -712,6 +747,7 @@ impl Viewer {
             self.view_size = [pixels(area.width()), pixels(area.height())];
             self.scale = scale;
             self.update_screen(ui.ctx());
+            update_picture(ui.ctx(), "popup", &mut self.popup, self.new_popup.take());
             if let Some(id) = self.surface.filter(|_| self.shown) {
                 cover(ui, id, area);
             }
@@ -727,6 +763,7 @@ impl Viewer {
                 self.form(ui);
             }
             ui.allocate_space(ui.available_size());
+            self.show_popup(ui, area);
         });
         self.save_options();
     }
@@ -908,9 +945,14 @@ impl Viewer {
     }
 
     fn side(&mut self, ui: &mut Ui) {
-        self.update_inventory(ui.ctx());
-        // set again below, if the inventory is looked at
-        let width = std::mem::take(&mut self.inventory_width);
+        update_picture(
+            ui.ctx(),
+            "side",
+            &mut self.side_picture,
+            self.new_side.take(),
+        );
+        // set again below, if a tab with a picture is looked at
+        let width = std::mem::take(&mut self.side_width);
         let tabs = self.tabs();
         // a tab that went away leaves the first one
         if !tabs.contains(&self.tab) {
@@ -931,24 +973,30 @@ impl Viewer {
                 }
             });
             ui.separator();
-            if self.tab == Tab::Inventory {
+            // another tab's picture is not this one's
+            if self.pictured != self.tab && self.tab != Tab::Options {
+                self.pictured = self.tab;
+                self.side_picture = None;
+                self.new_side = None;
+            }
+            if self.tab != Tab::Options {
                 let scale = ui.ctx().pixels_per_point();
                 let pixels = (ui.available_width() * scale).clamp(0.0, 4096.0) as u32;
                 // not smaller by a scrollbar's width each time round
-                self.inventory_width = if pixels.abs_diff(width) < 24 && width > 0 {
+                self.side_width = if pixels.abs_diff(width) < 24 && width > 0 {
                     width
                 } else {
                     pixels
                 };
             }
             match self.tab {
-                Tab::Inventory if self.inventory.is_some() => self.show_inventory(ui),
                 Tab::Options => {
                     ScrollArea::vertical()
                         .id_salt("options")
                         .auto_shrink(false)
                         .show(ui, |ui| self.options(ui));
                 }
+                _ if self.side_picture.is_some() => self.show_side_picture(ui),
                 _ => {
                     ui.label(self.tab.empty());
                 }
@@ -988,6 +1036,65 @@ impl Arguments {
             }
         }
         Ok(parsed)
+    }
+}
+
+/// Puts a new drawing, if there is one, where `shown` is; `Some(None)` takes
+/// it down.
+fn update_picture(
+    ctx: &egui::Context,
+    name: &str,
+    shown: &mut Option<FormPicture>,
+    new: Option<Option<Drawn>>,
+) {
+    let Some(drawn) = new else {
+        return;
+    };
+    *shown = drawn.map(|drawn| {
+        let image = &drawn.image;
+        let size = [image.width() as usize, image.height() as usize];
+        let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
+        let options = egui::TextureOptions::NEAREST;
+        let picture = match shown.take() {
+            Some(mut shown) => {
+                shown.picture.set(colors, options);
+                shown.picture
+            }
+            None => ctx.load_texture(name, colors, options),
+        };
+        FormPicture {
+            picture,
+            tips: drawn.tips,
+            behind: drawn.behind,
+        }
+    });
+    ctx.request_repaint();
+}
+
+impl FormPicture {
+    fn behind_color(&self) -> Option<egui::Color32> {
+        let [r, g, b, a] = self.behind?;
+        Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+    }
+
+    /// Draws it over `area`, under the name `label`, and says what is under
+    /// the pointer.
+    fn show(&self, ui: &Ui, response: egui::Response, area: egui::Rect, label: &str) {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label));
+        cover(ui, self.picture.id(), area);
+        let scale = ui.ctx().pixels_per_point();
+        let tip = response.hover_pos().and_then(|at| {
+            let at = (at - area.min) * scale;
+            let (x, y) = (at.x as i32, at.y as i32);
+            // what is drawn last is on top
+            self.tips.iter().rev().find(|tip| {
+                let [left, top, right, bottom] = tip.area;
+                (left..right).contains(&x) && (top..bottom).contains(&y)
+            })
+        });
+        if let Some(tip) = tip {
+            response.on_hover_text_at_pointer(&tip.text);
+        }
     }
 }
 
@@ -1041,12 +1148,13 @@ mod tests {
     use ferris_luanti::proto::map::{MapBlock, Node};
     use ferris_luanti::proto::message::ToClient;
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
+    use ferris_luanti::proto::nodemeta::NodeMetadata;
     use ferris_luanti::proto::object::{
         ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties,
     };
     use ferris_luanti::proto::wire::V3f;
     use ferris_luanti::proto::wire::V3s16;
-    use ferris_luanti::viewer::link::{Hello, ToBot};
+    use ferris_luanti::viewer::link::{Hello, Menu, ToBot};
     use ferris_luanti::viewer::{Options, Viewers};
     use ferris_luanti_render::image::Image;
     use std::net::TcpListener;
@@ -1683,21 +1791,21 @@ mod tests {
         }
         let mut harness = window(viewer);
         for _ in 0..500 {
-            if harness.state().inventory.is_some() {
+            if harness.state().side_picture.is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
             harness.run();
         }
         harness.run();
-        let shown = harness.state().inventory.as_ref().unwrap();
+        let shown = harness.state().side_picture.as_ref().unwrap();
         // the list reaches past the window, and all of it is as wide as the
         // tab at most, with whole pixels to the slot
         let [width, height] = shown.picture.size();
         let slot = height / 9 * 4;
         assert_eq!([width, height], [slot * 19 / 4, slot * 9 / 4]);
         assert!(width > 100, "{width}");
-        assert!(width <= harness.state().inventory_width as usize, "{width}");
+        assert!(width <= harness.state().side_width as usize, "{width}");
         assert!(!shows(&harness, "No inventory yet"));
         assert_eq!(shown.tips.len(), 1);
 
@@ -1708,6 +1816,228 @@ mod tests {
         }
         assert!(shows(&harness, "mod:thing"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Runs the window until `done` says so.
+    #[track_caller]
+    fn wait_until(harness: &mut Harness<'_, Viewer>, done: fn(&Viewer) -> bool) {
+        for _ in 0..500 {
+            if done(harness.state()) {
+                harness.run();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            harness.run();
+        }
+        panic!("never done");
+    }
+
+    fn hover(harness: &mut Harness<'_, Viewer>, label: &str) {
+        let at = harness.get_by_label(label).rect();
+        harness.hover_at(at.min + egui::vec2(10.0, 10.0));
+        for _ in 0..10 {
+            harness.step();
+        }
+    }
+
+    const ONE_SLOT: &str = "formspec_version[4]size[1,1]list[current_player;main;0,0;1,1;]";
+
+    #[test]
+    fn a_form_the_bot_has_open_is_over_the_view_until_closed_or_hidden() {
+        let folder = folder("popup");
+        let mut viewer = placed(&folder);
+        viewer.hear(ToViewer::Message(message(ToClient::Inventory {
+            data: b"List main 1\nWidth 0\nItem mod:thing 5\nEndInventoryList\nEndInventory\n"
+                .to_vec(),
+            skip_wield_anim: false,
+        })));
+        let open = ToViewer::Form(Some(Menu::Server {
+            formname: "chest".into(),
+            formspec: ONE_SLOT.into(),
+        }));
+        viewer.hear(open.clone());
+        let mut harness = window(viewer);
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        hover(&mut harness, "Open form");
+        assert!(shows(&harness, "mod:thing"));
+
+        click(&mut harness, "Hide form");
+        assert!(harness.query_by_label("Open form").is_none());
+        click(&mut harness, "Show form");
+        assert!(harness.query_by_label("Open form").is_some());
+
+        harness.state_mut().hear(ToViewer::Form(None));
+        harness.run();
+        assert!(harness.query_by_label("Open form").is_none());
+        assert!(harness.query_by_label("Hide form").is_none());
+
+        // hiding one form does not hide the next
+        harness.state_mut().hear(open.clone());
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        click(&mut harness, "Hide form");
+        harness.state_mut().hear(open);
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        assert!(harness.query_by_label("Open form").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_nodes_own_form_shows_what_is_in_the_node() {
+        let folder = folder("node-form");
+        let mut viewer = placed(&folder);
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        let mut meta = NodeMetadata::default();
+        meta.fields.insert(
+            "formspec".into(),
+            b"formspec_version[4]size[1,1]list[context;src;0,0;1,1;]".to_vec(),
+        );
+        meta.inventory
+            .update(b"List src 1\nWidth 0\nItem mod:coal 2\nEndInventoryList\nEndInventory\n")
+            .unwrap();
+        block.set_metadata(V3s16 { x: 1, y: 2, z: 3 }, meta);
+        viewer.hear(ToViewer::Message(message(ToClient::BlockData {
+            pos: V3s16 { x: 4, y: 0, z: 0 },
+            data: block.encode_network(),
+        })));
+        viewer.hear(ToViewer::Form(Some(Menu::Node {
+            position: [65, 2, 3],
+        })));
+        let mut harness = window(viewer);
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        hover(&mut harness, "Open form");
+        assert!(shows(&harness, "mod:coal"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn list(name: &str, items: &[&str]) -> Vec<u8> {
+        let mut text = format!("List {name} {}\nWidth 0\n", items.len());
+        for item in items {
+            match *item {
+                "" => text.push_str("Empty\n"),
+                item => text.push_str(&format!("Item {item}\n")),
+            }
+        }
+        text.push_str("EndInventoryList\nEndInventory\n");
+        text.into_bytes()
+    }
+
+    fn holds(data: Vec<u8>) -> ToViewer {
+        ToViewer::Message(message(ToClient::Inventory {
+            data,
+            skip_wield_anim: false,
+        }))
+    }
+
+    #[test]
+    fn armor_in_a_list_of_its_own_has_a_tab_with_the_model() {
+        let folder = folder("armor");
+        let red = Image::new(1, 1, [255, 0, 0, 255]).to_png();
+        // a square that faces whoever looks from the front
+        let square = b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\n\
+            vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\n\
+            f 1/1/1 2/2/1 3/3/1 4/4/1\n";
+        let cache = DirMediaCache::new(&folder).unwrap();
+        cache.put(&sha1_of(&red), &red);
+        cache.put(&sha1_of(square), square);
+        let listed = vec![
+            ("red.png".to_string(), sha1_of(&red)),
+            ("square.obj".to_string(), sha1_of(square)),
+        ];
+        let mut viewer = placed(&folder);
+        viewer.take_pictures(Some(Pictures::new(cache, listed)));
+        assert!(!viewer.tabs().contains(&Tab::Armor));
+        // the bot's own object, as the server dresses it
+        let init = ObjectInit {
+            name: "ada".into(),
+            is_player: true,
+            id: 7,
+            position: V3f::default(),
+            rotation: V3f::default(),
+            hp: 20,
+            messages: Vec::new(),
+        };
+        let dressed = ObjectCommand::SetProperties(Box::new(ObjectProperties {
+            visual: "mesh".into(),
+            mesh: "square.obj".into(),
+            textures: vec!["red.png".into()],
+            ..ObjectProperties::default()
+        }));
+        for message in [
+            ToClient::ActiveObjectRemoveAdd {
+                removed: Vec::new(),
+                added: vec![AddedObject {
+                    id: 7,
+                    kind: ACTIVEOBJECT_TYPE_GENERIC,
+                    init: init.encode().unwrap(),
+                }],
+            },
+            ToClient::ActiveObjectMessages(vec![ObjectMessage {
+                id: 7,
+                data: dressed.encode(),
+            }]),
+            ToClient::DetachedInventory {
+                name: "ada_armor".into(),
+                data: Some(list("armor", &["mod:helmet", "", "", "", "", ""])),
+            },
+        ] {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        let mut harness = window(viewer);
+        click(&mut harness, "Armor");
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        let shown = harness.state().side_picture.as_ref().unwrap();
+        assert_eq!(shown.tips.len(), 1);
+        assert!(shown.tips[0].text.contains("mod:helmet"));
+        // the model is on the left
+        let [left, _, _, _] = shown.tips[0].area;
+        assert!(left > shown.picture.size()[0] as i32 / 3, "{left}");
+        assert!(harness.query_by_label("Worn armor").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn armor_and_an_ender_chest_in_the_players_lists_have_tabs() {
+        let folder = folder("lists");
+        let mut viewer = placed(&folder);
+        let mut data = list("armor", &["", "mod:helmet", "", "", ""]);
+        // two lists make one inventory
+        data.truncate(data.len() - "EndInventory\n".len());
+        data.extend(list("enderchest", &["", "mod:pearl 3"]));
+        viewer.hear(holds(data));
+        assert_eq!(
+            viewer.tabs(),
+            [Tab::Inventory, Tab::Armor, Tab::Ender, Tab::Options]
+        );
+        let mut harness = window(viewer);
+        click(&mut harness, "Armor");
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        let [left, top, ..] = harness.state().side_picture.as_ref().unwrap().tips[0].area;
+        let at = harness.get_by_label("Worn armor").rect().min;
+        harness.hover_at(at + egui::vec2(left as f32 + 4.0, top as f32 + 4.0));
+        for _ in 0..10 {
+            harness.step();
+        }
+        assert!(shows(&harness, "mod:helmet"));
+        click(&mut harness, "Ender");
+        // not the armor's picture while the chest's is being drawn
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        assert!(harness.query_by_label("Worn armor").is_none());
+        let shown = harness.state().side_picture.as_ref().unwrap();
+        assert!(shown.tips[0].text.contains("mod:pearl"));
+        assert!(harness.query_by_label("Ender chest").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_void_chest_has_the_ender_tab() {
+        let mut viewer = Viewer::default();
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+            server: None,
+        });
+        viewer.hear(holds(list("void_chest:void_chest", &[""])));
+        assert_eq!(viewer.tabs(), [Tab::Inventory, Tab::Ender, Tab::Options]);
     }
 
     /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.

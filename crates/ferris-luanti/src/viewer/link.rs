@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// The version of this link. Both ends must have the same one.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The longest frame a viewer takes from a bot.
 pub const MAX_FRAME: usize = 64 << 20;
@@ -56,6 +56,23 @@ pub enum Status {
     Closed,
 }
 
+/// A form the bot has open, other than its inventory screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Menu {
+    /// One its server shows.
+    Server {
+        /// The name it is answered by.
+        formname: String,
+        /// Its text.
+        formspec: String,
+    },
+    /// A node's own, which the viewer reads from the node's metadata.
+    Node {
+        /// Where the node is.
+        position: [i16; 3],
+    },
+}
+
 /// What a bot tells a viewer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToViewer {
@@ -87,6 +104,9 @@ pub enum ToViewer {
         /// The chosen hotbar slot.
         wield_index: u16,
     },
+    /// The form a Luanti client would have on its screen now, `None` once
+    /// there is none.
+    Form(Option<Menu>),
     /// How the bot's connection is.
     Status(Status),
     /// What the bot program says the bot is doing.
@@ -227,6 +247,10 @@ mod tests {
             },
             ToViewer::Status(Status::Denied("banned".into())),
             ToViewer::Activity("digging".into()),
+            ToViewer::Form(None),
+            ToViewer::Form(Some(Menu::Node {
+                position: [1, -2, 3],
+            })),
             ToViewer::Media(None),
             ToViewer::Media(Some(vec![("a.png".into(), [7; 20])])),
             ToViewer::File {

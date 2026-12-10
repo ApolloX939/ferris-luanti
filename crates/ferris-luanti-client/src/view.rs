@@ -14,11 +14,12 @@ use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
 use ferris_luanti::session::{Event, Mirror, SessionError};
-use ferris_luanti::viewer::link::ToViewer;
+use ferris_luanti::viewer::link::{Menu, ToViewer};
 use ferris_luanti_render::form::Drawn;
 use ferris_luanti_render::image::Image;
 
-use crate::inventory;
+use crate::Tab;
+use crate::forms;
 use crate::media::Pictures;
 use crate::xray::XRay;
 
@@ -69,9 +70,10 @@ pub(crate) struct Wanted {
     pub(crate) xray: Option<Arc<XRay>>,
     /// In pixels.
     pub(crate) size: [u32; 2],
-    /// How wide the inventory screen may be, in pixels; 0 while it is not
-    /// looked at.
-    pub(crate) inventory_width: u32,
+    /// The tab of the side column looked at.
+    pub(crate) tab: Tab,
+    /// How wide its picture may be, in pixels; 0 while there is none to draw.
+    pub(crate) side_width: u32,
     /// How many pixels a point of the window is.
     pub(crate) scale: f32,
 }
@@ -84,8 +86,10 @@ pub(crate) struct Built {
     /// What lies over it, see-through where the player's screen has nothing,
     /// once the window's size is known.
     pub(crate) screen: Option<Image>,
-    /// The inventory screen, if it is wanted and there is one.
-    pub(crate) inventory: Option<Drawn>,
+    /// The picture of a tab, if one was wanted and there is one.
+    pub(crate) side: Option<(Tab, Option<Drawn>)>,
+    /// The form over the view, if the bot has one open.
+    pub(crate) popup: Option<Drawn>,
 }
 
 /// The thread that builds the scenes of one copy. Dropping it ends it.
@@ -133,6 +137,7 @@ fn build(
 ) {
     let mut pictures: Option<Pictures> = None;
     let mut wanted: Option<Wanted> = None;
+    let mut menu: Option<Menu> = None;
     let mut changed = false;
     let mut last: Option<Instant> = None;
     loop {
@@ -153,6 +158,7 @@ fn build(
             Ok(first) => {
                 for news in std::iter::once(first).chain(news.try_iter()) {
                     match news {
+                        News::Frame(ToViewer::Form(open)) => menu = open,
                         News::Frame(frame) => {
                             // the window's copy says what is wrong with it
                             let _ = follow(&mut copy, &frame, started.elapsed());
@@ -217,18 +223,33 @@ fn build(
             );
             drawn.is_ok().then_some(image)
         });
-        let inventory = wanted.as_ref().and_then(|wanted| {
-            let width = wanted.inventory_width;
-            (width > 0)
-                .then(|| inventory::draw(copy.session(), &mut media, width, wanted.scale))
-                .flatten()
-        });
+        let side = wanted
+            .as_ref()
+            .filter(|wanted| wanted.side_width > 0)
+            .map(|wanted| {
+                let (width, scale) = (wanted.side_width, wanted.scale);
+                let session = copy.session();
+                let drawn = match wanted.tab {
+                    Tab::Inventory => forms::inventory(session, &mut media, width, scale),
+                    Tab::Armor => forms::armor(session, &mut media, width, scale),
+                    Tab::Ender => forms::ender(session, &mut media, width, scale),
+                    Tab::Options => None,
+                };
+                (wanted.tab, drawn)
+            });
+        let popup = wanted
+            .as_ref()
+            .zip(menu.as_ref())
+            .and_then(|(wanted, menu)| {
+                forms::popup(copy.session(), &mut media, menu, wanted.size, wanted.scale)
+            });
         last = Some(Instant::now());
         let built = Built {
             scene,
             pictures: pictures.clone(),
             screen,
-            inventory,
+            side,
+            popup,
         };
         if to.send(built).is_err() {
             return;

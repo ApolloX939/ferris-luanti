@@ -10,6 +10,21 @@ Fetch the game (the server image does not include one). From this folder:
 git clone --depth 1 https://github.com/luanti-org/minetest_game games/minetest_game
 ```
 
+For the viewer's armor and ender chest checks there are two more games to fetch, each from [ContentDB](https://content.luanti.org/), unpacked from this folder:
+
+| Package | Release | Unpack into |
+|---|---|---|
+| `stu/3d_armor` | 37711 | `extra-mods/` |
+| `MeseCraft/void_chest` | 12862 | `extra-mods/` |
+| `ryvnf/mineclonia` | 39595 | `games/` |
+
+```sh
+curl -L -o /tmp/3d_armor.zip https://content.luanti.org/packages/stu/3d_armor/releases/37711/download/
+unzip /tmp/3d_armor.zip -d extra-mods
+```
+
+Neither folder is committed.
+
 ## Use
 
 ```sh
@@ -19,6 +34,15 @@ docker compose down         # stop
 ```
 
 The world is kept in memory, so stopping the server resets it.
+
+## The viewer's servers
+
+Two more start only when named: `extras` (`127.0.0.1:30012/udp`), the creative one with `extra-mods/` added, and `mineclonia` (`127.0.0.1:30013/udp`), Mineclonia in survival.
+
+```sh
+docker compose up -d extras mineclonia
+docker compose --profile viewer down
+```
 
 ## Older servers
 
