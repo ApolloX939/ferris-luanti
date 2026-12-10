@@ -4,12 +4,12 @@
 //! The thread keeps its own copy of the bot's state, fed what the window's is
 //! fed, so that neither waits for the other.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
@@ -18,6 +18,7 @@ use ferris_luanti::viewer::link::ToViewer;
 use ferris_luanti_render::image::Image;
 
 use crate::media::Pictures;
+use crate::xray::XRay;
 
 /// How often the world is built again at most.
 pub(crate) const REDRAW: Duration = Duration::from_millis(200);
@@ -52,12 +53,18 @@ pub(crate) fn follow(
 enum News {
     Frame(ToViewer),
     Pictures(Option<Pictures>),
-    Window(Window),
+    Wanted(Wanted),
 }
 
-/// What the player's screen is drawn to fit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Window {
+/// How the window wants the world.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Wanted {
+    /// Where the player is seen from.
+    pub(crate) view: View,
+    /// How the world is lit.
+    pub(crate) light: Light,
+    /// The nodes to see through, while X-ray is on.
+    pub(crate) xray: Option<Arc<XRay>>,
     /// In pixels.
     pub(crate) size: [u32; 2],
     /// How many pixels a point of the window is.
@@ -100,8 +107,8 @@ impl Builder {
         let _ = self.news.send(News::Pictures(pictures.cloned()));
     }
 
-    pub(crate) fn fit(&self, window: Window) {
-        let _ = self.news.send(News::Window(window));
+    pub(crate) fn want(&self, wanted: Wanted) {
+        let _ = self.news.send(News::Wanted(wanted));
     }
 
     /// The latest scene since the last call, if there is one.
@@ -118,7 +125,7 @@ fn build(
     ctx: &Context,
 ) {
     let mut pictures: Option<Pictures> = None;
-    let mut window: Option<Window> = None;
+    let mut wanted: Option<Wanted> = None;
     let mut changed = false;
     let mut last: Option<Instant> = None;
     loop {
@@ -144,7 +151,7 @@ fn build(
                             let _ = follow(&mut copy, &frame, started.elapsed());
                         }
                         News::Pictures(new) => pictures = new,
-                        News::Window(new) => window = Some(new),
+                        News::Wanted(new) => wanted = Some(new),
                     }
                     changed = true;
                 }
@@ -160,26 +167,36 @@ fn build(
             continue;
         };
         changed = false;
-        let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
-        let scene = screenshot::scene(
+        let mut media = |name: &str| pictures.get(name);
+        let view = wanted
+            .as_ref()
+            .map_or(View::FirstPerson, |wanted| wanted.view);
+        let light = wanted.as_ref().map_or(Light::Server, |wanted| wanted.light);
+        let xray = wanted.as_ref().and_then(|wanted| wanted.xray.clone());
+        let scene = screenshot::scene_redefined(
             copy.session(),
             started.elapsed(),
             &mut media,
-            View::FirstPerson,
-            Light::Server,
+            view,
+            light,
+            &mut |node| {
+                if let Some(xray) = &xray {
+                    xray.redefine(node);
+                }
+            },
         );
         // it fails until the bot is placed and the definitions have come
         let Ok(scene) = scene else {
             continue;
         };
-        let screen = window.and_then(|Window { size, scale }| {
+        let screen = wanted.as_ref().and_then(|&Wanted { size, scale, .. }| {
             if size.contains(&0) {
                 return None;
             }
             let mut image = Image::new(size[0], size[1], [0; 4]);
             let how = Screen {
-                view: View::FirstPerson,
-                light: Light::Server,
+                view,
+                light,
                 hud: true,
                 scale,
             };

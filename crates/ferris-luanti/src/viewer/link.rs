@@ -67,6 +67,9 @@ pub enum ToViewer {
         player_name: String,
         /// The protocol its server speaks, which [`Self::Payload`] is in.
         protocol: u16,
+        /// The address of that server, if the bot knows it.
+        #[serde(default)]
+        server: Option<String>,
     },
     /// A message of the state as it was, in the latest protocol's layout.
     Message(#[serde(skip)] Vec<u8>),
@@ -212,6 +215,7 @@ mod tests {
             ToViewer::Welcome {
                 player_name: "ada".into(),
                 protocol: 51,
+                server: Some("127.0.0.1:30000".into()),
             },
             ToViewer::Message(vec![0, 1, 2]),
             ToViewer::Payload(Vec::new()),

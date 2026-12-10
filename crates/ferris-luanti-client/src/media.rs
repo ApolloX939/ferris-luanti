@@ -68,6 +68,11 @@ impl Pictures {
         }
     }
 
+    /// The file of this name, if it is here.
+    pub(crate) fn get(&self, name: &str) -> Option<Vec<u8>> {
+        self.cache.get(self.files.get(name)?)
+    }
+
     /// What to ask the bot for.
     pub(crate) fn requests(&self) -> Vec<ToBot> {
         let lacking: Vec<_> = self.lacking.iter().copied().collect();

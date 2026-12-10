@@ -8,11 +8,14 @@
 pub mod gpu;
 mod link;
 mod media;
+mod saved;
 #[cfg(test)]
 mod testing;
 mod view;
+mod xray;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
@@ -20,9 +23,9 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
-use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
+use ferris_luanti::screenshot::{Light, View};
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
 use ferris_luanti_render::image::Image;
@@ -30,7 +33,17 @@ use ferris_luanti_render::image::Image;
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
-use view::{Builder, Built, Window};
+use saved::Saved;
+use view::{Builder, Built, Wanted};
+use xray::XRay;
+
+/// What a bot says of the server it is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Joined {
+    server: Option<String>,
+    player_name: String,
+    protocol: u16,
+}
 
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
@@ -146,7 +159,7 @@ impl Tab {
             Self::Inventory => "No inventory yet",
             Self::Armor => "No armor yet",
             Self::Ender => "Nothing seen in the chest yet",
-            Self::Options => "No options yet",
+            Self::Options => "",
         }
     }
 }
@@ -162,6 +175,10 @@ pub struct Viewer {
     /// Why there is no link, if something went wrong.
     problem: Option<String>,
     link: Option<Link>,
+    /// The address of the bot there is a link to.
+    bot_address: Option<String>,
+    /// What that bot says of its server.
+    joined: Option<Joined>,
     /// The folder media files are kept in.
     media_folder: PathBuf,
     /// The textures and models, as far as they have been fetched; `Some(None)`
@@ -173,8 +190,19 @@ pub struct Viewer {
     view_size: [u32; 2],
     /// How many pixels a point of the window is.
     scale: f32,
-    /// What the builder was last told of the window.
-    fitted: Option<Window>,
+    /// What the builder was last told is wanted.
+    told: Option<Wanted>,
+    /// Where the player is seen from.
+    view: View,
+    /// How the world is lit.
+    light: Light,
+    /// Whether the chosen nodes are seen through.
+    xray_on: bool,
+    xray: XRay,
+    /// The file the options are kept in, if they are, and what is in it.
+    options_file: Option<(PathBuf, Saved)>,
+    /// What the list of nodes is narrowed to.
+    node_search: String,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -209,12 +237,20 @@ impl Default for Viewer {
             token: String::new(),
             problem: None,
             link: None,
+            bot_address: None,
+            joined: None,
             media_folder: media::usual_folder(),
             pictures: None,
             copy: None,
             view_size: [0, 0],
             scale: 1.0,
-            fitted: None,
+            told: None,
+            view: View::FirstPerson,
+            light: Light::Server,
+            xray_on: false,
+            xray: XRay::default(),
+            node_search: String::new(),
+            options_file: None,
             screen: None,
             overlay: None,
             builder: None,
@@ -247,6 +283,39 @@ impl Viewer {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Takes up the options kept in `file`, and keeps them there from now
+    /// on. X-ray is off, whatever it was.
+    pub fn keep_options_in(&mut self, file: PathBuf) {
+        let saved = Saved::read(&file);
+        self.view = saved.view;
+        self.light = saved.light;
+        self.xray = saved.xray.clone();
+        self.options_file = Some((file, saved));
+    }
+
+    /// Where the options are usually kept, if this system says where.
+    pub fn usual_options_file() -> Option<PathBuf> {
+        saved::usual_file()
+    }
+
+    /// Writes the options down, if they have changed.
+    fn save_options(&mut self) {
+        let Some((file, kept)) = &mut self.options_file else {
+            return;
+        };
+        if (kept.view, kept.light, &kept.xray) == (self.view, self.light, &self.xray) {
+            return;
+        }
+        *kept = Saved {
+            view: self.view,
+            light: self.light,
+            xray: self.xray.clone(),
+        };
+        if let Err(error) = kept.write(file) {
+            eprintln!("could not keep the options: {error}");
+        }
     }
 
     /// Fills in the connect form and, with both, submits it.
@@ -283,11 +352,14 @@ impl Viewer {
         let address = self.address.trim().to_string();
         let token = self.token.trim().to_string();
         let folder = self.media_folder.clone();
+        self.bot_address = Some(address.clone());
         self.link = Some(Link::new(address, token, folder, ctx.clone()));
     }
 
     fn disconnect(&mut self) {
         self.link = None;
+        self.bot_address = None;
+        self.joined = None;
         self.copy = None;
         self.pictures = None;
         // what was last known of a bot that is gone is still true of it
@@ -327,7 +399,13 @@ impl Viewer {
             ToViewer::Welcome {
                 player_name,
                 protocol,
+                server,
             } => {
+                self.joined = Some(Joined {
+                    server,
+                    player_name: player_name.clone(),
+                    protocol,
+                });
                 self.watched.position = None;
                 self.watched.chat.clear();
                 self.copy = None;
@@ -340,8 +418,8 @@ impl Viewer {
                 copies.map(|(copy, other)| {
                     self.copy = Some(copy);
                     self.builder = Some(Builder::new(other, self.started, self.ctx.clone()));
-                    self.fitted = None;
-                    self.fit();
+                    self.told = None;
+                    self.tell();
                     Vec::new()
                 })
             }
@@ -419,26 +497,34 @@ impl Viewer {
     /// The media file of this name, once it has been fetched.
     pub fn media(&self, name: &str) -> Option<Vec<u8>> {
         let pictures = self.pictures.as_ref()?.as_ref()?;
-        pictures.cache.get(pictures.files.get(name)?)
+        pictures.get(name)
     }
 
-    /// Tells the builder of the window, if it has changed.
-    fn fit(&mut self) {
-        let window = Window {
+    /// Tells the builder what is wanted, if that has changed.
+    fn tell(&mut self) {
+        let wanted = Wanted {
+            view: self.view,
+            xray: self.xray_on.then(|| Arc::new(self.xray.clone())),
+            // what is behind a node seen through has no light of its own
+            light: if self.xray_on {
+                Light::Full
+            } else {
+                self.light
+            },
             size: self.view_size,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
-            && self.fitted != Some(window)
+            && self.told.as_ref() != Some(&wanted)
         {
-            builder.fit(window);
-            self.fitted = Some(window);
+            builder.want(wanted.clone());
+            self.told = Some(wanted);
         }
     }
 
     /// Takes in what the builder has made.
     fn receive(&mut self) {
-        self.fit();
+        self.tell();
         if let Some(mut built) = self.builder.as_ref().and_then(Builder::latest) {
             if let Some(screen) = built.screen.take() {
                 self.screen = Some(screen);
@@ -471,7 +557,7 @@ impl Viewer {
         if std::mem::take(&mut self.new_server) {
             painter.forget();
         }
-        let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
+        let mut media = |name: &str| pictures.get(name);
         let picture = painter.paint(&scene.mesh, &scene.camera, size, scene.sky, &mut media);
         self.changed = false;
         self.painted_size = size;
@@ -512,6 +598,10 @@ impl Viewer {
 
     /// Draws the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
+        // Luanti's camera key
+        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::C)) {
+            self.switch_view();
+        }
         if self.side_open {
             let width = ui.available_width() * 0.36;
             Panel::right("side")
@@ -552,6 +642,7 @@ impl Viewer {
             }
             ui.allocate_space(ui.available_size());
         });
+        self.save_options();
     }
 
     /// Puts a new drawing of the player's screen in the window.
@@ -632,9 +723,102 @@ impl Viewer {
                 if self.link.is_some() && ui.button("Disconnect").clicked() {
                     self.disconnect();
                 }
+                if ui.button("Switch view (C)").clicked() {
+                    self.switch_view();
+                }
                 ui.label(self.watched.control.text());
             });
         });
+    }
+
+    fn switch_view(&mut self) {
+        self.view = match self.view {
+            View::FirstPerson => View::ThirdPerson,
+            View::ThirdPerson => View::FirstPerson,
+        };
+    }
+
+    /// X-ray's switch and, while it is on, the nodes to choose from.
+    fn xray_options(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.xray_on, "X-ray mode (many servers ban it)");
+        if !self.xray_on {
+            return;
+        }
+        ui.label("The world is drawn at full brightness.");
+        ui.horizontal(|ui| {
+            ui.label(format!("{} chosen", self.xray.nodes.len()));
+            if ui.button("Clear").clicked() {
+                self.xray.nodes.clear();
+            }
+        });
+        let label = ui.label("Search nodes");
+        ui.add(TextEdit::singleline(&mut self.node_search))
+            .labelled_by(label.id);
+        let defs = self
+            .copy
+            .as_ref()
+            .and_then(|copy| copy.session().node_defs());
+        let Some(defs) = defs else {
+            ui.label("The bot has not sent the node definitions");
+            return;
+        };
+        let sought = self.node_search.to_lowercase();
+        let mut names: Vec<&str> = defs
+            .names()
+            .map(|(_, name)| name)
+            .filter(|name| !["", "air", "ignore"].contains(name))
+            .filter(|name| name.to_lowercase().contains(&sought))
+            .collect();
+        names.sort_unstable();
+        let row = ui.spacing().interact_size.y;
+        let height = ui.available_height().max(row * 6.0);
+        ScrollArea::vertical()
+            .id_salt("nodes")
+            .max_height(height)
+            .show_rows(ui, row, names.len(), |ui, rows| {
+                for &name in &names[rows] {
+                    let mut chosen = self.xray.nodes.contains(name);
+                    if ui.checkbox(&mut chosen, name).changed() {
+                        if chosen {
+                            self.xray.nodes.insert(name.to_string());
+                        } else {
+                            self.xray.nodes.remove(name);
+                        }
+                    }
+                }
+            });
+    }
+
+    fn options(&mut self, ui: &mut Ui) {
+        ui.strong("View");
+        ui.radio_value(&mut self.view, View::FirstPerson, "First person");
+        ui.radio_value(&mut self.view, View::ThirdPerson, "Third person");
+        ui.add_space(8.0);
+        ui.strong("Lighting");
+        ui.radio_value(&mut self.light, Light::Server, "As the server has it");
+        ui.radio_value(&mut self.light, Light::Full, "Full brightness");
+        ui.add_space(8.0);
+        ui.strong("Connection");
+        self.connections(ui);
+        ui.add_space(8.0);
+        self.xray_options(ui);
+    }
+
+    /// Who is connected to whom: to be read only. The token and the bot's
+    /// password are never shown.
+    fn connections(&self, ui: &mut Ui) {
+        let to_bot = self.bot_address.as_deref().unwrap_or("not connected");
+        ui.label(format!("Viewer to bot: {to_bot}"));
+        let joined = self.joined.as_ref();
+        let to_server = joined.and_then(|joined| joined.server.as_deref());
+        ui.label(format!(
+            "Bot to server: {}",
+            to_server.unwrap_or("not known")
+        ));
+        if let Some(joined) = joined {
+            ui.label(format!("Player: {}", joined.player_name));
+            ui.label(format!("Protocol: {}", joined.protocol));
+        }
     }
 
     fn side(&mut self, ui: &mut Ui) {
@@ -658,7 +842,17 @@ impl Viewer {
                 }
             });
             ui.separator();
-            ui.label(self.tab.empty());
+            match self.tab {
+                Tab::Options => {
+                    ScrollArea::vertical()
+                        .id_salt("options")
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.options(ui));
+                }
+                _ => {
+                    ui.label(self.tab.empty());
+                }
+            }
         });
     }
 }
@@ -743,12 +937,15 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use ferris_luanti::media_cache::sha1_of;
     use ferris_luanti::media_cache::{DirMediaCache, MediaCache};
+    use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+    use ferris_luanti::proto::map::{MapBlock, Node};
     use ferris_luanti::proto::message::ToClient;
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
     use ferris_luanti::proto::object::{
         ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties,
     };
     use ferris_luanti::proto::wire::V3f;
+    use ferris_luanti::proto::wire::V3s16;
     use ferris_luanti::viewer::link::{Hello, ToBot};
     use ferris_luanti::viewer::{Options, Viewers};
     use ferris_luanti_render::image::Image;
@@ -830,6 +1027,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         viewer.hear(ToViewer::Message(message(said("bob", "before"))));
         viewer.hear(ToViewer::Payload(message(said("bob", "\x1b(c@red)after"))));
@@ -856,6 +1054,7 @@ mod tests {
         harness.state_mut().hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         harness.run();
         assert!(!shows(&harness, "<bob> before"));
@@ -959,6 +1158,7 @@ mod tests {
             let welcome = ToViewer::Welcome {
                 player_name: "ada".into(),
                 protocol: 51,
+                server: None,
             };
             welcome.write(&mut stream).unwrap();
             ToViewer::Media(files).write(&mut stream).unwrap();
@@ -1060,6 +1260,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         for message in cube_ahead() {
             viewer.hear(ToViewer::Message(message.encode().unwrap()));
@@ -1117,6 +1318,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         for message in cube_ahead() {
             viewer.hear(ToViewer::Message(message.encode().unwrap()));
@@ -1157,6 +1359,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         viewer.hear(ToViewer::Status(Status::Playing));
         for message in cube_ahead() {
@@ -1185,6 +1388,212 @@ mod tests {
         harness.run();
         assert!(shows(&harness, "Died"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_view_is_switched_by_a_button_a_key_or_the_options() {
+        let mut harness = window(Viewer::default());
+        assert_eq!(harness.state().view, View::FirstPerson);
+        click(&mut harness, "Switch view (C)");
+        assert_eq!(harness.state().view, View::ThirdPerson);
+        harness.key_press(egui::Key::C);
+        harness.run();
+        assert_eq!(harness.state().view, View::FirstPerson);
+        click(&mut harness, "Options");
+        click(&mut harness, "Third person");
+        assert_eq!(harness.state().view, View::ThirdPerson);
+        // a C typed into a field is a letter
+        harness.get_by_label("Address").focus();
+        harness.run();
+        harness.key_press(egui::Key::C);
+        harness.run();
+        assert_eq!(harness.state().view, View::ThirdPerson);
+    }
+
+    #[test]
+    fn in_third_person_the_world_is_seen_from_behind() {
+        let folder = folder("behind");
+        let mut viewer = placed(&folder);
+        wait_for_screen(&mut viewer);
+        let at = |viewer: &Viewer| viewer.built.as_ref().unwrap().scene.camera.position;
+        assert_eq!(at(&viewer).z, 0.0);
+        viewer.view = View::ThirdPerson;
+        wait_for_screen(&mut viewer);
+        assert!(at(&viewer).z < 0.0, "{:?}", at(&viewer));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_world_is_lit_as_the_server_has_it_or_fully() {
+        let folder = folder("light");
+        let mut viewer = placed(&folder);
+        let midnight = ToClient::TimeOfDay {
+            time: 0,
+            speed: 0.0,
+        };
+        viewer.hear(ToViewer::Message(midnight.encode().unwrap()));
+        // scenes built before the latest change may come first
+        let wait_for_sky = |viewer: &mut Viewer, fits: fn(u8) -> bool| {
+            for _ in 0..500 {
+                viewer.take_screen();
+                if viewer
+                    .built
+                    .as_ref()
+                    .is_some_and(|built| fits(built.scene.sky[2]))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no such sky");
+        };
+        wait_for_sky(&mut viewer, |blue| blue < 100);
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "Full brightness");
+        assert_eq!(harness.state().light, Light::Full);
+        wait_for_sky(harness.state_mut(), |blue| blue > 200);
+        click(&mut harness, "As the server has it");
+        assert_eq!(harness.state().light, Light::Server);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_options_say_what_is_connected_to_what() {
+        let viewer = Viewer {
+            token: "s3cret".into(),
+            ..Viewer::default()
+        };
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        assert!(shows(&harness, "Viewer to bot: not connected"));
+        assert!(shows(&harness, "Bot to server: not known"));
+        let viewer = harness.state_mut();
+        viewer.bot_address = Some("127.0.0.1:4000".into());
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+            server: Some("10.0.0.7:30000".into()),
+        });
+        harness.run();
+        for text in [
+            "Viewer to bot: 127.0.0.1:4000",
+            "Bot to server: 10.0.0.7:30000",
+            "Player: ada",
+            "Protocol: 51",
+        ] {
+            assert!(shows(&harness, text), "{text}");
+        }
+        assert!(!shows(&harness, "s3cret"));
+    }
+
+    #[test]
+    fn x_ray_leaves_out_the_chosen_nodes_at_full_brightness() {
+        let folder = folder("xray");
+        let mut viewer = placed(&folder);
+        let mut lone = MapBlock::filled(Node::new(CONTENT_AIR));
+        lone.set_node(V3s16 { x: 5, y: 5, z: 5 }, Node::new(CONTENT_UNKNOWN));
+        let block = ToClient::BlockData {
+            pos: V3s16 { x: 0, y: 0, z: 0 },
+            data: lone.encode_network(),
+        };
+        viewer.hear(ToViewer::Message(block.encode().unwrap()));
+        // a node that is always defined
+        viewer.xray.nodes.insert("unknown".into());
+        // the node's sides and the cube's, and then only the cube's
+        let faces = |viewer: &Viewer| {
+            viewer
+                .built
+                .as_ref()
+                .map_or(0, |built| built.scene.mesh.faces.len())
+        };
+        for _ in 0..500 {
+            viewer.take_screen();
+            if faces(&viewer) > 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // chosen, but X-ray is off
+        assert!(faces(&viewer) > 6);
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "X-ray mode (many servers ban it)");
+        assert!(shows(&harness, "1 chosen"));
+        for _ in 0..500 {
+            harness.state_mut().take_screen();
+            if faces(harness.state()) == 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(faces(harness.state()), 6);
+        let told = harness.state().told.as_ref().unwrap();
+        assert_eq!(told.light, Light::Full);
+        click(&mut harness, "Clear");
+        assert!(harness.state().xray.nodes.is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_options_are_kept_but_x_ray_starts_off() {
+        let folder = folder("options");
+        let file = folder.join("kept").join("viewer.txt");
+        let mut viewer = Viewer::default();
+        viewer.keep_options_in(file.clone());
+        // a file that is not there yet is no trouble
+        assert_eq!(viewer.view, View::FirstPerson);
+        viewer.xray.nodes.insert("default:stone".into());
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "Third person");
+        click(&mut harness, "Full brightness");
+        click(&mut harness, "X-ray mode (many servers ban it)");
+
+        let mut next = Viewer::default();
+        next.keep_options_in(file.clone());
+        assert_eq!(next.view, View::ThirdPerson);
+        assert_eq!(next.light, Light::Full);
+        assert!(next.xray.nodes.contains("default:stone"));
+        assert!(!next.xray_on);
+
+        std::fs::write(&file, "nonsense\nview=sideways\n").unwrap();
+        let mut spoiled = Viewer::default();
+        spoiled.keep_options_in(file);
+        assert_eq!(spoiled.view, View::FirstPerson);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.
+    fn placed(folder: &std::path::Path) -> Viewer {
+        let mut viewer = Viewer {
+            view_size: [200, 120],
+            ..Viewer::default()
+        };
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+            server: None,
+        });
+        for message in cube_ahead() {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        viewer.take_pictures(Some(Pictures::new(
+            DirMediaCache::new(folder).unwrap(),
+            Vec::new(),
+        )));
+        viewer
+    }
+
+    #[track_caller]
+    fn wait_for_screen(viewer: &mut Viewer) -> Image {
+        for _ in 0..500 {
+            if let Some(screen) = viewer.take_screen() {
+                return screen;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no screen");
     }
 
     /// A bot at the origin facing +z, with a red cube at its eyes' height two
@@ -1273,7 +1682,7 @@ mod tests {
         click(&mut harness, "Armor");
         assert!(harness.query_by_label("No armor yet").is_some());
         click(&mut harness, "Options");
-        assert!(harness.query_by_label("No options yet").is_some());
+        assert!(harness.query_by_label("First person").is_some());
         click(&mut harness, "Ender");
         // the chest goes, and its tab with it
         harness.state_mut().watched.has_ender_chest = false;

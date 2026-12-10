@@ -182,12 +182,13 @@ impl Viewers {
     /// Shows viewers what `client` holds from now on, in place of any
     /// watcher it had and any client watched before.
     pub fn watch<A: AuthProvider + 'static>(&self, client: &mut Client<A>) {
-        client.set_watcher(self.watcher());
+        let server = client.transport().peer_addr().ok();
+        client.set_watcher(self.watcher(server.map(|at| at.to_string())));
         // those already waiting are not left until something happens
         self.shared.wake.notify_one();
     }
 
-    fn watcher(&self) -> Watch {
+    fn watcher(&self, server: Option<String>) -> Watch {
         let mut hub = self.shared.hub();
         hub.watch += 1;
         let number = hub.watch;
@@ -198,6 +199,7 @@ impl Viewers {
         Watch {
             shared: self.shared.clone(),
             number,
+            server,
         }
     }
 
@@ -386,6 +388,8 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
 struct Watch {
     shared: Arc<Shared>,
     number: u64,
+    /// The address of the watched client's server.
+    server: Option<String>,
 }
 
 impl Watch {
@@ -424,7 +428,11 @@ fn player<A: AuthProvider>(session: &Session<A>) -> Option<ToViewer> {
 
 /// The frames that give a viewer the state as it is, if there is one to
 /// give.
-fn copy<A: AuthProvider>(session: &Session<A>, now: Duration) -> Option<Vec<u8>> {
+fn copy<A: AuthProvider>(
+    session: &Session<A>,
+    server: Option<&str>,
+    now: Duration,
+) -> Option<Vec<u8>> {
     // once the join is over, every file the server has is known
     if session.state() != State::Ready {
         return None;
@@ -432,6 +440,7 @@ fn copy<A: AuthProvider>(session: &Session<A>, now: Duration) -> Option<Vec<u8>>
     let mut bytes = encode(&ToViewer::Welcome {
         player_name: session.player_name().into(),
         protocol: session.server_protocol()?,
+        server: server.map(String::from),
     });
     let files = session.media_cache().map(|_| {
         session
@@ -519,7 +528,7 @@ impl<A: AuthProvider> Watcher<A> for Watch {
             hub.player = here;
         }
         if !hub.waiting.is_empty()
-            && let Some(bytes) = copy(session, now)
+            && let Some(bytes) = copy(session, self.server.as_deref(), now)
         {
             hub.cache = session.media_cache().cloned();
             hub.files = session.media_files().values().copied().collect();
@@ -615,7 +624,8 @@ mod tests {
             first,
             ToViewer::Welcome {
                 player_name: "ada".into(),
-                protocol: 51
+                protocol: 51,
+                server: None,
             }
         );
         // a mirror's session keeps no media
@@ -659,7 +669,7 @@ mod tests {
     #[test]
     fn a_viewer_gets_the_state_as_it_is_and_then_what_changes() {
         let viewers = listen();
-        let mut watch = viewers.watcher();
+        let mut watch = viewers.watcher(None);
         let mut bot = bot();
         viewers.activity("resting");
         let mut first = viewer(&viewers);
@@ -694,7 +704,7 @@ mod tests {
     #[test]
     fn viewers_hear_how_the_connection_is_and_start_over_with_a_new_one() {
         let viewers = listen();
-        let mut watch = viewers.watcher();
+        let mut watch = viewers.watcher(None);
         let bot = bot();
         let mut viewer = viewer(&viewers);
         look(&mut watch, &bot);
@@ -720,7 +730,7 @@ mod tests {
     #[test]
     fn a_bot_that_had_joined_before_it_was_watched_is_playing() {
         let viewers = listen();
-        let mut watch = viewers.watcher();
+        let mut watch = viewers.watcher(None);
         let bot = bot();
         let mut viewer = viewer(&viewers);
         look(&mut watch, &bot);
@@ -800,7 +810,7 @@ mod tests {
             cache.put(&sha1_of(data), data);
         }
         let viewers = listen();
-        let mut watch = viewers.watcher();
+        let mut watch = viewers.watcher(None);
         let mut session = joining(&cache);
         let mut viewer = viewer(&viewers);
         // no copy before the join is over, which is when the files are known

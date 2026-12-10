@@ -76,10 +76,11 @@ mod tests {
         until(&mut viewer, |frame| {
             *frame == ToViewer::Status(Status::Playing)
         });
-        until(
-            &mut viewer,
-            |frame| matches!(frame, ToViewer::Welcome { player_name, .. } if player_name == "alice"),
-        );
+        until(&mut viewer, |frame| {
+            matches!(frame, ToViewer::Welcome { player_name, server, .. }
+                    if player_name == "alice"
+                        && server.as_ref().is_some_and(|at| at.starts_with("127.0.0.1:")))
+        });
         doing("mining").unwrap();
         until(&mut viewer, |frame| {
             *frame == ToViewer::Activity("mining".into())
