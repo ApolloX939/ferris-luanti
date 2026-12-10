@@ -18,6 +18,7 @@ use ferris_luanti::viewer::link::{Menu, ToViewer};
 use ferris_luanti_render::form::Drawn;
 use ferris_luanti_render::image::Image;
 
+use crate::Tab;
 use crate::forms;
 use crate::media::Pictures;
 use crate::xray::XRay;
@@ -69,9 +70,10 @@ pub(crate) struct Wanted {
     pub(crate) xray: Option<Arc<XRay>>,
     /// In pixels.
     pub(crate) size: [u32; 2],
-    /// How wide the inventory screen may be, in pixels; 0 while it is not
-    /// looked at.
-    pub(crate) inventory_width: u32,
+    /// The tab of the side column looked at.
+    pub(crate) tab: Tab,
+    /// How wide its picture may be, in pixels; 0 while there is none to draw.
+    pub(crate) side_width: u32,
     /// How many pixels a point of the window is.
     pub(crate) scale: f32,
 }
@@ -84,8 +86,8 @@ pub(crate) struct Built {
     /// What lies over it, see-through where the player's screen has nothing,
     /// once the window's size is known.
     pub(crate) screen: Option<Image>,
-    /// The inventory screen, if it is wanted and there is one.
-    pub(crate) inventory: Option<Drawn>,
+    /// The picture of a tab, if one was wanted and there is one.
+    pub(crate) side: Option<(Tab, Option<Drawn>)>,
     /// The form over the view, if the bot has one open.
     pub(crate) popup: Option<Drawn>,
 }
@@ -221,12 +223,20 @@ fn build(
             );
             drawn.is_ok().then_some(image)
         });
-        let inventory = wanted.as_ref().and_then(|wanted| {
-            let width = wanted.inventory_width;
-            (width > 0)
-                .then(|| forms::inventory(copy.session(), &mut media, width, wanted.scale))
-                .flatten()
-        });
+        let side = wanted
+            .as_ref()
+            .filter(|wanted| wanted.side_width > 0)
+            .map(|wanted| {
+                let (width, scale) = (wanted.side_width, wanted.scale);
+                let session = copy.session();
+                let drawn = match wanted.tab {
+                    Tab::Inventory => forms::inventory(session, &mut media, width, scale),
+                    Tab::Armor => forms::armor(session, &mut media, width, scale),
+                    Tab::Ender => forms::ender(session, &mut media, width, scale),
+                    Tab::Options => None,
+                };
+                (wanted.tab, drawn)
+            });
         let popup = wanted
             .as_ref()
             .zip(menu.as_ref())
@@ -238,7 +248,7 @@ fn build(
             scene,
             pictures: pictures.clone(),
             screen,
-            inventory,
+            side,
             popup,
         };
         if to.send(built).is_err() {

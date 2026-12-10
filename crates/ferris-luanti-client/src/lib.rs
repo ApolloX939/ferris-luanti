@@ -214,13 +214,15 @@ pub struct Viewer {
     options_file: Option<(PathBuf, Saved)>,
     /// What the list of nodes is narrowed to.
     node_search: String,
-    /// The inventory screen, in the window.
-    inventory: Option<FormPicture>,
+    /// The picture of the tab looked at.
+    side_picture: Option<FormPicture>,
+    /// The tab it is of.
+    pictured: Tab,
     /// A drawing of it that is not in the window yet; `Some(None)` if there
     /// is none to show.
-    new_inventory: Option<Option<Drawn>>,
-    /// How wide it may be, in pixels; 0 while its tab is not looked at.
-    inventory_width: u32,
+    new_side: Option<Option<Drawn>>,
+    /// How wide it may be, in pixels; 0 while the tab has no picture.
+    side_width: u32,
     /// The form the bot has open.
     menu: Option<Menu>,
     /// Its picture, over the view.
@@ -279,9 +281,10 @@ impl Default for Viewer {
             options_file: None,
             screen: None,
             overlay: None,
-            inventory: None,
-            new_inventory: None,
-            inventory_width: 0,
+            side_picture: None,
+            pictured: Tab::default(),
+            new_side: None,
+            side_width: 0,
             menu: None,
             popup: None,
             new_popup: None,
@@ -376,8 +379,8 @@ impl Viewer {
         self.builder = None;
         self.screen = None;
         self.overlay = None;
-        self.inventory = None;
-        self.new_inventory = None;
+        self.side_picture = None;
+        self.new_side = None;
         self.close_form();
         self.ctx = ctx.clone();
         self.watched = Watched {
@@ -525,6 +528,8 @@ impl Viewer {
             }
         }
         if let Some(copy) = &self.copy {
+            self.watched.has_armor = forms::has_armor(copy.session());
+            self.watched.has_ender_chest = forms::has_ender_chest(copy.session());
             self.watched.position = copy
                 .session()
                 .player()
@@ -558,7 +563,8 @@ impl Viewer {
                 self.light
             },
             size: self.view_size,
-            inventory_width: self.inventory_width,
+            tab: self.tab,
+            side_width: self.side_width,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
@@ -577,8 +583,12 @@ impl Viewer {
                 self.screen = Some(screen);
             }
             // while the tab is away, the last drawing is kept
-            if self.inventory_width > 0 {
-                self.new_inventory = Some(built.inventory.take());
+            if let Some((tab, drawn)) = built.side.take()
+                && tab == self.tab
+                && self.side_width > 0
+            {
+                self.pictured = tab;
+                self.new_side = Some(drawn);
             }
             if self.menu.is_some() {
                 self.new_popup = Some(built.popup.take());
@@ -658,18 +668,23 @@ impl Viewer {
         self.popup_hidden = false;
     }
 
-    /// The inventory screen, with what is under the pointer said.
-    fn show_inventory(&self, ui: &mut Ui) {
-        let Some(inventory) = &self.inventory else {
+    /// The tab's picture, with what is under the pointer said.
+    fn show_side_picture(&self, ui: &mut Ui) {
+        let Some(shown) = &self.side_picture else {
             return;
         };
-        let size = inventory.picture.size_vec2() / ui.ctx().pixels_per_point();
-        ScrollArea::vertical().id_salt("inventory").show(ui, |ui| {
+        let name = match self.pictured {
+            Tab::Armor => "Worn armor",
+            Tab::Ender => "Ender chest",
+            Tab::Inventory | Tab::Options => "Inventory screen",
+        };
+        let size = shown.picture.size_vec2() / ui.ctx().pixels_per_point();
+        ScrollArea::vertical().id_salt(name).show(ui, |ui| {
             let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-            if let Some(color) = inventory.behind_color() {
+            if let Some(color) = shown.behind_color() {
                 ui.painter().rect_filled(area, 0.0, color);
             }
-            inventory.show(ui, response, area, "Inventory screen");
+            shown.show(ui, response, area, name);
         });
     }
 
@@ -932,12 +947,12 @@ impl Viewer {
     fn side(&mut self, ui: &mut Ui) {
         update_picture(
             ui.ctx(),
-            "inventory",
-            &mut self.inventory,
-            self.new_inventory.take(),
+            "side",
+            &mut self.side_picture,
+            self.new_side.take(),
         );
-        // set again below, if the inventory is looked at
-        let width = std::mem::take(&mut self.inventory_width);
+        // set again below, if a tab with a picture is looked at
+        let width = std::mem::take(&mut self.side_width);
         let tabs = self.tabs();
         // a tab that went away leaves the first one
         if !tabs.contains(&self.tab) {
@@ -958,24 +973,30 @@ impl Viewer {
                 }
             });
             ui.separator();
-            if self.tab == Tab::Inventory {
+            // another tab's picture is not this one's
+            if self.pictured != self.tab && self.tab != Tab::Options {
+                self.pictured = self.tab;
+                self.side_picture = None;
+                self.new_side = None;
+            }
+            if self.tab != Tab::Options {
                 let scale = ui.ctx().pixels_per_point();
                 let pixels = (ui.available_width() * scale).clamp(0.0, 4096.0) as u32;
                 // not smaller by a scrollbar's width each time round
-                self.inventory_width = if pixels.abs_diff(width) < 24 && width > 0 {
+                self.side_width = if pixels.abs_diff(width) < 24 && width > 0 {
                     width
                 } else {
                     pixels
                 };
             }
             match self.tab {
-                Tab::Inventory if self.inventory.is_some() => self.show_inventory(ui),
                 Tab::Options => {
                     ScrollArea::vertical()
                         .id_salt("options")
                         .auto_shrink(false)
                         .show(ui, |ui| self.options(ui));
                 }
+                _ if self.side_picture.is_some() => self.show_side_picture(ui),
                 _ => {
                     ui.label(self.tab.empty());
                 }
@@ -1770,21 +1791,21 @@ mod tests {
         }
         let mut harness = window(viewer);
         for _ in 0..500 {
-            if harness.state().inventory.is_some() {
+            if harness.state().side_picture.is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
             harness.run();
         }
         harness.run();
-        let shown = harness.state().inventory.as_ref().unwrap();
+        let shown = harness.state().side_picture.as_ref().unwrap();
         // the list reaches past the window, and all of it is as wide as the
         // tab at most, with whole pixels to the slot
         let [width, height] = shown.picture.size();
         let slot = height / 9 * 4;
         assert_eq!([width, height], [slot * 19 / 4, slot * 9 / 4]);
         assert!(width > 100, "{width}");
-        assert!(width <= harness.state().inventory_width as usize, "{width}");
+        assert!(width <= harness.state().side_width as usize, "{width}");
         assert!(!shows(&harness, "No inventory yet"));
         assert_eq!(shown.tips.len(), 1);
 
@@ -1886,6 +1907,137 @@ mod tests {
         hover(&mut harness, "Open form");
         assert!(shows(&harness, "mod:coal"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn list(name: &str, items: &[&str]) -> Vec<u8> {
+        let mut text = format!("List {name} {}\nWidth 0\n", items.len());
+        for item in items {
+            match *item {
+                "" => text.push_str("Empty\n"),
+                item => text.push_str(&format!("Item {item}\n")),
+            }
+        }
+        text.push_str("EndInventoryList\nEndInventory\n");
+        text.into_bytes()
+    }
+
+    fn holds(data: Vec<u8>) -> ToViewer {
+        ToViewer::Message(message(ToClient::Inventory {
+            data,
+            skip_wield_anim: false,
+        }))
+    }
+
+    #[test]
+    fn armor_in_a_list_of_its_own_has_a_tab_with_the_model() {
+        let folder = folder("armor");
+        let red = Image::new(1, 1, [255, 0, 0, 255]).to_png();
+        // a square that faces whoever looks from the front
+        let square = b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\n\
+            vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\n\
+            f 1/1/1 2/2/1 3/3/1 4/4/1\n";
+        let cache = DirMediaCache::new(&folder).unwrap();
+        cache.put(&sha1_of(&red), &red);
+        cache.put(&sha1_of(square), square);
+        let listed = vec![
+            ("red.png".to_string(), sha1_of(&red)),
+            ("square.obj".to_string(), sha1_of(square)),
+        ];
+        let mut viewer = placed(&folder);
+        viewer.take_pictures(Some(Pictures::new(cache, listed)));
+        assert!(!viewer.tabs().contains(&Tab::Armor));
+        // the bot's own object, as the server dresses it
+        let init = ObjectInit {
+            name: "ada".into(),
+            is_player: true,
+            id: 7,
+            position: V3f::default(),
+            rotation: V3f::default(),
+            hp: 20,
+            messages: Vec::new(),
+        };
+        let dressed = ObjectCommand::SetProperties(Box::new(ObjectProperties {
+            visual: "mesh".into(),
+            mesh: "square.obj".into(),
+            textures: vec!["red.png".into()],
+            ..ObjectProperties::default()
+        }));
+        for message in [
+            ToClient::ActiveObjectRemoveAdd {
+                removed: Vec::new(),
+                added: vec![AddedObject {
+                    id: 7,
+                    kind: ACTIVEOBJECT_TYPE_GENERIC,
+                    init: init.encode().unwrap(),
+                }],
+            },
+            ToClient::ActiveObjectMessages(vec![ObjectMessage {
+                id: 7,
+                data: dressed.encode(),
+            }]),
+            ToClient::DetachedInventory {
+                name: "ada_armor".into(),
+                data: Some(list("armor", &["mod:helmet", "", "", "", "", ""])),
+            },
+        ] {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        let mut harness = window(viewer);
+        click(&mut harness, "Armor");
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        let shown = harness.state().side_picture.as_ref().unwrap();
+        assert_eq!(shown.tips.len(), 1);
+        assert!(shown.tips[0].text.contains("mod:helmet"));
+        // the model is on the left
+        let [left, _, _, _] = shown.tips[0].area;
+        assert!(left > shown.picture.size()[0] as i32 / 3, "{left}");
+        assert!(harness.query_by_label("Worn armor").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn armor_and_an_ender_chest_in_the_players_lists_have_tabs() {
+        let folder = folder("lists");
+        let mut viewer = placed(&folder);
+        let mut data = list("armor", &["", "mod:helmet", "", "", ""]);
+        // two lists make one inventory
+        data.truncate(data.len() - "EndInventory\n".len());
+        data.extend(list("enderchest", &["", "mod:pearl 3"]));
+        viewer.hear(holds(data));
+        assert_eq!(
+            viewer.tabs(),
+            [Tab::Inventory, Tab::Armor, Tab::Ender, Tab::Options]
+        );
+        let mut harness = window(viewer);
+        click(&mut harness, "Armor");
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        let [left, top, ..] = harness.state().side_picture.as_ref().unwrap().tips[0].area;
+        let at = harness.get_by_label("Worn armor").rect().min;
+        harness.hover_at(at + egui::vec2(left as f32 + 4.0, top as f32 + 4.0));
+        for _ in 0..10 {
+            harness.step();
+        }
+        assert!(shows(&harness, "mod:helmet"));
+        click(&mut harness, "Ender");
+        // not the armor's picture while the chest's is being drawn
+        wait_until(&mut harness, |viewer| viewer.side_picture.is_some());
+        assert!(harness.query_by_label("Worn armor").is_none());
+        let shown = harness.state().side_picture.as_ref().unwrap();
+        assert!(shown.tips[0].text.contains("mod:pearl"));
+        assert!(harness.query_by_label("Ender chest").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_void_chest_has_the_ender_tab() {
+        let mut viewer = Viewer::default();
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+            server: None,
+        });
+        viewer.hear(holds(list("void_chest:void_chest", &[""])));
+        assert_eq!(viewer.tabs(), [Tab::Inventory, Tab::Ender, Tab::Options]);
     }
 
     /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.
