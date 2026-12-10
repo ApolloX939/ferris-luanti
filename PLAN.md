@@ -208,9 +208,9 @@ Knowing about armor and ender chests belongs to the viewer, not to the library.
 
 - One viewer at a time can have control; the others only watch
 - A second viewer that asks while one has control is refused
-- The bot program decides when there is control: it is off until the program allows it, and the program turns it off and on whenever and wherever it wants. While it is off the controller's input is ignored, and the viewer says why. The library does not guess when the program is busy
+- The bot program decides when there is control: it is off until the program allows it, and the program turns it off and on whenever and wherever it wants. Turning it off takes it from whoever has it, and it is free again once on. The viewer says how control stands, in fixed words. The library does not guess when the program is busy
 - A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
-- Control from another computer needs a long token
+- Control from another computer needs a token the library made, not one the program picked
 - Control sends the same requests as the bindings
 
 ### 14. First release
