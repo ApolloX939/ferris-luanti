@@ -25,11 +25,12 @@ use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
+use ferris_luanti_render::image::Image;
 
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
-use view::{Builder, Built};
+use view::{Builder, Built, Window};
 
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
@@ -170,6 +171,14 @@ pub struct Viewer {
     copy: Option<Mirror>,
     /// How big the world's picture should be, in pixels.
     view_size: [u32; 2],
+    /// How many pixels a point of the window is.
+    scale: f32,
+    /// What the builder was last told of the window.
+    fitted: Option<Window>,
+    /// A drawing of the player's screen that has not been taken.
+    screen: Option<Image>,
+    /// That drawing, in the window.
+    overlay: Option<egui::TextureHandle>,
     /// Builds the scenes of the copy.
     builder: Option<Builder>,
     /// The last scene built.
@@ -204,6 +213,10 @@ impl Default for Viewer {
             pictures: None,
             copy: None,
             view_size: [0, 0],
+            scale: 1.0,
+            fitted: None,
+            screen: None,
+            overlay: None,
             builder: None,
             built: None,
             changed: false,
@@ -259,6 +272,8 @@ impl Viewer {
         self.shown = false;
         self.built = None;
         self.builder = None;
+        self.screen = None;
+        self.overlay = None;
         self.ctx = ctx.clone();
         self.watched = Watched {
             connection: Connection::Connecting,
@@ -325,6 +340,8 @@ impl Viewer {
                 copies.map(|(copy, other)| {
                     self.copy = Some(copy);
                     self.builder = Some(Builder::new(other, self.started, self.ctx.clone()));
+                    self.fitted = None;
+                    self.fit();
                     Vec::new()
                 })
             }
@@ -405,19 +422,52 @@ impl Viewer {
         pictures.cache.get(pictures.files.get(name)?)
     }
 
+    /// Tells the builder of the window, if it has changed.
+    fn fit(&mut self) {
+        let window = Window {
+            size: self.view_size,
+            scale: self.scale,
+        };
+        if let Some(builder) = &self.builder
+            && self.fitted != Some(window)
+        {
+            builder.fit(window);
+            self.fitted = Some(window);
+        }
+    }
+
+    /// Takes in what the builder has made.
+    fn receive(&mut self) {
+        self.fit();
+        if let Some(mut built) = self.builder.as_ref().and_then(Builder::latest) {
+            if let Some(screen) = built.screen.take() {
+                self.screen = Some(screen);
+            }
+            self.built = Some(built);
+            self.changed = true;
+        }
+    }
+
+    /// A new drawing of the player's screen, if there is one: see-through
+    /// where it has nothing, to lie over the world. It is built with the
+    /// scenes, so it is not there at once.
+    pub fn take_screen(&mut self) -> Option<Image> {
+        self.receive();
+        self.screen.take()
+    }
+
     /// A new picture of the world from the bot's eyes, if there is a new
     /// scene or the window's part for it has another size. The scenes are
     /// built on another thread, so one is not there at once.
     pub fn draw_world(&mut self, painter: &mut Painter) -> Option<wgpu::Texture> {
-        if let Some(built) = self.builder.as_ref().and_then(Builder::latest) {
-            self.built = Some(built);
-            self.changed = true;
-        }
+        self.receive();
         let size = self.view_size;
         if !(self.changed || size != self.painted_size) || size.contains(&0) {
             return None;
         }
-        let Built { scene, pictures } = self.built.as_ref()?;
+        let Built {
+            scene, pictures, ..
+        } = self.built.as_ref()?;
         if std::mem::take(&mut self.new_server) {
             painter.forget();
         }
@@ -484,26 +534,54 @@ impl Viewer {
             // the card takes no picture longer than this
             let pixels = |points: f32| (points * scale).round().clamp(0.0, 4096.0) as u32;
             self.view_size = [pixels(area.width()), pixels(area.height())];
+            self.scale = scale;
+            self.update_screen(ui.ctx());
             if let Some(id) = self.surface.filter(|_| self.shown) {
-                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                ui.painter().image(id, area, whole, egui::Color32::WHITE);
+                cover(ui, id, area);
             }
-            ui.label(self.watched.connection.text());
-            match &self.pictures {
-                Some(Some(pictures)) => {
-                    let (here, all) = pictures.count();
-                    ui.label(format!("Textures and models: {here} of {all}"));
-                }
-                Some(None) => {
-                    ui.label("The bot keeps no media cache, so there is nothing to draw with");
-                }
-                None => {}
+            // the player's screen, over the world
+            if let Some(overlay) = &self.overlay {
+                cover(ui, overlay.id(), area);
+            }
+            // its chat is where these words are, so while all is well they go
+            if self.overlay.is_none() || self.watched.connection != Connection::Playing {
+                self.say_how_it_stands(ui);
             }
             if self.link.is_none() {
                 self.form(ui);
             }
             ui.allocate_space(ui.available_size());
         });
+    }
+
+    /// Puts a new drawing of the player's screen in the window.
+    fn update_screen(&mut self, ctx: &egui::Context) {
+        let Some(image) = self.take_screen() else {
+            return;
+        };
+        let size = [image.width() as usize, image.height() as usize];
+        let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
+        let options = egui::TextureOptions::NEAREST;
+        match &mut self.overlay {
+            Some(overlay) => overlay.set(colors, options),
+            None => self.overlay = Some(ctx.load_texture("screen", colors, options)),
+        }
+        ctx.request_repaint();
+    }
+
+    /// The connection, and how far the textures have got.
+    fn say_how_it_stands(&self, ui: &mut Ui) {
+        ui.label(self.watched.connection.text());
+        match &self.pictures {
+            Some(Some(pictures)) => {
+                let (here, all) = pictures.count();
+                ui.label(format!("Textures and models: {here} of {all}"));
+            }
+            Some(None) => {
+                ui.label("The bot keeps no media cache, so there is nothing to draw with");
+            }
+            None => {}
+        }
     }
 
     /// Where a bot is and what it wants to be told.
@@ -617,6 +695,12 @@ impl Arguments {
         }
         Ok(parsed)
     }
+}
+
+/// Draws a whole texture over `area`.
+fn cover(ui: &Ui, id: egui::TextureId, area: egui::Rect) {
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    ui.painter().image(id, area, whole, egui::Color32::WHITE);
 }
 
 /// Adds the lines of `text`, dropping the oldest past what is kept.
@@ -1020,6 +1104,86 @@ mod tests {
         let turned = wait(&mut viewer);
         let pixels = read(&device, &queue, &turned);
         assert!(pixels[(25 * 80 + 40) * 4] < pixels[(25 * 80 + 40) * 4 + 2]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_players_screen_is_drawn_to_lie_over_the_world() {
+        let folder = folder("screen");
+        let mut viewer = Viewer {
+            view_size: [200, 120],
+            ..Viewer::default()
+        };
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        for message in cube_ahead() {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        viewer.take_pictures(Some(Pictures::new(
+            DirMediaCache::new(&folder).unwrap(),
+            Vec::new(),
+        )));
+
+        let wait = |viewer: &mut Viewer| {
+            for _ in 0..500 {
+                if let Some(screen) = viewer.take_screen() {
+                    return screen;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no screen");
+        };
+        let screen = wait(&mut viewer);
+        assert_eq!((screen.width(), screen.height()), (200, 120));
+        // the crosshair, and nothing where there is no part of the screen
+        assert_eq!(screen.pixel(100, 60), Some([255; 4]));
+        assert_eq!(screen.pixel(150, 5), Some([0; 4]));
+        // each one once
+        assert!(viewer.take_screen().is_none());
+        // a new size has it drawn anew
+        viewer.view_size = [100, 60];
+        let smaller = wait(&mut viewer);
+        assert_eq!((smaller.width(), smaller.height()), (100, 60));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_players_screen_takes_the_place_of_the_words_while_it_plays() {
+        let folder = folder("overlay");
+        let mut harness = window(Viewer::default());
+        let viewer = harness.state_mut();
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        viewer.hear(ToViewer::Status(Status::Playing));
+        for message in cube_ahead() {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        viewer.take_pictures(Some(Pictures::new(
+            DirMediaCache::new(&folder).unwrap(),
+            Vec::new(),
+        )));
+        harness.run();
+        for _ in 0..500 {
+            if harness.state().overlay.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            harness.run();
+        }
+        let viewer = harness.state();
+        let overlay = viewer.overlay.as_ref().unwrap();
+        // one pixel of it to one of the window's
+        assert_eq!(overlay.size().map(|n| n as u32), viewer.view_size);
+        assert!(!shows(&harness, "Playing"));
+        assert!(!shows(&harness, "Textures and models"));
+        // what else the bot is, is still said
+        harness.state_mut().hear(ToViewer::Status(Status::Died));
+        harness.run();
+        assert!(shows(&harness, "Died"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
