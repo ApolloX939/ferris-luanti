@@ -3,7 +3,7 @@
 use ferris_luanti_proto::content::AlphaMode;
 use ferris_luanti_proto::wire::V3f;
 
-use crate::camera::{Camera, Projection};
+use crate::camera::{Camera, NEAR, Projection};
 use crate::image::{Image, Rgba};
 
 /// A corner of a triangle.
@@ -17,9 +17,6 @@ pub struct Vertex {
     /// What red, green and blue are multiplied by.
     pub color: [f32; 3],
 }
-
-/// How near the camera a thing is cut off, in nodes (`BS * 0.1` in Luanti).
-const NEAR: f32 = 0.1;
 
 /// A picture being drawn from a camera.
 #[derive(Debug)]

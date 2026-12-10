@@ -33,6 +33,9 @@ pub struct Projection {
     focal: f32,
 }
 
+/// How near the camera a thing is cut off, in nodes (`BS * 0.1` in Luanti).
+pub(crate) const NEAR: f32 = 0.1;
+
 impl Camera {
     /// An eye at `position` facing +z, level.
     pub fn at(position: V3f) -> Self {
@@ -48,6 +51,36 @@ impl Camera {
     pub(crate) fn axes(&self) -> [V3f; 2] {
         let projection = self.projection(1, 1);
         [projection.right, projection.up]
+    }
+
+    /// The camera for a picture `width` by `height` pixels as a matrix for a
+    /// graphics card, by columns: it takes a point of the world to clip
+    /// space, with y up. The depth is 1 at the near plane and falls towards 0
+    /// far off, so that the greater of two is the nearer.
+    pub fn clip_matrix(&self, width: u32, height: u32) -> [[f32; 4]; 4] {
+        let Projection {
+            eye,
+            right,
+            up,
+            forward,
+            focal,
+            ..
+        } = self.projection(width, height);
+        let across = 2.0 * focal / width as f32;
+        let upward = 2.0 * focal / height as f32;
+        let from_eye = |axis: V3f| -(axis.x * eye.x + axis.y * eye.y + axis.z * eye.z);
+        let column = |r: f32, u: f32, f: f32| [r * across, u * upward, 0.0, f];
+        [
+            column(right.x, up.x, forward.x),
+            column(right.y, up.y, forward.y),
+            column(right.z, up.z, forward.z),
+            [
+                from_eye(right) * across,
+                from_eye(up) * upward,
+                NEAR,
+                from_eye(forward),
+            ],
+        ]
     }
 
     /// This camera for a picture `width` by `height` pixels.
@@ -125,6 +158,24 @@ mod tests {
     fn what_is_straight_ahead_is_in_the_middle() {
         let camera = Camera::at(v(1.0, 2.0, 3.0));
         assert!(close(appears(camera, v(1.0, 2.0, 8.0)), [80.0, 50.0]));
+    }
+
+    #[test]
+    fn the_matrix_puts_a_point_where_the_projection_does() {
+        let mut camera = Camera::at(v(1.0, 2.0, 3.0));
+        (camera.yaw, camera.pitch) = (35.0, 20.0);
+        let matrix = camera.clip_matrix(160, 100);
+        let point = v(-3.0, 1.0, 9.0);
+        let world = [point.x, point.y, point.z, 1.0];
+        let [x, y, z, w]: [f32; 4] =
+            std::array::from_fn(|row| (0..4).map(|c| matrix[c][row] * world[c]).sum());
+        let projection = camera.projection(160, 100);
+        let seen = projection.view(point);
+        let [across, down] = projection.screen(seen);
+        assert!((80.0 * (1.0 + x / w) - across).abs() < 0.01);
+        assert!((50.0 * (1.0 - y / w) - down).abs() < 0.01);
+        // the depth is how near it is: 1 at the near plane, towards 0 far off
+        assert!((w - seen[2]).abs() < 0.001 && (z / w - NEAR / seen[2]).abs() < 0.001);
     }
 
     #[test]
