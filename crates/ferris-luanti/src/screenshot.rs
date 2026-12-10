@@ -43,7 +43,7 @@ use ferris_luanti_proto::content::ContentFeatures;
 use ferris_luanti_proto::hud::HUD_FLAG_WIELDITEM;
 use ferris_luanti_proto::wire::V3f;
 use ferris_luanti_render::camera::Camera;
-use ferris_luanti_render::image::Rgba;
+use ferris_luanti_render::image::{Image, Rgba};
 use ferris_luanti_render::model::Playing;
 use ferris_luanti_render::scene::Mesh;
 use ferris_luanti_render::{hud, picture, scene};
@@ -320,7 +320,54 @@ pub fn take<A: AuthProvider>(
     let now = client.elapsed();
     let Scene { mesh, camera, sky } = scene(session, now, media, view, light)?;
     let mut image = picture::take(&mesh, &camera, width, height, sky, &mut *media);
+    let on_screen = Screen {
+        view,
+        light,
+        hud,
+        scale: 1.0,
+    };
+    screen(&mut image, session, now, media, &camera, &on_screen)?;
+    Ok(image.to_png())
+}
 
+/// How [`screen`] draws what is over the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    /// Where the player is seen from.
+    pub view: View,
+    /// How the world is lit, which the held item follows.
+    pub light: Light,
+    /// Whether the player's screen is drawn: without it only the color that
+    /// being inside something gives the view.
+    pub hud: bool,
+    /// How much larger things are than Luanti's `hud_scaling` of 1 on a
+    /// screen of 96 dots to the inch.
+    pub scale: f32,
+}
+
+/// Draws over `image` what [`take`] puts over the world: the player's screen
+/// as `session` holds it at `now`. `camera` is the one the world is seen
+/// from, as [`scene`] gives it. On a see-through picture, the result can be
+/// laid over a world drawn by other means.
+///
+/// # Errors
+///
+/// [`ScreenshotError`] says why there is nothing to draw.
+pub fn screen<A: AuthProvider>(
+    image: &mut Image,
+    session: &Session<A>,
+    now: Duration,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    camera: &Camera,
+    how: &Screen,
+) -> Result<(), ScreenshotError> {
+    let Screen {
+        view,
+        light,
+        hud,
+        scale,
+    } = *how;
+    let camera = *camera;
     let third = view == View::ThirdPerson;
     let Some(feet) = session.player().position() else {
         return Err(ScreenshotError::NotPlaced);
@@ -344,7 +391,7 @@ pub fn take<A: AuthProvider>(
             node,
         })
     };
-    let chat: Vec<&str> = client.recent_chat().collect();
+    let chat: Vec<&str> = session.hud().chat(now).collect();
     let light = lit(session, now, light);
     let blocks: Vec<_> = session.world().blocks().collect();
     // what is on the player's screen, which without the HUD is only the tint
@@ -357,9 +404,9 @@ pub fn take<A: AuthProvider>(
     let tint = scene::view_tint(&blocks, camera.position, feet, &mut definition, light);
     let held_light = scene::held_light(&blocks, feet, &mut definition, light);
     hud::draw(
-        &mut image,
+        image,
         &hud::Screen {
-            scale: 1.0,
+            scale,
             elements: if hud { on_screen.elements() } else { &nothing },
             flags,
             pointing_at_object: false,
@@ -380,7 +427,7 @@ pub fn take<A: AuthProvider>(
             media,
         },
     );
-    Ok(image.to_png())
+    Ok(())
 }
 
 /// The animations of an object, the one that counts most first.
