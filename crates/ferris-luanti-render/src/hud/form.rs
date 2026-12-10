@@ -5,11 +5,12 @@
 //! inventory slot; here they are drawn with so many pixels to the slot.
 
 mod style;
+mod text;
 
 use std::collections::{BTreeMap, HashMap};
 
 use ferris_luanti_proto::formspec::{
-    Element, FieldKind, Formspec, ListLocation, Placed, Pos, Size, TooltipTarget,
+    Element, FieldKind, Formspec, ListLocation, Placed, Pos, Size, TableColumn, TooltipTarget,
 };
 use ferris_luanti_proto::hud::HudElement;
 use ferris_luanti_proto::inventory::ItemStack;
@@ -23,6 +24,7 @@ use crate::color;
 use crate::image::{Image, Rgba};
 use crate::scene::{self, Item};
 use style::{Style, Styles, kind_of};
+use text::TableLook;
 
 /// The widest and tallest a form is drawn, in pixels.
 const MAX_SIDE: f32 = 4096.0;
@@ -93,6 +95,9 @@ struct Painting<'a, 'b, 'i> {
     slots: Slots,
     tips: Vec<Tip>,
     styles: Styles,
+    /// The `tablecolumns[]` and `tableoptions[]` for the tables to come.
+    columns: Vec<TableColumn>,
+    table_look: TableLook,
 }
 
 /// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
@@ -177,6 +182,8 @@ pub fn draw<'r, 'i>(
         },
         tips: Vec::new(),
         styles: Styles::of(&spec.elements),
+        columns: Vec::new(),
+        table_look: TableLook::default(),
     };
     // list colors have no place, so they are not in the layout
     for element in &spec.elements {
@@ -218,6 +225,8 @@ impl Painting<'_, '_, '_> {
             Element::ListImages { slot, .. } => {
                 self.slots.image = slot.clone().filter(|name| !name.is_empty());
             }
+            Element::TableColumns(columns) => self.columns.clone_from(columns),
+            Element::TableOptions(options) => self.table_look.say(options),
             _ => {}
         }
     }
@@ -386,6 +395,29 @@ impl Painting<'_, '_, '_> {
             } => {
                 if let Some(area) = area {
                     self.tabs(captions, *current, area);
+                }
+            }
+            Element::TextList {
+                items,
+                selected,
+                transparent,
+                ..
+            } => {
+                if let Some(area) = area {
+                    self.text_list(items, *selected, area, *transparent);
+                }
+            }
+            Element::Table {
+                cells, selected, ..
+            } => {
+                if let Some(area) = area {
+                    let (columns, look) = (self.columns.clone(), self.table_look);
+                    self.table(&columns, look, cells, *selected, area);
+                }
+            }
+            Element::Hypertext { text, .. } => {
+                if let Some(area) = area {
+                    self.hypertext(text, area);
                 }
             }
             Element::Box { color, .. } => {
@@ -603,6 +635,16 @@ impl Painting<'_, '_, '_> {
                     if let Some((Some(pos), Some(size))) = found.map(|i| (i.pos, i.size)) {
                         let area = self.area(pos, size);
                         self.tip(area, translate_without_catalog(text));
+                    }
+                }
+                Element::HyperTip { target, text, .. } => {
+                    let found = placed.iter().find(|item| match target {
+                        TooltipTarget::Element(name) => kind_of(item.element).1 == name,
+                        TooltipTarget::Area { .. } => std::ptr::eq(item.element, element),
+                    });
+                    if let Some((Some(pos), Some(size))) = found.map(|i| (i.pos, i.size)) {
+                        let area = self.area(pos, size);
+                        self.tip(area, text::plain(&translate_without_catalog(text)));
                     }
                 }
                 _ => {}
@@ -853,6 +895,7 @@ mod tests {
     use ferris_luanti_proto::inventory::InventoryLocation;
 
     use super::super::tests::item_definition;
+    use super::text::{CHOSEN, LIST};
     use super::*;
 
     const RED: Rgba = [255, 0, 0, 255];
@@ -1160,6 +1203,46 @@ mod tests {
         let first = (1..80).find(|&x| at(x) == TAB).unwrap();
         let second = (1..80).find(|&x| at(x) == CURRENT_TAB).unwrap();
         assert!(first < second);
+    }
+
+    /// Whether any pixel of the part is `color`.
+    fn has(form: &Drawn, [x0, y0, x1, y1]: [u32; 4], color: Rgba) -> bool {
+        (y0..y1).any(|y| (x0..x1).any(|x| form.image.pixel(x, y) == Some(color)))
+    }
+
+    #[test]
+    fn a_text_list_shows_its_rows_in_their_colors_with_one_chosen() {
+        let form = on_black("textlist[0,0;4,2;a;II,#ff0000II,##II;2]");
+        // the first row, then the second, which is the chosen one
+        assert!(has(&form, [0, 0, 80, 8], [255; 4]));
+        assert!(has(&form, [0, 8, 80, 16], RED));
+        assert_eq!(form.image.pixel(70, 12), Some(CHOSEN));
+        assert_eq!(form.image.pixel(70, 4), Some(LIST));
+    }
+
+    #[test]
+    fn a_table_is_in_columns_as_it_says() {
+        let form = on_black(
+            "tableoptions[background=#0000ff;highlight=#00ff00]\
+             tablecolumns[color;text;text]\
+             table[0,0;4,2;a;#ff0000,II,III,#ffffff,I,I;2]",
+        );
+        // a row's color goes to the cells after it
+        assert!(has(&form, [0, 0, 20, 8], RED));
+        assert!(has(&form, [24, 0, 60, 8], RED));
+        assert_eq!(form.image.pixel(75, 12), Some(GREEN));
+        assert_eq!(form.image.pixel(75, 30), Some([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn hypertext_shows_its_words_and_pictures_without_the_tags() {
+        let form = on_black(
+            "hypertext[0,0;4,2;a;<style color=#ff0000>II</style>\n<img name=green.png width=6 height=6>]",
+        );
+        assert!(has(&form, [0, 0, 12, 8], RED));
+        // nothing of the tags is written after it
+        assert!(!has(&form, [14, 0, 80, 8], RED));
+        assert!(has(&form, [0, 8, 6, 14], GREEN));
     }
 
     #[test]
