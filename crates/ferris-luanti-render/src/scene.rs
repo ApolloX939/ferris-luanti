@@ -564,12 +564,15 @@ pub fn of_objects(
     light: Light,
     cache: &mut Cache,
 ) -> Mesh {
-    let map = Map::of(blocks);
+    // this is done for every frame: reading all of a large world would take
+    // longer than that
+    let near = objects::near(blocks, objects);
+    let map = Map::of(&near);
     let mut built = Builder {
         mesh: Mesh::default(),
         textures: HashMap::new(),
         map: &map,
-        lighter: Lighter::new(light, blocks, &mut definition),
+        lighter: Lighter::new(light, &near, &mut definition),
         model_faces: mesh::MAX_MODEL_FACES,
         models: std::mem::take(&mut cache.models),
         palettes: std::mem::take(&mut cache.palettes),
