@@ -2,9 +2,30 @@
 
 use std::io::{self, BufReader};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::link::{Hello, ToBot, ToViewer, VERSION};
 use super::seal::{self, Greeting, SealedRead, SealedWrite};
+
+/// Tells a bot things, for [`Incoming::asker`].
+#[derive(Clone)]
+pub struct Asker(Arc<Mutex<SealedWrite<TcpStream>>>);
+
+impl std::fmt::Debug for Asker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // not its keys
+        f.debug_struct("Asker").finish_non_exhaustive()
+    }
+}
+
+impl Asker {
+    /// Tells the bot something.
+    pub fn ask(&self, request: &ToBot) -> io::Result<()> {
+        // a half-written frame ends the link, which the reader finds out
+        let mut to = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        request.write(&mut *to)
+    }
+}
 
 /// What a bot sends.
 pub struct Incoming {
@@ -16,7 +37,7 @@ pub struct Incoming {
 enum State {
     /// The bot has been greeted and has not answered.
     Greeting(Greeting),
-    Open(SealedRead<BufReader<TcpStream>>, SealedWrite<TcpStream>),
+    Open(SealedRead<BufReader<TcpStream>>, Asker),
     /// The bot would not have this viewer, or the greeting failed.
     Over,
 }
@@ -48,14 +69,20 @@ impl Incoming {
         // the first thing sealed shows the bot that this is no old greeting
         // sent again
         Hello { version: VERSION }.write(&mut to)?;
-        self.state = State::Open(from, to);
+        self.state = State::Open(from, Asker(Arc::new(Mutex::new(to))));
         self.next_frame()
     }
 
     /// Tells the bot something. Only once a frame has come from it.
     pub fn ask(&mut self, request: &ToBot) -> io::Result<()> {
-        match &mut self.state {
-            State::Open(_, to) => request.write(to),
+        self.asker()?.ask(request)
+    }
+
+    /// A way to tell the bot things from another thread, while this one
+    /// waits for frames. There is none before a frame has come from the bot.
+    pub fn asker(&self) -> io::Result<Asker> {
+        match &self.state {
+            State::Open(_, asker) => Ok(asker.clone()),
             State::Greeting(_) | State::Over => Err(io::ErrorKind::NotConnected.into()),
         }
     }

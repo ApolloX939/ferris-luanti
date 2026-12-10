@@ -214,6 +214,7 @@ The view moves every frame, not only when the world is built again: the bot, its
 - A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
 - Control from another computer needs a token the library made, not one the program picked
 - Control sends the same requests as the bindings
+- Done: looking, walking and chat. A button takes control. Clicking the view captures the mouse, as in Luanti, and Esc gives it back; the person's own look shows at once. WASD, Space, Shift and E move, K, J and H switch flying, fast and noclip (used only with the privilege), and T or / opens the chat. Whoever has control can send server commands, with the bot's privileges
 
 ### 14. First release
 

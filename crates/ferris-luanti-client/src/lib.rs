@@ -10,6 +10,7 @@ pub mod gpu;
 mod link;
 mod media;
 mod motion;
+mod pilot;
 mod saved;
 #[cfg(test)]
 mod testing;
@@ -29,8 +30,9 @@ use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::screenshot::{self, Light, Pose, View};
 use ferris_luanti::session::{Event, Mirror};
+use ferris_luanti::viewer::Asker;
 pub use ferris_luanti::viewer::link::Control;
-use ferris_luanti::viewer::link::{Menu, Status, ToViewer};
+use ferris_luanti::viewer::link::{Menu, Status, ToBot, ToViewer};
 use ferris_luanti_render::camera::Camera;
 use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
@@ -40,6 +42,7 @@ use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
 use motion::Motion;
+use pilot::Pilot;
 use saved::Saved;
 use view::{Builder, Built, Wanted};
 use xray::XRay;
@@ -175,6 +178,21 @@ pub struct Viewer {
     /// Why there is no link, if something went wrong.
     problem: Option<String>,
     link: Option<Link>,
+    /// What the bot is told things through.
+    asker: Option<Asker>,
+    /// What it was told.
+    #[cfg(test)]
+    asked: Vec<ToBot>,
+    /// The mouse and keys, while they steer the bot.
+    pilot: Pilot,
+    /// The line of chat being written.
+    line: String,
+    /// Whether the chat's field is to be written in.
+    say_now: bool,
+    /// Whether the mouse is captured again once the line is said.
+    recapture: bool,
+    /// Where the view is in the window.
+    view_area: egui::Rect,
     /// The address of the bot there is a link to.
     bot_address: Option<String>,
     /// What that bot says of its server.
@@ -264,6 +282,14 @@ impl Default for Viewer {
             token: String::new(),
             problem: None,
             link: None,
+            asker: None,
+            #[cfg(test)]
+            asked: Vec::new(),
+            pilot: Pilot::default(),
+            line: String::new(),
+            say_now: false,
+            recapture: false,
+            view_area: egui::Rect::ZERO,
             bot_address: None,
             joined: None,
             media_folder: media::usual_folder(),
@@ -401,6 +427,7 @@ impl Viewer {
 
     fn disconnect(&mut self) {
         self.link = None;
+        self.asker = None;
         self.bot_address = None;
         // nobody controls a bot through no link
         self.watched.control = Control::WatchOnly;
@@ -421,6 +448,7 @@ impl Viewer {
     pub fn listen(&mut self) {
         while let Some(link) = &self.link {
             match link.heard.try_recv() {
+                Ok(Heard::Open(asker)) => self.asker = Some(asker),
                 Ok(Heard::Frame(frame)) => self.hear(frame),
                 Ok(Heard::Media(pictures)) => self.take_pictures(pictures),
                 Ok(Heard::Over(why)) => {
@@ -652,7 +680,11 @@ impl Viewer {
             .world()
             .objects()
             .map(|o| (o.id, o.position, o.rotation));
-        let (shown, in_motion) = self.motion.sample(now, pose, objects);
+        let (mut shown, in_motion) = self.motion.sample(now, pose, objects);
+        // one's own look is not waited for
+        if let (Some((pitch, yaw)), Some(own)) = (self.pilot.look, shown.player.as_mut()) {
+            (own.pitch, own.yaw) = (pitch, yaw);
+        }
         self.in_motion = in_motion;
         let pictures = &built.pictures;
         let mut media = |name: &str| pictures.get(name);
@@ -804,6 +836,7 @@ impl Viewer {
         if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::C)) {
             self.switch_view();
         }
+        self.steer(ui);
         if self.side_open {
             let width = ui.available_width() * 0.36;
             Panel::right("side")
@@ -815,7 +848,12 @@ impl Viewer {
             .resizable(true)
             .default_size(height)
             .show(ui, |ui| {
-                ui.strong("Chat");
+                ui.horizontal(|ui| {
+                    ui.strong("Chat");
+                    if self.watched.control == Control::Yours {
+                        self.say(ui);
+                    }
+                });
                 lines(ui, "chat lines", &self.watched.chat);
             });
         Panel::bottom("position").show(ui, |ui| self.position_bar(ui));
@@ -826,6 +864,13 @@ impl Viewer {
             // the card takes no picture longer than this
             let pixels = |points: f32| (points * scale).round().clamp(0.0, 4096.0) as u32;
             self.view_size = [pixels(area.width()), pixels(area.height())];
+            self.view_area = area;
+            // under all else, so that what lies over it is clicked first
+            let view = ui.interact(area, ui.id().with("view"), egui::Sense::click());
+            let free = self.watched.control == Control::Yours && self.pilot.look.is_none();
+            if free && view.clicked() {
+                self.capture(ui.ctx());
+            }
             self.scale = scale;
             self.update_screen(ui.ctx());
             update_picture(ui.ctx(), "popup", &mut self.popup, self.new_popup.take());
@@ -842,6 +887,9 @@ impl Viewer {
             }
             if self.link.is_none() {
                 self.form(ui);
+            }
+            if self.watched.control == Control::Yours && self.pilot.look.is_none() {
+                ui.label("Click the view to steer (Esc lets go of the mouse)");
             }
             ui.allocate_space(ui.available_size());
             self.show_popup(ui, area);
@@ -931,8 +979,146 @@ impl Viewer {
                     self.switch_view();
                 }
                 ui.label(control_text(self.watched.control));
+                match self.watched.control {
+                    Control::Free if ui.button("Take control").clicked() => {
+                        self.ask(ToBot::Control(true));
+                    }
+                    Control::Yours if ui.button("Release control").clicked() => {
+                        self.ask(ToBot::Control(false));
+                    }
+                    _ => {}
+                }
             });
         });
+    }
+
+    fn ask(&mut self, request: ToBot) {
+        #[cfg(test)]
+        self.asked.push(request.clone());
+        if let Some(asker) = &self.asker {
+            // a link that is over says so to the thread that reads it
+            let _ = asker.ask(&request);
+        }
+    }
+
+    /// Takes the mouse and the keys to steer the bot with.
+    fn capture(&mut self, ctx: &egui::Context) {
+        let player = self.copy.as_ref().map(|copy| copy.session().player());
+        self.pilot.look = Some(player.map_or((0.0, 0.0), |p| (p.pitch(), p.yaw())));
+        // Windows cannot lock the pointer, so it is kept in the window and
+        // put back in the middle
+        let grab = if cfg!(windows) {
+            egui::CursorGrab::Confined
+        } else {
+            egui::CursorGrab::Locked
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+    }
+
+    /// Gives the mouse and the keys back to the window.
+    fn release(&mut self, ctx: &egui::Context) {
+        if self.pilot.look.is_none() {
+            return;
+        }
+        if let Some(moves) = self.pilot.let_go() {
+            self.ask(ToBot::Move(moves));
+        }
+        let none = egui::CursorGrab::None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(none));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+    }
+
+    /// Takes in the mouse and keys of this frame, as far as they steer.
+    fn steer(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if self.watched.control != Control::Yours {
+            self.release(&ctx);
+            // the bot has let go of them by itself
+            self.pilot = Pilot::default();
+            return;
+        }
+        if !ui.input(|i| i.focused) {
+            self.release(&ctx);
+        }
+        let captured = self.pilot.look.is_some();
+        if captured && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.release(&ctx);
+            return;
+        }
+        // Luanti's keys for chat and for a command
+        let (chat, command) = ui.input(|i| {
+            let pressed = |key| i.key_pressed(key);
+            (pressed(egui::Key::T), pressed(egui::Key::Slash))
+        });
+        if (chat || command) && (captured || !ctx.egui_wants_keyboard_input()) {
+            if command {
+                self.line = "/".into();
+            }
+            self.say_now = true;
+            self.recapture = captured;
+            self.release(&ctx);
+            // the key itself is not part of the line
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+            return;
+        }
+        if !captured {
+            return;
+        }
+        let mouse = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::MouseMoved(by) => Some(*by),
+                    _ => None,
+                })
+                .fold(egui::Vec2::ZERO, |all, by| all + by)
+        });
+        if let Some((pitch, yaw)) = self.pilot.turn(mouse) {
+            self.ask(ToBot::Look { pitch, yaw });
+        }
+        if let Some(moves) = ui.input(|i| self.pilot.keys(i)) {
+            self.ask(ToBot::Move(moves));
+        }
+        // no button or field is to take what steers
+        ui.input_mut(|i| {
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        });
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        if cfg!(windows) && mouse != egui::Vec2::ZERO {
+            let middle = self.view_area.center();
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(middle));
+        }
+    }
+
+    /// The field a line of chat is written in.
+    fn say(&mut self, ui: &mut Ui) {
+        let label = ui.label("Say");
+        let field = ui
+            .add(TextEdit::singleline(&mut self.line).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
+        if std::mem::take(&mut self.say_now) {
+            field.request_focus();
+        }
+        if !field.lost_focus() {
+            return;
+        }
+        let (enter, escape) = ui.input(|i| {
+            let pressed = |key| i.key_pressed(key);
+            (pressed(egui::Key::Enter), pressed(egui::Key::Escape))
+        });
+        if enter && !self.line.trim().is_empty() {
+            let line = std::mem::take(&mut self.line);
+            self.ask(ToBot::Chat(line));
+        }
+        if (enter || escape) && std::mem::take(&mut self.recapture) {
+            self.capture(ui.ctx());
+        }
     }
 
     fn switch_view(&mut self) {
@@ -1235,7 +1421,7 @@ mod tests {
     };
     use ferris_luanti::proto::wire::V3f;
     use ferris_luanti::proto::wire::V3s16;
-    use ferris_luanti::viewer::link::{Hello, Menu, ToBot};
+    use ferris_luanti::viewer::link::{Hello, Menu, Moves, ToBot};
     use ferris_luanti::viewer::seal;
     use ferris_luanti::viewer::{Options, Viewers};
     use ferris_luanti_render::image::Image;
@@ -2307,6 +2493,166 @@ mod tests {
         ] {
             assert!(harness.query_by_label(text).is_some(), "{text}");
         }
+    }
+
+    /// A window of a viewer that has control and a view to click.
+    fn steering() -> Harness<'static, Viewer> {
+        let mut viewer = Viewer::default();
+        viewer.hear(ToViewer::Control(Control::Yours));
+        let mut harness = window(viewer);
+        harness.hover_at(egui::pos2(300.0, 300.0));
+        harness.step();
+        harness.drag_at(egui::pos2(300.0, 300.0));
+        harness.step();
+        harness.drop_at(egui::pos2(300.0, 300.0));
+        harness.step();
+        assert!(harness.state().pilot.look.is_some());
+        harness.state_mut().asked.clear();
+        harness
+    }
+
+    fn asked(harness: &mut Harness<'_, Viewer>) -> Vec<ToBot> {
+        std::mem::take(&mut harness.state_mut().asked)
+    }
+
+    fn walking_forward() -> Moves {
+        Moves {
+            forward: true,
+            ..Moves::default()
+        }
+    }
+
+    #[test]
+    fn control_is_taken_and_given_up_with_a_button() {
+        let mut viewer = Viewer::default();
+        viewer.hear(ToViewer::Control(Control::Free));
+        let mut harness = window(viewer);
+        click(&mut harness, "Take control");
+        assert_eq!(asked(&mut harness), [ToBot::Control(true)]);
+        harness.state_mut().hear(ToViewer::Control(Control::Yours));
+        harness.run();
+        assert!(shows(&harness, "Click the view to steer"));
+        click(&mut harness, "Release control");
+        assert_eq!(asked(&mut harness), [ToBot::Control(false)]);
+    }
+
+    #[test]
+    fn the_keys_walk_and_the_mouse_looks_until_escape() {
+        let mut harness = steering();
+        harness.key_down(egui::Key::W);
+        harness.step();
+        harness.step();
+        assert_eq!(asked(&mut harness), [ToBot::Move(walking_forward())]);
+        // right and down
+        harness.event(egui::Event::MouseMoved(egui::vec2(50.0, 25.0)));
+        harness.step();
+        assert_eq!(
+            asked(&mut harness),
+            [ToBot::Look {
+                pitch: 5.0,
+                yaw: 350.0,
+            }]
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert_eq!(harness.state().pilot.look, None);
+        assert_eq!(asked(&mut harness), [ToBot::Move(Moves::default())]);
+        // the mouse and keys are the window's again
+        harness.event(egui::Event::MouseMoved(egui::vec2(50.0, 0.0)));
+        harness.step();
+        assert_eq!(asked(&mut harness), []);
+    }
+
+    #[test]
+    fn flying_is_switched_and_stays_so() {
+        let mut harness = steering();
+        harness.key_press(egui::Key::K);
+        harness.step();
+        harness.step();
+        let flying = Moves {
+            fly: true,
+            ..Moves::default()
+        };
+        assert_eq!(asked(&mut harness), [ToBot::Move(flying)]);
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert_eq!(asked(&mut harness), []);
+    }
+
+    #[test]
+    fn losing_control_lets_go_of_the_mouse() {
+        let mut harness = steering();
+        harness.state_mut().hear(ToViewer::Control(Control::Off));
+        harness.step();
+        assert_eq!(harness.state().pilot.look, None);
+        assert!(!shows(&harness, "Say"));
+    }
+
+    #[test]
+    fn t_opens_the_chat_and_enter_says_the_line() {
+        let mut harness = steering();
+        // a press and what it types come in one frame, as from a keyboard
+        harness.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::T,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("t".into()),
+        ]);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().pilot.look, None);
+        harness.event(egui::Event::Text("hello".into()));
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert_eq!(asked(&mut harness), [ToBot::Chat("hello".into())]);
+        // and back to steering
+        assert!(harness.state().pilot.look.is_some());
+    }
+
+    #[test]
+    fn ones_own_look_shows_at_once() {
+        let Some((device, queue)) = card() else {
+            eprintln!("no graphics card to test with: skipped");
+            return;
+        };
+        let folder = folder("look");
+        let mut viewer = placed(&folder);
+        let mut painter = Painter::new(&device, &queue);
+        for _ in 0..500 {
+            if viewer.draw_world(&mut painter).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        viewer.pilot.look = Some((10.0, 45.0));
+        viewer.draw_world(&mut painter).unwrap();
+        let (camera, _) = viewer.moving.as_ref().unwrap();
+        assert_eq!((camera.pitch, camera.yaw), (10.0, 45.0));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn control_is_taken_over_a_link() {
+        let viewers = Viewers::listen(Options::default()).unwrap();
+        viewers.allow_control(true);
+        let viewer = Viewer {
+            address: viewers.address().to_string(),
+            token: viewers.token().into(),
+            ..Viewer::default()
+        };
+        let mut harness = window(viewer);
+        click(&mut harness, "Connect");
+        wait_for(&mut harness, "Control is free");
+        click(&mut harness, "Take control");
+        wait_for(&mut harness, "You have control");
+        click(&mut harness, "Release control");
+        wait_for(&mut harness, "Control is free");
     }
 
     #[test]

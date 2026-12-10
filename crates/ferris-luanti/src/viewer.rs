@@ -26,4 +26,4 @@ mod server;
 mod viewing;
 
 pub use server::{Options, Viewers};
-pub use viewing::{Incoming, connect};
+pub use viewing::{Asker, Incoming, connect};
