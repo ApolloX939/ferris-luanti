@@ -1155,6 +1155,7 @@ mod tests {
     use ferris_luanti::proto::wire::V3f;
     use ferris_luanti::proto::wire::V3s16;
     use ferris_luanti::viewer::link::{Hello, Menu, ToBot};
+    use ferris_luanti::viewer::seal;
     use ferris_luanti::viewer::{Options, Viewers};
     use ferris_luanti_render::image::Image;
     use std::net::TcpListener;
@@ -1361,8 +1362,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let asked = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            Hello::read(&mut stream).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let keys = seal::answer(&mut &stream, &mut &stream, "any")
+                .unwrap()
+                .unwrap();
+            let (mut from, mut stream) = keys.split(&stream, &stream);
+            Hello::read(&mut from).unwrap();
             let welcome = ToViewer::Welcome {
                 player_name: "ada".into(),
                 protocol: 51,
@@ -1371,7 +1376,7 @@ mod tests {
             welcome.write(&mut stream).unwrap();
             ToViewer::Media(files).write(&mut stream).unwrap();
             let mut asked = Vec::new();
-            while let Ok(ToBot::Want(wanted)) = ToBot::read(&mut stream) {
+            while let Ok(ToBot::Want(wanted)) = ToBot::read(&mut from) {
                 for sha1 in wanted {
                     asked.push(sha1);
                     let data = answers(sha1);

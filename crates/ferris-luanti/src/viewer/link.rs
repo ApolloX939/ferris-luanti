@@ -1,6 +1,6 @@
 //! What goes between a bot and its viewers, over TCP.
 //!
-//! Each frame is a `u32` length, big-endian, of what follows: a `u8` kind and
+//! All of it is sealed ([`seal`](super::seal)); within that, each frame is a `u32` length, big-endian, of what follows: a `u8` kind and
 //! a body. World data is the Luanti protocol's own messages; everything else
 //! is JSON.
 
@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// The version of this link. Both ends must have the same one.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The longest frame a viewer takes from a bot.
 pub const MAX_FRAME: usize = 64 << 20;
@@ -29,13 +29,11 @@ pub const MAX_REQUEST: usize = 64 << 10;
 /// How many files a viewer asks for in one frame at most.
 pub const MAX_WANTED: usize = 500;
 
-/// The first and so far only thing a viewer says.
+/// The first thing a viewer says once the link is sealed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// [`VERSION`].
     pub version: u16,
-    /// The token the bot program was given.
-    pub token: String,
 }
 
 /// How the bot's connection to its server is.
@@ -263,10 +261,7 @@ mod tests {
     #[test]
     fn frames_come_out_as_they_went_in() {
         let mut bytes = Vec::new();
-        let hello = Hello {
-            version: VERSION,
-            token: "secret".into(),
-        };
+        let hello = Hello { version: VERSION };
         hello.write(&mut bytes).unwrap();
         for frame in every_kind() {
             frame.write(&mut bytes).unwrap();

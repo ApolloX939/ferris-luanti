@@ -20,6 +20,7 @@
 //! password.
 
 pub mod link;
+pub mod seal;
 mod server;
 mod viewing;
 

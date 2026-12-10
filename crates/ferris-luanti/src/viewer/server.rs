@@ -14,6 +14,7 @@ use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
 use super::link::{Hello, Menu, Status, ToBot, ToViewer, VERSION};
+use super::seal::{self, SealedRead, SealedWrite};
 
 /// How long a connection may take to say its hello, and a viewer to take a
 /// frame.
@@ -244,16 +245,6 @@ fn new_token() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Whether the two are the same, taking as long for a near miss as for a far
-/// one.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0, |differ, (a, b)| differ | (a ^ b))
-            == 0
-}
-
 fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
     for stream in listener.incoming() {
         let mut hub = shared.hub();
@@ -284,10 +275,10 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
 fn serve(mut stream: TcpStream, shared: &Shared) {
     let queue = greet(&mut stream, shared);
     shared.hub().greeting -= 1;
-    if let Ok(Some((queue, requests))) = queue
-        && listen_to(&stream, requests).is_ok()
+    if let Ok(Some(mut viewer)) = queue
+        && listen_to(viewer.from, viewer.requests).is_ok()
     {
-        let _ = send(&mut stream, &queue, shared);
+        let _ = send(&mut viewer.to, &viewer.queue, shared);
     }
     // ends the thread that listens, too
     let _ = stream.shutdown(Shutdown::Both);
@@ -295,11 +286,9 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
 
 /// Passes on what the viewer asks, on a thread of its own: it may ask while
 /// it is being sent to.
-fn listen_to(stream: &TcpStream, to: Weak<SyncSender<Out>>) -> io::Result<()> {
-    let from = stream.try_clone()?;
+fn listen_to(mut from: From, to: Weak<SyncSender<Out>>) -> io::Result<()> {
     // a viewer that has nothing to ask says nothing
-    from.set_read_timeout(None)?;
-    let mut from = BufReader::new(from);
+    from.get_ref().get_ref().set_read_timeout(None)?;
     thread::Builder::new()
         .name("viewer requests".into())
         .spawn(move || {
@@ -314,7 +303,7 @@ fn listen_to(stream: &TcpStream, to: Weak<SyncSender<Out>>) -> io::Result<()> {
 }
 
 /// Sends what is queued, and between that the files asked for, one at a time.
-fn send(stream: &mut TcpStream, queue: &Receiver<Out>, shared: &Shared) -> io::Result<()> {
+fn send(to: &mut To, queue: &Receiver<Out>, shared: &Shared) -> io::Result<()> {
     let mut wanted = VecDeque::new();
     loop {
         let next = match queue.try_recv() {
@@ -327,11 +316,11 @@ fn send(stream: &mut TcpStream, queue: &Receiver<Out>, shared: &Shared) -> io::R
             Err(TryRecvError::Empty) => None,
         };
         match next {
-            Some(Out::Frames(bytes)) => stream.write_all(&bytes)?,
+            Some(Out::Frames(bytes)) => to.write_all(&bytes)?,
             Some(Out::Files(files)) => wanted.extend(files),
             None => {
                 if let Some(file) = wanted.pop_front().and_then(|sha1| file(shared, sha1)) {
-                    stream.write_all(&encode(&file))?;
+                    to.write_all(&encode(&file))?;
                 }
             }
         }
@@ -349,29 +338,36 @@ fn file(shared: &Shared, sha1: [u8; 20]) -> Option<ToViewer> {
     Some(ToViewer::File { sha1, data })
 }
 
-/// What a viewer that has been let in is served from: the queue of what to
-/// send, and a way to add to it.
-type LetIn = (Receiver<Out>, Weak<SyncSender<Out>>);
+/// What comes from a viewer, and what goes to it.
+type From = SealedRead<BufReader<TcpStream>>;
+type To = SealedWrite<TcpStream>;
 
-/// Takes the hello and, if it will do, puts the viewer among those waiting.
+/// What a viewer that has been let in is served from.
+struct LetIn {
+    /// What to send.
+    queue: Receiver<Out>,
+    /// A way to add to it.
+    requests: Weak<SyncSender<Out>>,
+    from: From,
+    to: To,
+}
+
+/// Greets a viewer and, if it will do, puts it among those waiting.
 fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.set_nodelay(true)?;
-    let hello = Hello::read(stream)?;
-    let refused = if hello.version != VERSION {
-        Some("the viewer and the bot are of different versions")
-    } else if !same(&hello.token, &shared.token) {
-        Some("wrong token")
-    } else {
-        None
+    let Some(keys) = seal::answer(&mut &*stream, &mut &*stream, &shared.token)? else {
+        return Ok(None);
     };
-    if let Some(why) = refused {
-        ToViewer::Refused(why.into()).write(stream)?;
+    let (mut from, to) = keys.split(BufReader::new(stream.try_clone()?), stream.try_clone()?);
+    // a greeting alone may be an old one sent again: only one with the token
+    // can seal this
+    if Hello::read(&mut from)?.version != VERSION {
         return Ok(None);
     }
-    let (to, queue) = sync_channel(BACKLOG);
-    let viewer = Viewer(Arc::new(to));
+    let (sender, queue) = sync_channel(BACKLOG);
+    let viewer = Viewer(Arc::new(sender));
     let requests = Arc::downgrade(&viewer.0);
     let mut hub = shared.hub();
     if hub.closed {
@@ -384,7 +380,12 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
     hub.waiting.push(viewer);
     drop(hub);
     shared.wake.notify_one();
-    Ok(Some((queue, requests)))
+    Ok(Some(LetIn {
+        queue,
+        requests,
+        from,
+        to,
+    }))
 }
 
 /// What the client calls.
@@ -582,6 +583,8 @@ mod tests {
     use ferris_luanti_session::media_cache::{MediaCache, MemoryMediaCache, sha1_of};
     use ferris_luanti_session::session::{AuthError, Config, Mechanism, Mirror, NoLogin};
 
+    use std::io::Read;
+
     use super::*;
     use crate::viewer::link::{Menu, Status, ToBot, ToViewer};
     use crate::viewer::{Incoming, connect};
@@ -690,6 +693,24 @@ mod tests {
         let mut stranger = connect(viewers.address(), "guess").unwrap();
         assert!(matches!(next(&mut stranger), ToViewer::Refused(_)));
         assert!(stranger.next_frame().is_err());
+    }
+
+    #[test]
+    fn a_greeting_alone_lets_nobody_in() {
+        let viewers = listen();
+        let mut watch = viewers.watcher(None);
+        let bot = bot();
+        // as one would who sends again what was heard before
+        let mut stream = TcpStream::connect(viewers.address()).unwrap();
+        let greeting = seal::greet(&mut stream, viewers.token()).unwrap();
+        assert!(greeting.finish(&mut stream).unwrap().is_ok());
+        stream.write_all(&[0, 20]).unwrap();
+        stream.write_all(&[7; 20]).unwrap();
+        // the bot closes it
+        assert_eq!(stream.read(&mut [0; 1]).unwrap_or(0), 0);
+        look(&mut watch, &bot);
+        let hub = viewers.shared.hub();
+        assert!(hub.waiting.is_empty() && hub.watching.is_empty());
     }
 
     #[test]

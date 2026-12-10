@@ -202,12 +202,15 @@ Knowing about armor and ender chests belongs to the viewer, not to the library.
 - Several viewers can watch one bot. One that joins gets the current state, then the changes; no history
 - Closing a viewer does not end the bot, by default
 - Accepts viewers from the same computer only by default, needs a token, and never sends them the server password
+- Every link is encrypted: a Noise handshake keyed from the token, which so is never sent. Whoever hears a link can try tokens against it, so a token used beyond this computer should be long, as a made one is
 
 **Control**
 
 - One viewer at a time can have control; the others only watch
-- The bot program comes first: while it acts, the controller's input is ignored, then control returns, and the viewer says why
-- The program can turn control off and on, or never allow it. A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
+- A second viewer that asks while one has control is refused
+- The bot program decides when there is control: it is off until the program allows it, and the program turns it off and on whenever and wherever it wants. While it is off the controller's input is ignored, and the viewer says why. The library does not guess when the program is busy
+- A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
+- Control from another computer needs a long token
 - Control sends the same requests as the bindings
 
 ### 14. First release

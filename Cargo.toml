@@ -24,6 +24,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # SRP login
 num-bigint = "0.5"
 sha2 = "0.11"
+snow = "0.10"
 sha1 = "0.11"
 getrandom = "0.4"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
