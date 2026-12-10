@@ -32,6 +32,9 @@ use text::TableLook;
 /// The widest and tallest a form is drawn, in pixels.
 const MAX_SIDE: f32 = 4096.0;
 
+/// How far past the window, in slots, something placed there is still drawn.
+const REACH: f32 = 4.0;
+
 /// Luanti's own colors, until a form names others.
 const BACKGROUND: Rgba = [0, 0, 0, 140];
 const FULL_SCREEN: Rgba = [0, 0, 0, 180];
@@ -113,6 +116,18 @@ struct Painting<'a, 'b, 'i> {
     range: (f32, f32),
 }
 
+/// How large the picture of `spec` is, in slots: its window together with what
+/// is placed past it. `None` if the form does not say how large it is.
+pub fn size(spec: &Formspec) -> Option<Size> {
+    let layout = spec.layout();
+    let size = layout.size?;
+    let (origin, end) = extent(&scrolled(&layout.items, &spec.elements), size);
+    Some(Size {
+        w: end.x - origin.x,
+        h: end.y - origin.y,
+    })
+}
+
 /// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
 /// gives the items of an inventory's list, if it is known. `None` if the form
 /// does not say how large it is.
@@ -126,7 +141,19 @@ pub fn draw<'r, 'i>(
     let size = layout.size?;
     let slot = slot.max(1) as f32;
     let side = |units: f32| (units * slot).round().clamp(1.0, MAX_SIDE) as u32;
-    let mut image = Image::new(side(size.w), side(size.h), [0; 4]);
+    // what is in a scroll container is where its scrollbar has it
+    let mut placed = scrolled(&layout.items, &spec.elements);
+    // the picture holds the window and what is placed past it, such as tabs
+    let (origin, end) = extent(&placed, size);
+    shift(&mut placed, origin);
+    let mut image = Image::new(side(end.x - origin.x), side(end.y - origin.y), [0; 4]);
+    let corner = |units: f32| (units * slot).round() as i32;
+    let window_area = Rect::new(
+        corner(-origin.x),
+        corner(-origin.y),
+        side(size.w) as i32,
+        side(size.h) as i32,
+    );
 
     let (mut background, mut full_screen) = (BACKGROUND, FULL_SCREEN);
     let (mut window, mut screen) = (true, false);
@@ -157,8 +184,7 @@ pub fn draw<'r, 'i>(
         }
     }
     if window {
-        let all = Rect::new(0, 0, image.width() as i32, image.height() as i32);
-        layer::fill(&mut image, all, background);
+        layer::fill(&mut image, window_area, background);
     }
 
     // the item drawing is the HUD's, which wants to know of a screen
@@ -199,14 +225,12 @@ pub fn draw<'r, 'i>(
         table_look: TableLook::default(),
         range: (0.0, SCROLL_END),
     };
-    // what is in a scroll container is where its scrollbar has it
-    let placed = scrolled(&layout.items, &spec.elements);
     // list colors have no place, so they are not in the layout
     for element in &spec.elements {
         painting.settings(element);
     }
     for item in &placed {
-        painting.background(item, size);
+        painting.background(item, window_area);
     }
     for group in placed.chunk_by(|a, b| a.clip == b.clip) {
         painting.group(group);
@@ -256,9 +280,9 @@ impl Painting<'_, '_, '_> {
         }
     }
 
-    /// A background, which goes behind everything else. `form` is the size of
-    /// the window.
-    fn background(&mut self, item: &Placed<'_>, form: Size) {
+    /// A background, which goes behind everything else. `window` is where the
+    /// window is.
+    fn background(&mut self, item: &Placed<'_>, window: Rect) {
         let Element::Background {
             pos,
             texture,
@@ -275,10 +299,10 @@ impl Painting<'_, '_, '_> {
             _ if *auto_clip => {
                 let (x, y) = (pos.x as i32, pos.y as i32);
                 Rect {
-                    x0: -x,
-                    y0: -y,
-                    x1: self.pixels(form.w) + x,
-                    y1: self.pixels(form.h) + y,
+                    x0: window.x0 - x,
+                    y0: window.y0 - y,
+                    x1: window.x1 + x,
+                    y1: window.y1 + y,
                 }
             }
             _ => return,
@@ -975,6 +999,46 @@ impl Painting<'_, '_, '_> {
     }
 }
 
+/// The top left and bottom right, in slots, of a window of `form`'s size
+/// together with what `placed` shows past it.
+fn extent(placed: &[Placed<'_>], form: Size) -> (Pos, Pos) {
+    let mut low = Pos { x: 0.0, y: 0.0 };
+    let mut high = Pos {
+        x: form.w,
+        y: form.h,
+    };
+    for item in placed {
+        // a tooltip's area shows nothing until the pointer is on it
+        if matches!(
+            item.element,
+            Element::Tooltip { .. } | Element::HyperTip { .. }
+        ) {
+            continue;
+        }
+        let area = item.clip.or_else(|| Some((item.pos?, item.size?)));
+        let Some((pos, size)) = area else {
+            continue;
+        };
+        low.x = low.x.min(pos.x).max(-REACH);
+        low.y = low.y.min(pos.y).max(-REACH);
+        high.x = high.x.max(pos.x + size.w).min(form.w + REACH);
+        high.y = high.y.max(pos.y + size.h).min(form.h + REACH);
+    }
+    (low, high)
+}
+
+/// Moves everything in `placed` so that `origin` is at the top left.
+fn shift(placed: &mut [Placed<'_>], origin: Pos) {
+    let moved = |pos: Pos| Pos {
+        x: pos.x - origin.x,
+        y: pos.y - origin.y,
+    };
+    for item in placed {
+        item.pos = item.pos.map(moved);
+        item.clip = item.clip.map(|(pos, size)| (moved(pos), size));
+    }
+}
+
 /// The value each scrollbar starts with, by its name.
 fn scrollbars<'a>(elements: &'a [Element], found: &mut HashMap<&'a str, i32>) {
     for element in elements {
@@ -1184,6 +1248,30 @@ mod tests {
         assert_eq!(form.image.pixel(40, 20), Some([0, 0, 0, 140]));
         let form = drawn("formspec_version[4]size[4,2]bgcolor[#00ff00]", &[]);
         assert_eq!(form.image.pixel(40, 20), Some([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn what_is_placed_past_the_window_is_drawn_there() {
+        // tabs sit on top of the window, 16 pixels high here
+        let form = drawn(
+            "formspec_version[4]size[4,2]bgcolor[#0000ffff]\
+             tabheader[0,0;tabs;One,Two;1]image[4,0;1,1;red.png]",
+            &[],
+        );
+        assert_eq!((form.image.width(), form.image.height()), (100, 56));
+        let spec = Formspec::parse("formspec_version[4]size[4,2]image[4,0;1,1;red.png]");
+        assert_eq!(size(&spec), Some(Size { w: 5.0, h: 2.0 }));
+        assert_eq!(form.image.pixel(40, 40), Some([0, 0, 255, 255]));
+        assert_eq!(form.image.pixel(90, 26), Some(RED));
+        // beside the window there is nothing else
+        assert_eq!(form.image.pixel(90, 50), Some([0; 4]));
+        assert_ne!(form.image.pixel(2, 8), Some([0; 4]));
+    }
+
+    #[test]
+    fn what_is_placed_far_away_does_not_make_the_picture_huge() {
+        let form = drawn("formspec_version[4]size[4,2]image[-900,0;1,1;red.png]", &[]);
+        assert_eq!((form.image.width(), form.image.height()), (160, 40));
     }
 
     #[test]

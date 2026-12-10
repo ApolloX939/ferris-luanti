@@ -25,7 +25,7 @@ pub(crate) fn draw<A: AuthProvider>(
         .inventory_formspec()
         .filter(|text| !text.is_empty())?;
     let spec = Formspec::parse_with_prepend(text, session.formspec_prepend());
-    let across = spec.layout().size?.w;
+    let across = form::size(&spec)?.w;
     // whole pixels, so that the slots are all alike
     let slot = (width as f32 / across)
         .min(LARGEST_SLOT * scale)

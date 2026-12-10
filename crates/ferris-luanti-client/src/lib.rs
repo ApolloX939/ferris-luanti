@@ -1691,10 +1691,13 @@ mod tests {
         }
         harness.run();
         let shown = harness.state().inventory.as_ref().unwrap();
-        // as wide as the tab, with whole pixels to the slot
+        // the list reaches past the window, and all of it is as wide as the
+        // tab at most, with whole pixels to the slot
         let [width, height] = shown.picture.size();
-        assert_eq!(width, 2 * height);
+        let slot = height / 9 * 4;
+        assert_eq!([width, height], [slot * 19 / 4, slot * 9 / 4]);
         assert!(width > 100, "{width}");
+        assert!(width <= harness.state().inventory_width as usize, "{width}");
         assert!(!shows(&harness, "No inventory yet"));
         assert_eq!(shown.tips.len(), 1);
 
