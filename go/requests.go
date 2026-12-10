@@ -471,6 +471,35 @@ func (c *Client) Media(ctx context.Context, name string) (*Media, error) {
 	return ask[*Media](ctx, c, "Media", with{"name": name})
 }
 
+// ViewerOptions says where viewers are accepted and what they must give. The
+// zero value takes viewers on this computer only, at a port the system picks,
+// with a token it makes.
+type ViewerOptions struct {
+	// Address is where to listen, such as "127.0.0.1:30500".
+	Address string
+	// Token is what a viewer must give.
+	Token string
+}
+
+// AcceptViewers starts accepting viewers, in place of any accepted before,
+// and says where they connect and with what. They are never sent the server
+// password.
+func (c *Client) AcceptViewers(ctx context.Context, options ViewerOptions) (ViewerAccess, error) {
+	fields := with{}
+	if options.Address != "" {
+		fields["address"] = options.Address
+	}
+	if options.Token != "" {
+		fields["token"] = options.Token
+	}
+	return ask[ViewerAccess](ctx, c, "AcceptViewers", fields)
+}
+
+// Activity tells viewers what the bot is doing, in the program's words.
+func (c *Client) Activity(ctx context.Context, text string) error {
+	return c.do(ctx, "Activity", with{"text": text})
+}
+
 // ScreenshotOptions says what kind of picture [Client.Screenshot] takes. The
 // zero value is a 960 by 600 picture in the first person, lit as the server
 // says, with the player's screen drawn over the world.

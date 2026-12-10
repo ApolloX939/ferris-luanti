@@ -111,6 +111,8 @@ fn answers(samples: &mut Samples) {
     event(&worker, |e| e.get("Moved").is_some());
     ask(&worker, json!("FlushMemory")).unwrap();
     let mut read = |name: &str, request: Value| add(name, ask(&worker, request).unwrap());
+    let given = json!({"AcceptViewers": {"token": "made-up"}});
+    read("AcceptViewers", given);
     read("MediaNames", json!("MediaNames"));
     read("Media", json!({"Media": {"name": "a.png"}}));
     read(

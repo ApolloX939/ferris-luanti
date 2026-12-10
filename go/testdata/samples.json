@@ -1,4 +1,10 @@
 {
+  "AcceptViewers": [
+    {
+      "address": "127.0.0.1:54128",
+      "token": "made-up"
+    }
+  ],
   "Answers": [
     [
       {

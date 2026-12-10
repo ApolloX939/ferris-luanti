@@ -1,0 +1,221 @@
+//! What goes between a bot and its viewers, over TCP.
+//!
+//! Each frame is a `u32` length, big-endian, of what follows: a `u8` kind and
+//! a body. World data is the Luanti protocol's own messages; everything else
+//! is JSON.
+
+use std::io::{self, Read, Write};
+
+use serde::{Deserialize, Serialize};
+
+/// The version of this link. Both ends must have the same one.
+pub const VERSION: u16 = 1;
+
+/// The longest frame a viewer takes from a bot.
+pub const MAX_FRAME: usize = 64 << 20;
+
+/// The longest first frame a bot takes from a viewer, which it does not know
+/// yet.
+pub const MAX_HELLO: usize = 4 << 10;
+
+const JSON: u8 = 0;
+const MESSAGE: u8 = 1;
+const PAYLOAD: u8 = 2;
+
+/// The first and so far only thing a viewer says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// [`VERSION`].
+    pub version: u16,
+    /// The token the bot program was given.
+    pub token: String,
+}
+
+/// How the bot's connection to its server is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Status {
+    /// Joining.
+    #[default]
+    Connecting,
+    /// In the game.
+    Playing,
+    /// The connection ended and the bot is about to try again.
+    Reconnecting,
+    /// The bot has no health left.
+    Died,
+    /// The server refused the bot or put it out, with what it said.
+    Denied(String),
+    /// The connection is closed.
+    Closed,
+}
+
+/// What a bot tells a viewer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ToViewer {
+    /// The token was wrong or the versions differ; the bot closes the link.
+    Refused(String),
+    /// A copy of the bot's state starts: whatever was kept is thrown away.
+    Welcome {
+        /// The bot's player name.
+        player_name: String,
+        /// The protocol its server speaks, which [`Self::Payload`] is in.
+        protocol: u16,
+    },
+    /// A message of the state as it was, in the latest protocol's layout.
+    Message(#[serde(skip)] Vec<u8>),
+    /// A message as the bot's server wrote it.
+    Payload(#[serde(skip)] Vec<u8>),
+    /// Where the bot is, which its own moves change without the server
+    /// saying.
+    Player {
+        /// In nodes.
+        position: [f32; 3],
+        /// Looking up or down, in degrees.
+        pitch: f32,
+        /// Looking around, in degrees.
+        yaw: f32,
+        /// The chosen hotbar slot.
+        wield_index: u16,
+    },
+    /// How the bot's connection is.
+    Status(Status),
+    /// What the bot program says the bot is doing.
+    Activity(String),
+}
+
+/// Writes one frame.
+fn write(to: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {
+    let length = u32::try_from(body.len() + 1).map_err(|_| invalid("a frame too long"))?;
+    // in one piece, so that a socket does not send the head by itself
+    let mut frame = Vec::with_capacity(body.len() + 5);
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.push(kind);
+    frame.extend_from_slice(body);
+    to.write_all(&frame)
+}
+
+/// Reads one frame of at most `max` bytes after the length.
+fn read(from: &mut impl Read, max: usize) -> io::Result<(u8, Vec<u8>)> {
+    let mut length = [0; 4];
+    from.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > max {
+        return Err(invalid("a frame of a length not taken"));
+    }
+    let mut kind = [0];
+    from.read_exact(&mut kind)?;
+    // filled as it arrives: the length alone reserves nothing
+    let mut body = Vec::new();
+    from.take(length as u64 - 1).read_to_end(&mut body)?;
+    if body.len() + 1 < length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((kind[0], body))
+}
+
+fn invalid(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+impl Hello {
+    /// Writes the frame.
+    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        write(to, JSON, &serde_json::to_vec(self)?)
+    }
+
+    /// Reads the frame, which may be no longer than [`MAX_HELLO`].
+    pub fn read(from: &mut impl Read) -> io::Result<Self> {
+        match read(from, MAX_HELLO)? {
+            (JSON, body) => Ok(serde_json::from_slice(&body)?),
+            _ => Err(invalid("not a hello")),
+        }
+    }
+}
+
+impl ToViewer {
+    /// Writes the frame.
+    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Message(bytes) => write(to, MESSAGE, bytes),
+            Self::Payload(bytes) => write(to, PAYLOAD, bytes),
+            other => write(to, JSON, &serde_json::to_vec(other)?),
+        }
+    }
+
+    /// Reads a frame, which may be no longer than [`MAX_FRAME`].
+    pub fn read(from: &mut impl Read) -> io::Result<Self> {
+        match read(from, MAX_FRAME)? {
+            (MESSAGE, body) => Ok(Self::Message(body)),
+            (PAYLOAD, body) => Ok(Self::Payload(body)),
+            (JSON, body) => Ok(serde_json::from_slice(&body)?),
+            _ => Err(invalid("a frame of an unknown kind")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_kind() -> Vec<ToViewer> {
+        vec![
+            ToViewer::Refused("no".into()),
+            ToViewer::Welcome {
+                player_name: "ada".into(),
+                protocol: 51,
+            },
+            ToViewer::Message(vec![0, 1, 2]),
+            ToViewer::Payload(Vec::new()),
+            ToViewer::Player {
+                position: [1.0, -2.5, 3.0],
+                pitch: 10.0,
+                yaw: 20.0,
+                wield_index: 3,
+            },
+            ToViewer::Status(Status::Denied("banned".into())),
+            ToViewer::Activity("digging".into()),
+        ]
+    }
+
+    #[test]
+    fn frames_come_out_as_they_went_in() {
+        let mut bytes = Vec::new();
+        let hello = Hello {
+            version: VERSION,
+            token: "secret".into(),
+        };
+        hello.write(&mut bytes).unwrap();
+        for frame in every_kind() {
+            frame.write(&mut bytes).unwrap();
+        }
+        let mut from = bytes.as_slice();
+        assert_eq!(Hello::read(&mut from).unwrap(), hello);
+        for frame in every_kind() {
+            assert_eq!(ToViewer::read(&mut from).unwrap(), frame);
+        }
+        assert!(ToViewer::read(&mut from).is_err());
+    }
+
+    #[test]
+    fn world_data_is_not_wrapped_in_json() {
+        let mut bytes = Vec::new();
+        ToViewer::Payload(vec![9, 8, 7]).write(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 0, 0, 4, PAYLOAD, 9, 8, 7]);
+    }
+
+    #[test]
+    fn bad_frames_are_errors() {
+        // longer than a hello may be, said before it is read
+        let long = u32::try_from(MAX_HELLO + 2).unwrap().to_be_bytes();
+        let error = Hello::read(&mut long.as_slice()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        for bad in [
+            &[0, 0, 0, 0][..],
+            &[0, 0, 0, 1, 77],
+            &[0, 0, 0, 2, JSON, b'{'],
+            &[0, 0, 0, 9, PAYLOAD, 1],
+        ] {
+            assert!(ToViewer::read(&mut &*bad).is_err(), "{bad:?}");
+        }
+    }
+}

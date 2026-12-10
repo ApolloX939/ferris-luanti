@@ -39,6 +39,18 @@ impl Daylight {
         })
     }
 
+    /// The time of day at `now` and how fast it runs, once the server has
+    /// said.
+    pub(crate) fn time(&self, now: Duration) -> Option<(u16, f32)> {
+        let (_, speed, _) = self.time?;
+        Some((self.time_of_day(now)?, speed))
+    }
+
+    /// The brightness a mod fixed, as it was sent.
+    pub(crate) fn fixed(&self) -> Option<u16> {
+        self.fixed
+    }
+
     pub(crate) fn day_night_ratio(&self, now: Duration) -> u16 {
         if let Some(fixed) = self.fixed {
             return (u32::from(fixed) * 1000 / 65_536) as u16;

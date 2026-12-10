@@ -15,6 +15,7 @@ import (
 
 // What each sample is read into.
 var sampled = map[string]func() any{
+	"AcceptViewers":       func() any { return new(ViewerAccess) },
 	"Answers":             func() any { return new([]Submission) },
 	"Block":               func() any { return new(MapBlock) },
 	"CommandInfo":         func() any { return new(CommandInfo) },

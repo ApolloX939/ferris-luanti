@@ -2562,6 +2562,10 @@ impl<A: AuthProvider> Session<A> {
         // before the hello, nothing depends on the version
         let protocol = self.server_protocol.unwrap_or(LATEST_PROTOCOL_VERSION);
         let message = ToClient::decode_for(payload, protocol)?;
+        self.handle_message(message, now)
+    }
+
+    fn handle_message(&mut self, message: ToClient, now: Duration) -> Result<(), SessionError> {
         if let ToClient::Movement(movement) = &message {
             // kept for [`Session::walk`]; the message still goes on as usual
             self.player.set_movement(*movement);
@@ -3321,6 +3325,9 @@ impl physics::Solids for MapSolids<'_> {
         &self.objects
     }
 }
+
+mod mirror;
+pub use mirror::{Mirror, NoLogin};
 
 #[cfg(test)]
 mod tests {

@@ -435,6 +435,24 @@ pub enum Request {
         #[serde(default = "height")]
         height: u32,
     },
+    /// Starts accepting viewers, in place of any accepted before. The
+    /// answer is where they connect and what they must say:
+    /// `{"address": "127.0.0.1:5000", "token": "..."}`.
+    AcceptViewers {
+        /// The address to listen at; without one, a port the system picks,
+        /// for viewers on this computer only.
+        #[serde(default)]
+        address: Option<String>,
+        /// The token a viewer must give; without one, one is made.
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// Tells viewers what the bot is doing, in the program's words. Without
+    /// viewers accepted it does nothing.
+    Activity {
+        /// What it is doing.
+        text: String,
+    },
     /// Gives up a request that takes a while: a walk, or a command waiting
     /// for its answer. The answer is how many were given up.
     Cancel {

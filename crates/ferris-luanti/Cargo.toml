@@ -16,6 +16,8 @@ ferris-luanti-session.workspace = true
 ferris-luanti-storage = { workspace = true, optional = true }
 ferris-luanti-render = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [features]
 # `Serialize` and `Deserialize` for the public data types: the protocol's, and
@@ -25,6 +27,8 @@ serde = ["dep:serde", "ferris-luanti-proto/serde", "ferris-luanti-session/serde"
 storage = ["dep:ferris-luanti-storage"]
 # Pictures of what the client sees, as `ferris_luanti::screenshot`
 screenshot = ["dep:ferris-luanti-render"]
+# Letting viewers watch the client, as `ferris_luanti::viewer`
+viewer = ["serde", "dep:serde_json", "dep:getrandom"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

@@ -80,6 +80,9 @@
   {"Media":{"name":"a.png"}},
   {"Screenshot":{"hud":true,"path":"view.png"}},
   {"Screenshot":{"height":48,"hud":false,"light":"Full","path":"view.png","view":"ThirdPerson","width":64}},
+  {"AcceptViewers":{}},
+  {"AcceptViewers":{"address":"127.0.0.1:30500","token":"t"}},
+  {"Activity":{"text":"mining"}},
   {"Cancel":{}},
   "Disconnect"
 ]

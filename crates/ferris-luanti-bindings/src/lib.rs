@@ -62,6 +62,7 @@ mod request;
 mod samples;
 #[cfg(test)]
 mod testing;
+mod viewers;
 mod worker;
 
 pub use failure::Failure;
