@@ -52,12 +52,14 @@ pub(crate) fn follow(
 enum News {
     Frame(ToViewer),
     Pictures(Option<Pictures>),
-    Window(Window),
+    Wanted(Wanted),
 }
 
-/// What the player's screen is drawn to fit.
+/// How the window wants the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Window {
+pub(crate) struct Wanted {
+    /// Where the player is seen from.
+    pub(crate) view: View,
     /// In pixels.
     pub(crate) size: [u32; 2],
     /// How many pixels a point of the window is.
@@ -100,8 +102,8 @@ impl Builder {
         let _ = self.news.send(News::Pictures(pictures.cloned()));
     }
 
-    pub(crate) fn fit(&self, window: Window) {
-        let _ = self.news.send(News::Window(window));
+    pub(crate) fn want(&self, wanted: Wanted) {
+        let _ = self.news.send(News::Wanted(wanted));
     }
 
     /// The latest scene since the last call, if there is one.
@@ -118,7 +120,7 @@ fn build(
     ctx: &Context,
 ) {
     let mut pictures: Option<Pictures> = None;
-    let mut window: Option<Window> = None;
+    let mut wanted: Option<Wanted> = None;
     let mut changed = false;
     let mut last: Option<Instant> = None;
     loop {
@@ -144,7 +146,7 @@ fn build(
                             let _ = follow(&mut copy, &frame, started.elapsed());
                         }
                         News::Pictures(new) => pictures = new,
-                        News::Window(new) => window = Some(new),
+                        News::Wanted(new) => wanted = Some(new),
                     }
                     changed = true;
                 }
@@ -161,24 +163,25 @@ fn build(
         };
         changed = false;
         let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
+        let view = wanted.map_or(View::FirstPerson, |wanted| wanted.view);
         let scene = screenshot::scene(
             copy.session(),
             started.elapsed(),
             &mut media,
-            View::FirstPerson,
+            view,
             Light::Server,
         );
         // it fails until the bot is placed and the definitions have come
         let Ok(scene) = scene else {
             continue;
         };
-        let screen = window.and_then(|Window { size, scale }| {
+        let screen = wanted.and_then(|Wanted { size, scale, .. }| {
             if size.contains(&0) {
                 return None;
             }
             let mut image = Image::new(size[0], size[1], [0; 4]);
             let how = Screen {
-                view: View::FirstPerson,
+                view,
                 light: Light::Server,
                 hud: true,
                 scale,

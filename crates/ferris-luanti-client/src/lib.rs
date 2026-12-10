@@ -23,6 +23,7 @@ use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
 use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
+use ferris_luanti::screenshot::View;
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
 use ferris_luanti_render::image::Image;
@@ -30,7 +31,7 @@ use ferris_luanti_render::image::Image;
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
-use view::{Builder, Built, Window};
+use view::{Builder, Built, Wanted};
 
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
@@ -146,7 +147,7 @@ impl Tab {
             Self::Inventory => "No inventory yet",
             Self::Armor => "No armor yet",
             Self::Ender => "Nothing seen in the chest yet",
-            Self::Options => "No options yet",
+            Self::Options => "",
         }
     }
 }
@@ -173,8 +174,10 @@ pub struct Viewer {
     view_size: [u32; 2],
     /// How many pixels a point of the window is.
     scale: f32,
-    /// What the builder was last told of the window.
-    fitted: Option<Window>,
+    /// What the builder was last told is wanted.
+    told: Option<Wanted>,
+    /// Where the player is seen from.
+    view: View,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -214,7 +217,8 @@ impl Default for Viewer {
             copy: None,
             view_size: [0, 0],
             scale: 1.0,
-            fitted: None,
+            told: None,
+            view: View::FirstPerson,
             screen: None,
             overlay: None,
             builder: None,
@@ -340,8 +344,8 @@ impl Viewer {
                 copies.map(|(copy, other)| {
                     self.copy = Some(copy);
                     self.builder = Some(Builder::new(other, self.started, self.ctx.clone()));
-                    self.fitted = None;
-                    self.fit();
+                    self.told = None;
+                    self.tell();
                     Vec::new()
                 })
             }
@@ -422,23 +426,24 @@ impl Viewer {
         pictures.cache.get(pictures.files.get(name)?)
     }
 
-    /// Tells the builder of the window, if it has changed.
-    fn fit(&mut self) {
-        let window = Window {
+    /// Tells the builder what is wanted, if that has changed.
+    fn tell(&mut self) {
+        let wanted = Wanted {
+            view: self.view,
             size: self.view_size,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
-            && self.fitted != Some(window)
+            && self.told != Some(wanted)
         {
-            builder.fit(window);
-            self.fitted = Some(window);
+            builder.want(wanted);
+            self.told = Some(wanted);
         }
     }
 
     /// Takes in what the builder has made.
     fn receive(&mut self) {
-        self.fit();
+        self.tell();
         if let Some(mut built) = self.builder.as_ref().and_then(Builder::latest) {
             if let Some(screen) = built.screen.take() {
                 self.screen = Some(screen);
@@ -512,6 +517,10 @@ impl Viewer {
 
     /// Draws the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
+        // Luanti's camera key
+        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::C)) {
+            self.switch_view();
+        }
         if self.side_open {
             let width = ui.available_width() * 0.36;
             Panel::right("side")
@@ -632,9 +641,25 @@ impl Viewer {
                 if self.link.is_some() && ui.button("Disconnect").clicked() {
                     self.disconnect();
                 }
+                if ui.button("Switch view (C)").clicked() {
+                    self.switch_view();
+                }
                 ui.label(self.watched.control.text());
             });
         });
+    }
+
+    fn switch_view(&mut self) {
+        self.view = match self.view {
+            View::FirstPerson => View::ThirdPerson,
+            View::ThirdPerson => View::FirstPerson,
+        };
+    }
+
+    fn options(&mut self, ui: &mut Ui) {
+        ui.strong("View");
+        ui.radio_value(&mut self.view, View::FirstPerson, "First person");
+        ui.radio_value(&mut self.view, View::ThirdPerson, "Third person");
     }
 
     fn side(&mut self, ui: &mut Ui) {
@@ -658,7 +683,12 @@ impl Viewer {
                 }
             });
             ui.separator();
-            ui.label(self.tab.empty());
+            match self.tab {
+                Tab::Options => self.options(ui),
+                _ => {
+                    ui.label(self.tab.empty());
+                }
+            }
         });
     }
 }
@@ -1187,6 +1217,70 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn the_view_is_switched_by_a_button_a_key_or_the_options() {
+        let mut harness = window(Viewer::default());
+        assert_eq!(harness.state().view, View::FirstPerson);
+        click(&mut harness, "Switch view (C)");
+        assert_eq!(harness.state().view, View::ThirdPerson);
+        harness.key_press(egui::Key::C);
+        harness.run();
+        assert_eq!(harness.state().view, View::FirstPerson);
+        click(&mut harness, "Options");
+        click(&mut harness, "Third person");
+        assert_eq!(harness.state().view, View::ThirdPerson);
+        // a C typed into a field is a letter
+        harness.get_by_label("Address").focus();
+        harness.run();
+        harness.key_press(egui::Key::C);
+        harness.run();
+        assert_eq!(harness.state().view, View::ThirdPerson);
+    }
+
+    #[test]
+    fn in_third_person_the_world_is_seen_from_behind() {
+        let folder = folder("behind");
+        let mut viewer = placed(&folder);
+        wait_for_screen(&mut viewer);
+        let at = |viewer: &Viewer| viewer.built.as_ref().unwrap().scene.camera.position;
+        assert_eq!(at(&viewer).z, 0.0);
+        viewer.view = View::ThirdPerson;
+        wait_for_screen(&mut viewer);
+        assert!(at(&viewer).z < 0.0, "{:?}", at(&viewer));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.
+    fn placed(folder: &std::path::Path) -> Viewer {
+        let mut viewer = Viewer {
+            view_size: [200, 120],
+            ..Viewer::default()
+        };
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        for message in cube_ahead() {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        viewer.take_pictures(Some(Pictures::new(
+            DirMediaCache::new(folder).unwrap(),
+            Vec::new(),
+        )));
+        viewer
+    }
+
+    #[track_caller]
+    fn wait_for_screen(viewer: &mut Viewer) -> Image {
+        for _ in 0..500 {
+            if let Some(screen) = viewer.take_screen() {
+                return screen;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no screen");
+    }
+
     /// A bot at the origin facing +z, with a red cube at its eyes' height two
     /// nodes ahead, and nothing else.
     fn cube_ahead() -> Vec<ToClient> {
@@ -1273,7 +1367,7 @@ mod tests {
         click(&mut harness, "Armor");
         assert!(harness.query_by_label("No armor yet").is_some());
         click(&mut harness, "Options");
-        assert!(harness.query_by_label("No options yet").is_some());
+        assert!(harness.query_by_label("First person").is_some());
         click(&mut harness, "Ender");
         // the chest goes, and its tab with it
         harness.state_mut().watched.has_ender_chest = false;
