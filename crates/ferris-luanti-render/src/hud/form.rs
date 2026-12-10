@@ -4,9 +4,13 @@
 //! Where things go is worked out by [`Formspec::layout`], in units of an
 //! inventory slot; here they are drawn with so many pixels to the slot.
 
+mod style;
+
 use std::collections::{BTreeMap, HashMap};
 
-use ferris_luanti_proto::formspec::{Element, Formspec, ListLocation, Placed, Pos, Size};
+use ferris_luanti_proto::formspec::{
+    Element, Formspec, ListLocation, Placed, Pos, Size, TooltipTarget,
+};
 use ferris_luanti_proto::hud::HudElement;
 use ferris_luanti_proto::inventory::ItemStack;
 use ferris_luanti_proto::text::translate_without_catalog;
@@ -18,6 +22,7 @@ use crate::camera::Camera;
 use crate::color;
 use crate::image::{Image, Rgba};
 use crate::scene::{self, Item};
+use style::{Style, Styles, kind_of};
 
 /// The widest and tallest a form is drawn, in pixels.
 const MAX_SIDE: f32 = 4096.0;
@@ -29,6 +34,12 @@ const SLOT: Rgba = [128, 128, 128, 255];
 
 /// Half the height of a button in the old coordinates, in slots.
 const OLD_BUTTON: f32 = 15.0 / 13.0 * 0.35;
+
+/// The colors of a button, as Luanti sets its skin.
+const FACE: Rgba = [85, 85, 85, 185];
+const LIGHT_EDGE: Rgba = [30, 30, 30, 255];
+const SHADOW_EDGE: Rgba = [0, 0, 0, 255];
+const DARK_EDGE: Rgba = [50, 50, 50, 101];
 
 /// A form has none of the elements a server puts on the screen.
 static NO_ELEMENTS: BTreeMap<u32, HudElement> = BTreeMap::new();
@@ -71,6 +82,7 @@ struct Painting<'a, 'b, 'i> {
     lists: &'a dyn Fn(&ListLocation, &str) -> Option<&'i [ItemStack]>,
     slots: Slots,
     tips: Vec<Tip>,
+    styles: Styles,
 }
 
 /// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
@@ -154,6 +166,7 @@ pub fn draw<'r, 'i>(
             image: None,
         },
         tips: Vec::new(),
+        styles: Styles::of(&spec.elements),
     };
     // list colors have no place, so they are not in the layout
     for element in &spec.elements {
@@ -165,6 +178,7 @@ pub fn draw<'r, 'i>(
     for item in &layout.items {
         painting.element(item);
     }
+    painting.tooltips(&spec.elements, &layout.items);
     let tips = painting.tips;
     Some(Drawn {
         image,
@@ -269,6 +283,45 @@ impl Painting<'_, '_, '_> {
                     self.item(item, area);
                 }
             }
+            Element::Button { label, .. } => {
+                if let Some(area) = area {
+                    let style = self.style(item.element);
+                    self.face(&style, area, true);
+                    self.button_text(&style, label, area);
+                }
+            }
+            Element::ButtonKey { key, .. } => {
+                if let Some(area) = area {
+                    let style = self.style(item.element);
+                    self.face(&style, area, true);
+                    let key = key.trim_start_matches("KEY_");
+                    self.button_text(&style, key, area);
+                }
+            }
+            Element::ImageButton {
+                texture,
+                label,
+                draw_border,
+                ..
+            } => {
+                if let Some(area) = area {
+                    let style = self.style(item.element);
+                    self.face(&style, area, *draw_border);
+                    self.picture(texture, None, area);
+                    self.button_text(&style, label, area);
+                }
+            }
+            Element::ItemImageButton {
+                item: shown, label, ..
+            } => {
+                if let Some(area) = area {
+                    let style = self.style(item.element);
+                    self.face(&style, area, true);
+                    self.item(shown, area);
+                    self.button_text(&style, label, area);
+                    self.item_tip(shown, area);
+                }
+            }
             Element::Box { color, .. } => {
                 if let Some(area) = area
                     && let Some(color) = boxed(color)
@@ -291,6 +344,101 @@ impl Painting<'_, '_, '_> {
                 self.write(&letters.join("\n"), [x, y]);
             }
             _ => {}
+        }
+    }
+
+    fn style(&self, element: &Element) -> Style {
+        self.styles.get(element).cloned().unwrap_or_default()
+    }
+
+    /// What a button's text lies on: the style's picture, or else Luanti's
+    /// own face unless it is to have no border.
+    fn face(&mut self, style: &Style, area: Rect, border: bool) {
+        let border = style
+            .get("border")
+            .map_or(border, |said| matches!(said.as_str(), "true" | "yes"));
+        if let Some(image) = style.get("bgimg").filter(|name| !name.is_empty()) {
+            let middle = style.get("bgimg_middle").map(String::as_str);
+            self.picture(image, middle, area);
+        } else if border {
+            let face = style
+                .get("bgcolor")
+                .and_then(|text| color::parse(text))
+                .unwrap_or(FACE);
+            let Rect { x0, y0, x1, y1 } = area;
+            let image = &mut *self.context.image;
+            let edge = |x0, y0, x1, y1| Rect { x0, y0, x1, y1 };
+            layer::fill(image, edge(x0 + 1, y0 + 1, x1 - 1, y1 - 1), face);
+            layer::fill(image, edge(x0, y0, x1, y0 + 1), LIGHT_EDGE);
+            layer::fill(image, edge(x0, y0 + 1, x0 + 1, y1), LIGHT_EDGE);
+            layer::fill(image, edge(x1 - 1, y0 + 1, x1, y1), DARK_EDGE);
+            layer::fill(image, edge(x0 + 1, y1 - 1, x1 - 1, y1), DARK_EDGE);
+            layer::fill(image, edge(x0 + 1, y1 - 2, x1 - 1, y1 - 1), SHADOW_EDGE);
+            layer::fill(image, edge(x1 - 2, y0 + 1, x1 - 1, y1 - 2), SHADOW_EDGE);
+        }
+        if let Some(image) = style.get("fgimg").filter(|name| !name.is_empty()) {
+            let middle = style.get("fgimg_middle").map(String::as_str);
+            self.picture(image, middle, area);
+        }
+    }
+
+    /// Text in the middle of a button.
+    fn button_text(&mut self, style: &Style, text: &str, area: Rect) {
+        let mut look = self.look();
+        if let Some(color) = style.get("textcolor").and_then(|text| color::parse(text)) {
+            look.color = color;
+        }
+        let (cell, down) = (
+            (font::CELL[0] * look.scale) as i32,
+            (font::CELL[1] * look.scale) as i32,
+        );
+        let lines = rich::lines(text, look.color);
+        let mut y = area.y0 + (area.height() - down * lines.len() as i32) / 2;
+        for line in lines {
+            let x = area.x0 + (area.width() - cell * line.len() as i32) / 2;
+            rich::draw(self.context.image, &line, [x, y], look);
+            y += down;
+        }
+    }
+
+    fn item_tip(&mut self, text: &str, area: Rect) {
+        let mut words = text.split_whitespace();
+        let Some(name) = words.next() else {
+            return;
+        };
+        let mut stack = ItemStack::empty();
+        stack.name = name.to_string();
+        stack.count = 1;
+        let text = said_of(&stack, &mut *self.context.res.items);
+        self.tip(area, text);
+    }
+
+    fn tip(&mut self, area: Rect, text: String) {
+        self.tips.push(Tip {
+            area: [area.x0, area.y0, area.x1, area.y1],
+            text,
+        });
+    }
+
+    /// The form's own tooltips, for a named element or a part of the window.
+    fn tooltips(&mut self, elements: &[Element], placed: &[Placed<'_>]) {
+        for element in elements {
+            match element {
+                Element::Container { elements, .. } | Element::ScrollContainer { elements, .. } => {
+                    self.tooltips(elements, placed);
+                }
+                Element::Tooltip { target, text, .. } => {
+                    let found = placed.iter().find(|item| match target {
+                        TooltipTarget::Element(name) => kind_of(item.element).1 == name,
+                        TooltipTarget::Area { .. } => std::ptr::eq(item.element, element),
+                    });
+                    if let Some((Some(pos), Some(size))) = found.map(|i| (i.pos, i.size)) {
+                        let area = self.area(pos, size);
+                        self.tip(area, translate_without_catalog(text));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -477,10 +625,7 @@ impl Painting<'_, '_, '_> {
         }
         self.context.item(stack, rect);
         let text = said_of(stack, &mut *self.context.res.items);
-        self.tips.push(Tip {
-            area: [rect.x0, rect.y0, rect.x1, rect.y1],
-            text,
-        });
+        self.tip(rect, text);
     }
 }
 
@@ -741,6 +886,57 @@ mod tests {
                     list[current_player;main;0,0;1,1;]";
         let form = drawn(spec, &[ItemStack::empty()]);
         assert_eq!(form.image.pixel(10, 10), Some(GREEN));
+    }
+
+    /// The color of the middle of a button's face, over black.
+    const FACE: Rgba = [61, 61, 61, 255];
+
+    #[test]
+    fn a_button_has_a_face_its_text_and_the_color_it_is_given() {
+        let form = on_black(
+            "button[0,0;2,1;a;I]style[b;bgcolor=#0000ff]button[2,0;2,1;b;]\
+             style_type[button;bgimg=green.png]button_exit[0,1;2,1;c;]",
+        );
+        let at = |x, y| form.image.pixel(x, y).unwrap();
+        assert_eq!(at(5, 10), FACE);
+        assert!((17..24).any(|x| at(x, 10) == [255; 4]), "no text");
+        assert_eq!(at(50, 10), [0, 0, 255, 255]);
+        assert_eq!(at(10, 30), GREEN);
+    }
+
+    #[test]
+    fn image_buttons_show_their_picture_with_a_face_unless_told_not_to() {
+        let form = on_black(
+            "image_button[0,0;1,1;strip.png;a;]\
+             image_button[1,0;1,1;strip.png;b;;false;false]\
+             item_image_button[2,0;1,1;mod:thing;c;]",
+        );
+        let at = |x, y| form.image.pixel(x, y).unwrap();
+        // the picture fills it
+        assert_eq!(at(10, 5), RED);
+        assert_eq!(at(30, 5), RED);
+        assert_eq!(at(50, 10), RED);
+        // an item's button says what the item is
+        assert_eq!(form.tips.len(), 1);
+    }
+
+    #[test]
+    fn tooltips_are_for_a_named_element_or_a_part() {
+        let form = on_black(
+            "button[0,0;1,1;a;]tooltip[a;On the button;#000;#fff]\
+             tooltip[2,0;1,1;On the part]tooltip[none;Nowhere]",
+        );
+        let tip = |area, text: &str| Tip {
+            area,
+            text: text.into(),
+        };
+        assert_eq!(
+            form.tips,
+            [
+                tip([0, 0, 20, 20], "On the button"),
+                tip([40, 0, 60, 20], "On the part"),
+            ]
+        );
     }
 
     #[test]
