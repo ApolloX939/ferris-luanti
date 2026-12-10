@@ -1561,13 +1561,19 @@ impl<A: AuthProvider> Session<A> {
     /// from. `None` before the server has placed the player.
     pub fn camera_position(&self, third_person: bool) -> Option<V3f> {
         let feet = self.player.position()?;
+        Some(self.camera_position_at(feet, self.player.yaw(), third_person))
+    }
+
+    /// As [`Self::camera_position`], for a player whose feet are at `feet`
+    /// and who faces `yaw`: for showing it on the way there.
+    pub fn camera_position_at(&self, feet: V3f, yaw: f32, third_person: bool) -> V3f {
         let offset = self.eye_offsets[usize::from(third_person)];
-        let (sin, cos) = self.player.yaw().to_radians().sin_cos();
-        Some(V3f {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        V3f {
             x: feet.x + offset.x * cos - offset.z * sin,
             y: feet.y + self.eye_height() + offset.y,
             z: feet.z + offset.x * sin + offset.z * cos,
-        })
+        }
     }
 
     /// How the server wants the view lit, [`Lighting::default`] until it

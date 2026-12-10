@@ -543,6 +543,43 @@ pub fn of_blocks(
     )
 }
 
+/// What is read once for the objects drawn again and again: their models and
+/// palettes. It is good for one server's media only.
+#[derive(Debug, Default)]
+pub struct Cache {
+    models: objects::Models,
+    palettes: HashMap<String, Option<Vec<Rgba>>>,
+}
+
+/// The faces of `objects` alone, lit by the nodes in `blocks` as
+/// [`of_world`] lights them, for drawing what moves apart from what stays.
+#[allow(clippy::too_many_arguments)]
+pub fn of_objects(
+    blocks: &[(V3s16, &MapBlock)],
+    objects: &[Object<'_>],
+    camera: &Camera,
+    mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    items: &mut dyn FnMut(&str) -> Option<Item>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    light: Light,
+    cache: &mut Cache,
+) -> Mesh {
+    let map = Map::of(blocks);
+    let mut built = Builder {
+        mesh: Mesh::default(),
+        textures: HashMap::new(),
+        map: &map,
+        lighter: Lighter::new(light, blocks, &mut definition),
+        model_faces: mesh::MAX_MODEL_FACES,
+        models: std::mem::take(&mut cache.models),
+        palettes: std::mem::take(&mut cache.palettes),
+    };
+    built.objects(objects, camera, &mut definition, items, media);
+    cache.models = built.models;
+    cache.palettes = built.palettes;
+    built.mesh
+}
+
 /// The faces of the nodes in `blocks` and of `objects`, as [`of_blocks`]
 /// makes them. `camera` is where they are seen from, which sprites turn to,
 /// and `items` says what an item's name stands for.
