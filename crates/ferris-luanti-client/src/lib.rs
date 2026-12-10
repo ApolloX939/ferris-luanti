@@ -33,6 +33,14 @@ use link::{Heard, Link};
 use media::Pictures;
 use view::{Builder, Built, Wanted};
 
+/// What a bot says of the server it is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Joined {
+    server: Option<String>,
+    player_name: String,
+    protocol: u16,
+}
+
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
 
@@ -163,6 +171,10 @@ pub struct Viewer {
     /// Why there is no link, if something went wrong.
     problem: Option<String>,
     link: Option<Link>,
+    /// The address of the bot there is a link to.
+    bot_address: Option<String>,
+    /// What that bot says of its server.
+    joined: Option<Joined>,
     /// The folder media files are kept in.
     media_folder: PathBuf,
     /// The textures and models, as far as they have been fetched; `Some(None)`
@@ -214,6 +226,8 @@ impl Default for Viewer {
             token: String::new(),
             problem: None,
             link: None,
+            bot_address: None,
+            joined: None,
             media_folder: media::usual_folder(),
             pictures: None,
             copy: None,
@@ -290,11 +304,14 @@ impl Viewer {
         let address = self.address.trim().to_string();
         let token = self.token.trim().to_string();
         let folder = self.media_folder.clone();
+        self.bot_address = Some(address.clone());
         self.link = Some(Link::new(address, token, folder, ctx.clone()));
     }
 
     fn disconnect(&mut self) {
         self.link = None;
+        self.bot_address = None;
+        self.joined = None;
         self.copy = None;
         self.pictures = None;
         // what was last known of a bot that is gone is still true of it
@@ -334,7 +351,13 @@ impl Viewer {
             ToViewer::Welcome {
                 player_name,
                 protocol,
+                server,
             } => {
+                self.joined = Some(Joined {
+                    server,
+                    player_name: player_name.clone(),
+                    protocol,
+                });
                 self.watched.position = None;
                 self.watched.chat.clear();
                 self.copy = None;
@@ -668,6 +691,26 @@ impl Viewer {
         ui.strong("Lighting");
         ui.radio_value(&mut self.light, Light::Server, "As the server has it");
         ui.radio_value(&mut self.light, Light::Full, "Full brightness");
+        ui.add_space(8.0);
+        ui.strong("Connection");
+        self.connections(ui);
+    }
+
+    /// Who is connected to whom: to be read only. The token and the bot's
+    /// password are never shown.
+    fn connections(&self, ui: &mut Ui) {
+        let to_bot = self.bot_address.as_deref().unwrap_or("not connected");
+        ui.label(format!("Viewer to bot: {to_bot}"));
+        let joined = self.joined.as_ref();
+        let to_server = joined.and_then(|joined| joined.server.as_deref());
+        ui.label(format!(
+            "Bot to server: {}",
+            to_server.unwrap_or("not known")
+        ));
+        if let Some(joined) = joined {
+            ui.label(format!("Player: {}", joined.player_name));
+            ui.label(format!("Protocol: {}", joined.protocol));
+        }
     }
 
     fn side(&mut self, ui: &mut Ui) {
@@ -868,6 +911,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         viewer.hear(ToViewer::Message(message(said("bob", "before"))));
         viewer.hear(ToViewer::Payload(message(said("bob", "\x1b(c@red)after"))));
@@ -894,6 +938,7 @@ mod tests {
         harness.state_mut().hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         harness.run();
         assert!(!shows(&harness, "<bob> before"));
@@ -997,6 +1042,7 @@ mod tests {
             let welcome = ToViewer::Welcome {
                 player_name: "ada".into(),
                 protocol: 51,
+                server: None,
             };
             welcome.write(&mut stream).unwrap();
             ToViewer::Media(files).write(&mut stream).unwrap();
@@ -1098,6 +1144,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         for message in cube_ahead() {
             viewer.hear(ToViewer::Message(message.encode().unwrap()));
@@ -1155,6 +1202,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         for message in cube_ahead() {
             viewer.hear(ToViewer::Message(message.encode().unwrap()));
@@ -1195,6 +1243,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         viewer.hear(ToViewer::Status(Status::Playing));
         for message in cube_ahead() {
@@ -1267,26 +1316,59 @@ mod tests {
             speed: 0.0,
         };
         viewer.hear(ToViewer::Message(midnight.encode().unwrap()));
-        wait_for_screen(&mut viewer);
-        let sky = |viewer: &Viewer| viewer.built.as_ref().unwrap().scene.sky;
-        let night = sky(&viewer);
+        // scenes built before the latest change may come first
+        let wait_for_sky = |viewer: &mut Viewer, fits: fn(u8) -> bool| {
+            for _ in 0..500 {
+                viewer.take_screen();
+                if viewer
+                    .built
+                    .as_ref()
+                    .is_some_and(|built| fits(built.scene.sky[2]))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no such sky");
+        };
+        wait_for_sky(&mut viewer, |blue| blue < 100);
         let mut harness = window(viewer);
         click(&mut harness, "Options");
         click(&mut harness, "Full brightness");
         assert_eq!(harness.state().light, Light::Full);
-        // a scene asked for before the click may come first
-        for _ in 0..500 {
-            harness.state_mut().take_screen();
-            if sky(harness.state()) != night {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let day = sky(harness.state());
-        assert!(day[2] > night[2], "{day:?} {night:?}");
+        wait_for_sky(harness.state_mut(), |blue| blue > 200);
         click(&mut harness, "As the server has it");
         assert_eq!(harness.state().light, Light::Server);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_options_say_what_is_connected_to_what() {
+        let viewer = Viewer {
+            token: "s3cret".into(),
+            ..Viewer::default()
+        };
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        assert!(shows(&harness, "Viewer to bot: not connected"));
+        assert!(shows(&harness, "Bot to server: not known"));
+        let viewer = harness.state_mut();
+        viewer.bot_address = Some("127.0.0.1:4000".into());
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+            server: Some("10.0.0.7:30000".into()),
+        });
+        harness.run();
+        for text in [
+            "Viewer to bot: 127.0.0.1:4000",
+            "Bot to server: 10.0.0.7:30000",
+            "Player: ada",
+            "Protocol: 51",
+        ] {
+            assert!(shows(&harness, text), "{text}");
+        }
+        assert!(!shows(&harness, "s3cret"));
     }
 
     /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.
@@ -1298,6 +1380,7 @@ mod tests {
         viewer.hear(ToViewer::Welcome {
             player_name: "ada".into(),
             protocol: 51,
+            server: None,
         });
         for message in cube_ahead() {
             viewer.hear(ToViewer::Message(message.encode().unwrap()));
