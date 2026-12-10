@@ -682,6 +682,24 @@ pub struct Outgoing {
     pub payload: Vec<u8>,
 }
 
+/// A form a Luanti client would have on its screen. See
+/// [`Session::shown_form`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShownForm {
+    /// One the server shows.
+    Server {
+        /// The name it is answered by.
+        formname: String,
+        /// Its text.
+        formspec: String,
+    },
+    /// A node's own, from its metadata: see [`Session::node_formspec`].
+    Node {
+        /// Where the node is.
+        pos: V3s16,
+    },
+}
+
 /// Something the application should know about.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1011,6 +1029,8 @@ pub struct Session<A> {
     inventory: Inventory,
     detached: BTreeMap<String, Inventory>,
     inventory_formspec: Option<String>,
+    /// See [`Session::shown_form`].
+    shown_form: Option<ShownForm>,
     formspec_prepend: String,
     /// What the nodes' collision boxes are, by node (content id and `param2`).
     collision_cache: HashMap<(u16, u8), CachedNode>,
@@ -1108,6 +1128,7 @@ impl<A: AuthProvider> Session<A> {
             inventory: Inventory::new(),
             detached: BTreeMap::new(),
             inventory_formspec: None,
+            shown_form: None,
             formspec_prepend: String::new(),
             collision_cache: HashMap::new(),
             walk_state: physics::BodyState::default(),
@@ -2219,6 +2240,15 @@ impl<A: AuthProvider> Session<A> {
         ))
     }
 
+    /// The form a Luanti client would have on its screen now, other than the
+    /// inventory screen: one the server shows, or a node's own after a right
+    /// click on it. It is closed by the server, by an answer with `quit`
+    /// in it, by death (the death screen takes its place) and, for a node's,
+    /// by the node's form going away.
+    pub fn shown_form(&self) -> Option<&ShownForm> {
+        self.shown_form.as_ref()
+    }
+
     /// The form of a node that has one in its metadata (a sign, the old
     /// kind of chest): the `formspec` field, with `${name}` texts filled
     /// from the node's other fields. Luanti's client opens this when the
@@ -2245,7 +2275,14 @@ impl<A: AuthProvider> Session<A> {
         self.send_fields(ToServer::InventoryFields {
             formname: formname.to_string(),
             fields: answer.fields.clone(),
-        })
+        })?;
+        if answer.fields.contains_key("quit")
+            && matches!(&self.shown_form,
+                Some(ShownForm::Server { formname: shown, .. }) if shown == formname)
+        {
+            self.shown_form = None;
+        }
+        Ok(())
     }
 
     /// Comes back to life after [`Event::Died`], as the death screen's button
@@ -2277,7 +2314,11 @@ impl<A: AuthProvider> Session<A> {
             pos,
             formname: formname.to_string(),
             fields: answer.fields.clone(),
-        })
+        })?;
+        if answer.fields.contains_key("quit") && self.shown_form == Some(ShownForm::Node { pos }) {
+            self.shown_form = None;
+        }
+        Ok(())
     }
 
     fn send_fields(&mut self, message: ToServer) -> Result<(), InteractError> {
@@ -2337,7 +2378,25 @@ impl<A: AuthProvider> Session<A> {
             pointed,
             player,
         });
+        // Luanti's client opens a node's own form itself, and the server is
+        // not told that it did
+        if action == InteractAction::Place
+            && let PointedThing::Node { under, .. } = pointed
+            && !self.held_keys().sneak
+            && self.player.has_privilege("interact")
+            && self.has_node_form(under)
+        {
+            self.shown_form = Some(ShownForm::Node { pos: under });
+        }
         Ok(())
+    }
+
+    /// Whether the node at `pos` has a form of its own.
+    fn has_node_form(&self, pos: V3s16) -> bool {
+        self.world
+            .metadata(pos)
+            .and_then(|meta| meta.text("formspec"))
+            .is_some_and(|text| !text.is_empty())
     }
 
     /// Starts digging the node at `pos` (`interact` with
@@ -2579,6 +2638,17 @@ impl<A: AuthProvider> Session<A> {
     }
 
     fn handle_message(&mut self, message: ToClient, now: Duration) -> Result<(), SessionError> {
+        let handled = self.take_in(message, now);
+        // a node's form goes with the node, or with its metadata
+        if let Some(ShownForm::Node { pos }) = self.shown_form
+            && !self.has_node_form(pos)
+        {
+            self.shown_form = None;
+        }
+        handled
+    }
+
+    fn take_in(&mut self, message: ToClient, now: Duration) -> Result<(), SessionError> {
         if let ToClient::Movement(movement) = &message {
             // kept for [`Session::walk`]; the message still goes on as usual
             self.player.set_movement(*movement);
@@ -2704,6 +2774,12 @@ impl<A: AuthProvider> Session<A> {
             }
             (State::Joining | State::Ready, ToClient::Hp { hp, damage_effect }) => {
                 self.player.set_hp(hp);
+                if hp == 0
+                    && !matches!(&self.shown_form,
+                        Some(ShownForm::Server { formname, .. }) if formname == DEATH_FORMNAME)
+                {
+                    self.shown_form = None;
+                }
                 self.events
                     .push_back(Event::HealthChanged { hp, damage_effect });
                 Ok(())
@@ -2819,6 +2895,17 @@ impl<A: AuthProvider> Session<A> {
             }
             (State::Joining | State::Ready, ToClient::ShowFormspec { formspec, formname }) => {
                 let died = formname == DEATH_FORMNAME && !formspec.is_empty();
+                if !formspec.is_empty() {
+                    self.shown_form = Some(ShownForm::Server {
+                        formname: formname.clone(),
+                        formspec: formspec.clone(),
+                    });
+                } else if formname.is_empty()
+                    || matches!(&self.shown_form,
+                        Some(ShownForm::Server { formname: shown, .. }) if *shown == formname)
+                {
+                    self.shown_form = None;
+                }
                 self.events
                     .push_back(Event::ShowFormspec { formname, formspec });
                 if died {
@@ -6214,6 +6301,111 @@ Item a:b",
         s.handle_timeout(secs(60));
         assert!(drain(&mut s).iter().all(|o| command_of(o) != 0x39));
         assert!(events(&mut s).is_empty());
+    }
+
+    /// A ready session that may interact, with a node of its own form at
+    /// `(1, 2, 3)`.
+    fn by_a_furnace() -> Session<FakeAuth> {
+        let mut s = ready();
+        feed(&mut s, &move_player(10.0, 20.0, 30.0));
+        let privileges = ToClient::Privileges(vec!["interact".into()]);
+        feed(&mut s, &privileges.encode().unwrap());
+        let mut block = MapBlock::filled(Node::new(5));
+        let mut meta = ferris_luanti_proto::nodemeta::NodeMetadata::default();
+        meta.fields.insert("formspec".into(), b"size[8,9]".to_vec());
+        block.set_metadata(v(1, 2, 3), meta);
+        let data = ToClient::BlockData {
+            pos: v(0, 0, 0),
+            data: block.encode_network(),
+        };
+        feed(&mut s, &data.encode().unwrap());
+        s
+    }
+
+    fn show(s: &mut Session<FakeAuth>, formname: &str, formspec: &str) {
+        let message = ToClient::ShowFormspec {
+            formname: formname.into(),
+            formspec: formspec.into(),
+        };
+        feed(s, &message.encode().unwrap());
+    }
+
+    fn server_form(formname: &str) -> Option<ShownForm> {
+        Some(ShownForm::Server {
+            formname: formname.into(),
+            formspec: "size[1,1]".into(),
+        })
+    }
+
+    fn quit() -> Submission {
+        Submission {
+            fields: [("quit".to_string(), "true".to_string())].into(),
+        }
+    }
+
+    #[test]
+    fn a_form_the_server_shows_is_shown_until_it_closes_it() {
+        let mut s = ready();
+        assert_eq!(s.shown_form(), None);
+        show(&mut s, "chest", "size[1,1]");
+        assert_eq!(s.shown_form(), server_form("chest").as_ref());
+        // closing another form leaves it
+        show(&mut s, "other", "");
+        assert_eq!(s.shown_form(), server_form("chest").as_ref());
+        show(&mut s, "chest", "");
+        assert_eq!(s.shown_form(), None);
+        // an empty name closes whatever there is
+        show(&mut s, "chest", "size[1,1]");
+        show(&mut s, "", "");
+        assert_eq!(s.shown_form(), None);
+    }
+
+    #[test]
+    fn an_answer_that_quits_closes_the_form() {
+        let mut s = ready();
+        show(&mut s, "chest", "size[1,1]");
+        s.send_form_fields("chest", &Submission::default()).unwrap();
+        s.send_form_fields("other", &quit()).unwrap();
+        assert_eq!(s.shown_form(), server_form("chest").as_ref());
+        s.send_form_fields("chest", &quit()).unwrap();
+        assert_eq!(s.shown_form(), None);
+    }
+
+    #[test]
+    fn right_clicking_a_node_with_its_own_form_shows_it() {
+        let mut s = by_a_furnace();
+        // a node with none shows nothing
+        s.place(v(0, 0, 0), v(0, 1, 0)).unwrap();
+        assert_eq!(s.shown_form(), None);
+        s.place(v(1, 2, 3), v(1, 3, 3)).unwrap();
+        let furnace = Some(ShownForm::Node { pos: v(1, 2, 3) });
+        assert_eq!(s.shown_form(), furnace.as_ref());
+        s.send_node_fields(v(1, 2, 3), "", &quit()).unwrap();
+        assert_eq!(s.shown_form(), None);
+    }
+
+    #[test]
+    fn a_nodes_form_goes_with_the_node() {
+        let mut s = by_a_furnace();
+        s.place(v(1, 2, 3), v(1, 3, 3)).unwrap();
+        let removed = ToClient::RemoveNode { pos: v(1, 2, 3) };
+        feed(&mut s, &removed.encode().unwrap());
+        assert_eq!(s.shown_form(), None);
+    }
+
+    #[test]
+    fn dying_leaves_only_the_death_screen() {
+        let mut s = ready();
+        show(&mut s, "chest", "size[1,1]");
+        let dead = ToClient::Hp {
+            hp: 0,
+            damage_effect: false,
+        };
+        feed(&mut s, &dead.encode().unwrap());
+        assert_eq!(s.shown_form(), None);
+        show(&mut s, DEATH_FORMNAME, "size[1,1]");
+        feed(&mut s, &dead.encode().unwrap());
+        assert_eq!(s.shown_form(), server_form(DEATH_FORMNAME).as_ref());
     }
 
     fn meta_with(text: &str) -> ferris_luanti_proto::nodemeta::NodeMetadata {
