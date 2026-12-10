@@ -5,24 +5,31 @@
 //! says it is doing. It connects to a bot that accepts viewers
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
+pub mod gpu;
 mod link;
 mod media;
+#[cfg(test)]
+mod testing;
+mod view;
 
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
 use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
 use ferris_luanti::media_cache::MediaCache;
-use ferris_luanti::proto::message::{ChatKind, ToClient};
+use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
-use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
 
+use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
+use view::{Builder, Built};
 
 /// How many lines of chat and of activity are kept.
 const KEPT: usize = 500;
@@ -161,6 +168,24 @@ pub struct Viewer {
     pictures: Option<Option<Pictures>>,
     /// The bot's state, rebuilt from what it sends.
     copy: Option<Mirror>,
+    /// How big the world's picture should be, in pixels.
+    view_size: [u32; 2],
+    /// Builds the scenes of the copy.
+    builder: Option<Builder>,
+    /// The last scene built.
+    built: Option<Built>,
+    /// Whether the last scene is not in the picture yet.
+    changed: bool,
+    /// For the threads to ask for a repaint through.
+    ctx: egui::Context,
+    /// Whether the textures on the card are of an earlier server.
+    new_server: bool,
+    painted_size: [u32; 2],
+    painter: Option<Painter>,
+    /// The world's picture, as the window knows it.
+    surface: Option<egui::TextureId>,
+    /// Whether the picture is of the bot now asked for.
+    shown: bool,
     /// What the copy's times are counted from.
     started: Instant,
     tab: Tab,
@@ -178,6 +203,16 @@ impl Default for Viewer {
             media_folder: media::usual_folder(),
             pictures: None,
             copy: None,
+            view_size: [0, 0],
+            builder: None,
+            built: None,
+            changed: false,
+            ctx: egui::Context::default(),
+            new_server: false,
+            painted_size: [0, 0],
+            painter: None,
+            surface: None,
+            shown: false,
             started: Instant::now(),
             tab: Tab::default(),
             side_open: true,
@@ -220,6 +255,11 @@ impl Viewer {
 
     fn connect(&mut self, ctx: &egui::Context) {
         self.disconnect();
+        // another bot's last picture is not this one's
+        self.shown = false;
+        self.built = None;
+        self.builder = None;
+        self.ctx = ctx.clone();
         self.watched = Watched {
             connection: Connection::Connecting,
             ..Watched::default()
@@ -249,7 +289,7 @@ impl Viewer {
         while let Some(link) = &self.link {
             match link.heard.try_recv() {
                 Ok(Heard::Frame(frame)) => self.hear(frame),
-                Ok(Heard::Media(pictures)) => self.pictures = Some(pictures),
+                Ok(Heard::Media(pictures)) => self.take_pictures(pictures),
                 Ok(Heard::Over(why)) => {
                     self.disconnect();
                     self.problem = Some(why);
@@ -276,33 +316,18 @@ impl Viewer {
                 self.watched.position = None;
                 self.watched.chat.clear();
                 self.copy = None;
+                self.builder = None;
                 self.pictures = None;
-                Mirror::new(&player_name, protocol, now).map(|copy| {
+                self.new_server = true;
+                // one copy for the window and one for the thread that builds
+                let copies = Mirror::new(&player_name, protocol, now)
+                    .and_then(|copy| Ok((copy, Mirror::new(&player_name, protocol, now)?)));
+                copies.map(|(copy, other)| {
                     self.copy = Some(copy);
+                    self.builder = Some(Builder::new(other, self.started, self.ctx.clone()));
                     Vec::new()
                 })
             }
-            ToViewer::Message(bytes) => match (&mut self.copy, ToClient::decode(&bytes)) {
-                (Some(copy), Ok(message)) => copy.apply(message, now),
-                (_, Err(error)) => Err(error.into()),
-                (None, _) => return,
-            },
-            ToViewer::Payload(bytes) => match &mut self.copy {
-                Some(copy) => copy.apply_payload(&bytes, now),
-                None => return,
-            },
-            ToViewer::Player {
-                position: [x, y, z],
-                pitch,
-                yaw,
-                wield_index,
-            } => match &mut self.copy {
-                Some(copy) => {
-                    copy.place(V3f { x, y, z }, pitch, yaw, wield_index);
-                    Ok(Vec::new())
-                }
-                None => return,
-            },
             ToViewer::Status(status) => {
                 self.watched.connection = match status {
                     Status::Connecting => Connection::Connecting,
@@ -314,11 +339,22 @@ impl Viewer {
                 };
                 return;
             }
-            // the link's thread sees to these
-            ToViewer::Media(_) | ToViewer::File { .. } => return,
             ToViewer::Activity(text) => {
                 keep(&mut self.watched.activity, &text);
                 return;
+            }
+            // what changes the state; the link's thread sees to the media
+            frame => {
+                let Some(copy) = &mut self.copy else {
+                    return;
+                };
+                let Some(applied) = view::follow(copy, &frame, now) else {
+                    return;
+                };
+                if let Some(builder) = &self.builder {
+                    builder.hear(&frame);
+                }
+                applied
             }
         };
         match applied {
@@ -356,10 +392,72 @@ impl Viewer {
         }
     }
 
+    fn take_pictures(&mut self, pictures: Option<Pictures>) {
+        if let Some(builder) = &self.builder {
+            builder.take_pictures(pictures.as_ref());
+        }
+        self.pictures = Some(pictures);
+    }
+
     /// The media file of this name, once it has been fetched.
     pub fn media(&self, name: &str) -> Option<Vec<u8>> {
         let pictures = self.pictures.as_ref()?.as_ref()?;
         pictures.cache.get(pictures.files.get(name)?)
+    }
+
+    /// A new picture of the world from the bot's eyes, if there is a new
+    /// scene or the window's part for it has another size. The scenes are
+    /// built on another thread, so one is not there at once.
+    pub fn draw_world(&mut self, painter: &mut Painter) -> Option<wgpu::Texture> {
+        if let Some(built) = self.builder.as_ref().and_then(Builder::latest) {
+            self.built = Some(built);
+            self.changed = true;
+        }
+        let size = self.view_size;
+        if !(self.changed || size != self.painted_size) || size.contains(&0) {
+            return None;
+        }
+        let Built { scene, pictures } = self.built.as_ref()?;
+        if std::mem::take(&mut self.new_server) {
+            painter.forget();
+        }
+        let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
+        let picture = painter.paint(&scene.mesh, &scene.camera, size, scene.sky, &mut media);
+        self.changed = false;
+        self.painted_size = size;
+        Some(picture)
+    }
+
+    /// Draws the world anew if it is time to, and hands the picture to the
+    /// window.
+    fn update_view(&mut self, ctx: &egui::Context, state: &RenderState) {
+        let mut painter = self
+            .painter
+            .take()
+            .unwrap_or_else(|| Painter::new(&state.device, &state.queue));
+        let drawn = self.draw_world(&mut painter);
+        self.painter = Some(painter);
+        if let Some(picture) = drawn {
+            let view = picture.create_view(&Default::default());
+            let mut renderer = state.renderer.write();
+            let filter = wgpu::FilterMode::Nearest;
+            match self.surface {
+                Some(id) => {
+                    renderer.update_egui_texture_from_wgpu_texture(
+                        &state.device,
+                        &view,
+                        filter,
+                        id,
+                    );
+                }
+                None => {
+                    self.surface =
+                        Some(renderer.register_native_texture(&state.device, &view, filter));
+                }
+            }
+            self.shown = true;
+            ctx.request_repaint();
+        }
     }
 
     /// Draws the whole window.
@@ -380,6 +478,16 @@ impl Viewer {
             });
         Panel::bottom("position").show(ui, |ui| self.position_bar(ui));
         CentralPanel::default().show(ui, |ui| {
+            // under the words, the world as the bot sees it
+            let area = ui.max_rect();
+            let scale = ui.ctx().pixels_per_point();
+            // the card takes no picture longer than this
+            let pixels = |points: f32| (points * scale).round().clamp(0.0, 4096.0) as u32;
+            self.view_size = [pixels(area.width()), pixels(area.height())];
+            if let Some(id) = self.surface.filter(|_| self.shown) {
+                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                ui.painter().image(id, area, whole, egui::Color32::WHITE);
+            }
             ui.label(self.watched.connection.text());
             match &self.pictures {
                 Some(Some(pictures)) => {
@@ -536,22 +644,36 @@ impl eframe::App for Viewer {
         self.listen();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if let Some(state) = frame.wgpu_render_state() {
+            self.update_view(ui.ctx(), state);
+        }
         self.show(ui);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::view::REDRAW;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use ferris_luanti::media_cache::sha1_of;
+    use ferris_luanti::media_cache::{DirMediaCache, MediaCache};
+    use ferris_luanti::proto::message::ToClient;
+    use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
+    use ferris_luanti::proto::object::{
+        ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties,
+    };
+    use ferris_luanti::proto::wire::V3f;
     use ferris_luanti::viewer::link::{Hello, ToBot};
     use ferris_luanti::viewer::{Options, Viewers};
+    use ferris_luanti_render::image::Image;
     use std::net::TcpListener;
     use std::path::Path;
+    use std::time::Duration;
 
     use super::*;
+    use crate::testing::{card, read};
 
     fn window(viewer: Viewer) -> Harness<'static, Viewer> {
         let mut harness = Harness::new_ui_state(|ui, viewer: &mut Viewer| viewer.show(ui), viewer);
@@ -833,6 +955,121 @@ mod tests {
         drop(harness);
         assert!(asked.join().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_world_is_drawn_from_the_bots_eyes() {
+        let Some((device, queue)) = card() else {
+            eprintln!("no graphics card to test with: skipped");
+            return;
+        };
+        let mut painter = Painter::new(&device, &queue);
+        let folder = folder("world");
+        let red = Image::new(1, 1, [255, 0, 0, 255]).to_png();
+        let cache = DirMediaCache::new(&folder).unwrap();
+        cache.put(&sha1_of(&red), &red);
+
+        let mut viewer = Viewer {
+            view_size: [80, 50],
+            ..Viewer::default()
+        };
+        viewer.hear(ToViewer::Welcome {
+            player_name: "ada".into(),
+            protocol: 51,
+        });
+        for message in cube_ahead() {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        // nothing to draw with yet
+        assert!(viewer.draw_world(&mut painter).is_none());
+        let listed = vec![("red.png".to_string(), sha1_of(&red))];
+        viewer.take_pictures(Some(Pictures::new(cache, listed)));
+
+        let mut wait = |viewer: &mut Viewer| {
+            for _ in 0..500 {
+                if let Some(picture) = viewer.draw_world(&mut painter) {
+                    return picture;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no picture");
+        };
+        let picture = wait(&mut viewer);
+        assert_eq!((picture.width(), picture.height()), (80, 50));
+        let pixels = read(&device, &queue, &picture);
+        let pixel = |x: usize, y: usize| &pixels[(y * 80 + x) * 4..][..3];
+        let middle = pixel(40, 25);
+        assert!(middle[0] > 100 && middle[1] == 0, "{middle:?}");
+        let corner = pixel(2, 2);
+        assert!(corner[2] > corner[0], "the sky: {corner:?}");
+        // drawn again only when something changes, such as the window's size
+        std::thread::sleep(REDRAW * 2);
+        let mut other = Painter::new(&device, &queue);
+        assert!(viewer.draw_world(&mut other).is_none());
+        viewer.view_size = [40, 30];
+        let smaller = viewer.draw_world(&mut other).unwrap();
+        assert_eq!((smaller.width(), smaller.height()), (40, 30));
+        viewer.view_size = [80, 50];
+        let _ = wait(&mut viewer);
+        viewer.hear(ToViewer::Player {
+            position: [0.0, 0.0, 0.0],
+            pitch: 0.0,
+            yaw: 180.0,
+            wield_index: 0,
+        });
+        let turned = wait(&mut viewer);
+        let pixels = read(&device, &queue, &turned);
+        assert!(pixels[(25 * 80 + 40) * 4] < pixels[(25 * 80 + 40) * 4 + 2]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A bot at the origin facing +z, with a red cube at its eyes' height two
+    /// nodes ahead, and nothing else.
+    fn cube_ahead() -> Vec<ToClient> {
+        let at = V3f {
+            x: 0.0,
+            y: 16.0,
+            z: 20.0,
+        };
+        let init = ObjectInit {
+            name: "cube".into(),
+            is_player: false,
+            id: 2,
+            position: at,
+            rotation: V3f::default(),
+            hp: 1,
+            messages: Vec::new(),
+        };
+        let properties = ObjectProperties {
+            visual: "cube".into(),
+            textures: vec!["red.png".into(); 6],
+            ..ObjectProperties::default()
+        };
+        vec![
+            ToClient::ItemDef {
+                data: vec![0, 0, 0, 0, 0],
+            },
+            ToClient::NodeDef {
+                data: vec![1, 0, 0, 0, 0, 0, 0],
+            },
+            ToClient::ActiveObjectRemoveAdd {
+                removed: Vec::new(),
+                added: vec![AddedObject {
+                    id: 2,
+                    kind: ACTIVEOBJECT_TYPE_GENERIC,
+                    init: init.encode().unwrap(),
+                }],
+            },
+            ToClient::ActiveObjectMessages(vec![ObjectMessage {
+                id: 2,
+                data: ObjectCommand::SetProperties(Box::new(properties)).encode(),
+            }]),
+            ToClient::MovePlayer {
+                position: V3f::default(),
+                pitch: 0.0,
+                yaw: 0.0,
+            },
+        ]
     }
 
     #[test]

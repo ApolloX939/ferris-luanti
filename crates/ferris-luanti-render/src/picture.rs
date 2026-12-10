@@ -36,16 +36,21 @@ pub fn held(image: &mut Image, mesh: &Mesh, media: impl FnMut(&str) -> Option<Ve
     *image = draw(Canvas::over(&camera, under), mesh, media);
 }
 
-/// Draws the faces of `mesh` on `canvas`.
-fn draw(mut canvas: Canvas, mesh: &Mesh, mut media: impl FnMut(&str) -> Option<Vec<u8>>) -> Image {
-    let textures: Vec<Image> = mesh
-        .textures
+/// The picture each of [`Mesh::textures`] shows, made from the files `media`
+/// gives, as [`take`] draws them.
+pub fn textures(mesh: &Mesh, mut media: impl FnMut(&str) -> Option<Vec<u8>>) -> Vec<Image> {
+    mesh.textures
         .iter()
         .map(|t| {
             let image = texture::make(&t.name, &mut media).unwrap_or_else(texture::missing);
             first_frame(image, t.frame)
         })
-        .collect();
+        .collect()
+}
+
+/// Draws the faces of `mesh` on `canvas`.
+fn draw(mut canvas: Canvas, mesh: &Mesh, media: impl FnMut(&str) -> Option<Vec<u8>>) -> Image {
+    let textures = textures(mesh, media);
     // what is seen through goes last, the farthest first
     let projection = canvas.projection();
     let distance = |face: &Face| {

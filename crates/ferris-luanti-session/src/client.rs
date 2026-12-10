@@ -540,6 +540,12 @@ impl<A: AuthProvider> Client<A> {
         self.session.time_of_day(self.start.elapsed())
     }
 
+    /// How long this connection has been going: the clock the session's
+    /// times are on.
+    pub fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
     /// How bright sunlight is now, 0 to 1000: [`Session::day_night_ratio`].
     pub fn day_night_ratio(&self) -> u16 {
         self.session.day_night_ratio(self.start.elapsed())

@@ -15,7 +15,9 @@ workspace = true
 
 [dependencies]
 eframe = "0.35"
-ferris-luanti = { path = "../ferris-luanti", version = "0.1.0", features = ["viewer"] }
+ferris-luanti = { path = "../ferris-luanti", version = "0.1.0", features = ["screenshot", "viewer"] }
+ferris-luanti-render = { workspace = true }
 
 [dev-dependencies]
 egui_kittest = "0.35"
+pollster = "0.4"

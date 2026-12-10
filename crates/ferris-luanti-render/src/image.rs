@@ -49,6 +49,12 @@ impl Image {
         self.height
     }
 
+    /// Its pixels as bytes: red, green, blue and alpha of each, row after
+    /// row from the top.
+    pub fn bytes(&self) -> &[u8] {
+        self.pixels.as_flattened()
+    }
+
     /// The pixel `x` from the left and `y` from the top, if there is one.
     pub fn pixel(&self, x: u32, y: u32) -> Option<Rgba> {
         self.index(x, y).map(|i| self.pixels[i])

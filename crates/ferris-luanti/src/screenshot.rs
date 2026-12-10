@@ -37,16 +37,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ferris_luanti_proto::content::ContentFeatures;
 use ferris_luanti_proto::hud::HUD_FLAG_WIELDITEM;
 use ferris_luanti_proto::wire::V3f;
 use ferris_luanti_render::camera::Camera;
+use ferris_luanti_render::image::Rgba;
 use ferris_luanti_render::model::Playing;
+use ferris_luanti_render::scene::Mesh;
 use ferris_luanti_render::{hud, picture, scene};
 
 use crate::Client;
-use crate::session::{AuthProvider, Event};
+use crate::session::{AuthProvider, Event, Session};
 use crate::world::ActiveObject;
 
 /// The widest and tallest a picture may be, in pixels.
@@ -163,31 +166,27 @@ impl fmt::Display for ScreenshotError {
 
 impl std::error::Error for ScreenshotError {}
 
-/// A picture of what the client sees now, as the bytes of a PNG file.
-/// `media` gives the file of a name; what it does not give is drawn as
-/// Luanti draws a missing texture.
-///
-/// It takes as long as drawing the loaded map does, on the calling thread.
-///
-/// # Errors
-///
-/// [`ScreenshotError`] says why there is nothing to draw.
-pub fn take<A: AuthProvider>(
-    client: &Client<A>,
+/// What is seen of the world: what to draw, from where and under what sky.
+#[derive(Debug, Clone)]
+pub struct Scene {
+    /// The faces and the textures they show.
+    pub mesh: Mesh,
+    /// Where it is seen from.
+    pub camera: Camera,
+    /// The color behind it all.
+    pub sky: Rgba,
+}
+
+/// The world as `session` holds it at `now`, on the session's own clock: what
+/// [`take`] draws before the player's screen. For drawing it by other means,
+/// such as on a graphics card.
+pub fn scene<A: AuthProvider>(
+    session: &Session<A>,
+    now: Duration,
     media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
-    options: &Options,
-) -> Result<Vec<u8>, ScreenshotError> {
-    let Options {
-        view,
-        light,
-        hud,
-        width,
-        height,
-    } = *options;
-    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
-        return Err(ScreenshotError::Size { width, height });
-    }
-    let session = client.session();
+    view: View,
+    light: Light,
+) -> Result<Scene, ScreenshotError> {
     let third = view == View::ThirdPerson;
     let (Some(feet), Some(eye)) = (session.player().position(), session.camera_position(third))
     else {
@@ -196,8 +195,6 @@ pub fn take<A: AuthProvider>(
     let (Some(nodes), Some(item_defs)) = (session.node_defs(), session.item_defs()) else {
         return Err(ScreenshotError::NoDefinitions);
     };
-
-    let chat: Vec<&str> = client.recent_chat().collect();
     // each definition is read once
     let mut known: HashMap<u16, Option<Arc<ContentFeatures>>> = HashMap::new();
     let mut definition = |content: u16| {
@@ -216,13 +213,7 @@ pub fn take<A: AuthProvider>(
     };
 
     let blocks: Vec<_> = session.world().blocks().collect();
-    let light = match light {
-        Light::Full => scene::Light::Full,
-        Light::Server => scene::Light::Server {
-            day_night_ratio: client.day_night_ratio(),
-            lighting: *session.lighting(),
-        },
-    };
+    let light = lit(session, now, light);
     let mut camera = Camera::at(eye);
     (camera.pitch, camera.yaw) = (session.player().pitch(), session.player().yaw());
     if third {
@@ -235,7 +226,7 @@ pub fn take<A: AuthProvider>(
         .objects()
         .filter_map(|o| Some((o, o.properties.as_ref()?)))
         .collect();
-    let playing: Vec<_> = seen.iter().map(|(o, _)| playing(client, o)).collect();
+    let playing: Vec<_> = seen.iter().map(|(o, _)| playing(session, now, o)).collect();
     let objects: Vec<_> = seen
         .iter()
         .zip(&playing)
@@ -283,8 +274,79 @@ pub fn take<A: AuthProvider>(
         media,
         light,
     );
-    let mut image = picture::take(&mesh, &camera, width, height, light.sky(), &mut *media);
+    Ok(Scene {
+        mesh,
+        camera,
+        sky: light.sky(),
+    })
+}
 
+/// How the scene is to be lit, as `render` has it.
+fn lit<A: AuthProvider>(session: &Session<A>, now: Duration, light: Light) -> scene::Light {
+    match light {
+        Light::Full => scene::Light::Full,
+        Light::Server => scene::Light::Server {
+            day_night_ratio: session.day_night_ratio(now),
+            lighting: *session.lighting(),
+        },
+    }
+}
+
+/// A picture of what the client sees now, as the bytes of a PNG file.
+/// `media` gives the file of a name; what it does not give is drawn as
+/// Luanti draws a missing texture.
+///
+/// It takes as long as drawing the loaded map does, on the calling thread.
+///
+/// # Errors
+///
+/// [`ScreenshotError`] says why there is nothing to draw.
+pub fn take<A: AuthProvider>(
+    client: &Client<A>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    options: &Options,
+) -> Result<Vec<u8>, ScreenshotError> {
+    let Options {
+        view,
+        light,
+        hud,
+        width,
+        height,
+    } = *options;
+    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+        return Err(ScreenshotError::Size { width, height });
+    }
+    let session = client.session();
+    let now = client.elapsed();
+    let Scene { mesh, camera, sky } = scene(session, now, media, view, light)?;
+    let mut image = picture::take(&mesh, &camera, width, height, sky, &mut *media);
+
+    let third = view == View::ThirdPerson;
+    let Some(feet) = session.player().position() else {
+        return Err(ScreenshotError::NotPlaced);
+    };
+    let (Some(nodes), Some(item_defs)) = (session.node_defs(), session.item_defs()) else {
+        return Err(ScreenshotError::NoDefinitions);
+    };
+    // each definition is read once
+    let mut known: HashMap<u16, Option<Arc<ContentFeatures>>> = HashMap::new();
+    let mut definition = |content: u16| {
+        known
+            .entry(content)
+            .or_insert_with(|| nodes.get(content).ok().flatten().map(Arc::new))
+            .clone()
+    };
+    let mut items = |name: &str| {
+        let definition = item_defs.get(name).ok().flatten()?;
+        let node = nodes.id_of(&definition.name);
+        Some(scene::Item {
+            definition: Arc::new(definition),
+            node,
+        })
+    };
+    let chat: Vec<&str> = client.recent_chat().collect();
+    let light = lit(session, now, light);
+    let blocks: Vec<_> = session.world().blocks().collect();
     // what is on the player's screen, which without the HUD is only the tint
     let on_screen = session.hud();
     let nothing = BTreeMap::new();
@@ -322,7 +384,11 @@ pub fn take<A: AuthProvider>(
 }
 
 /// The animations of an object, the one that counts most first.
-fn playing<A: AuthProvider>(client: &Client<A>, object: &ActiveObject) -> Vec<Playing> {
+fn playing<A: AuthProvider>(
+    session: &Session<A>,
+    now: Duration,
+    object: &ActiveObject,
+) -> Vec<Playing> {
     let mut tracks: Vec<_> = object.animations.iter().collect();
     tracks.sort_by_key(|(_, a)| std::cmp::Reverse(a.priority));
     tracks
@@ -337,7 +403,9 @@ fn playing<A: AuthProvider>(client: &Client<A>, object: &ActiveObject) -> Vec<Pl
                 start: a
                     .current_frame
                     .unwrap_or(if a.fps >= 0.0 { low } else { high }),
-                gone: client.animation_progress(object.id, track).unwrap_or(0.0),
+                gone: session
+                    .animation_progress(object.id, track, now)
+                    .unwrap_or(0.0),
             }
         })
         .collect()
