@@ -9,7 +9,7 @@ mod style;
 use std::collections::{BTreeMap, HashMap};
 
 use ferris_luanti_proto::formspec::{
-    Element, Formspec, ListLocation, Placed, Pos, Size, TooltipTarget,
+    Element, FieldKind, Formspec, ListLocation, Placed, Pos, Size, TooltipTarget,
 };
 use ferris_luanti_proto::hud::HudElement;
 use ferris_luanti_proto::inventory::ItemStack;
@@ -40,6 +40,16 @@ const FACE: Rgba = [85, 85, 85, 185];
 const LIGHT_EDGE: Rgba = [30, 30, 30, 255];
 const SHADOW_EDGE: Rgba = [0, 0, 0, 255];
 const DARK_EDGE: Rgba = [50, 50, 50, 101];
+
+/// Of text fields, scrollbars' handles and tabs.
+const FIELD: Rgba = [128, 128, 128, 255];
+const TRACK: Rgba = [40, 40, 40, 255];
+const HANDLE: Rgba = [110, 110, 110, 255];
+const TAB: Rgba = [60, 60, 60, 255];
+const CURRENT_TAB: Rgba = [100, 100, 100, 255];
+
+/// How far a scrollbar goes, unless the form says otherwise.
+const SCROLL_END: f32 = 1000.0;
 
 /// A form has none of the elements a server puts on the screen.
 static NO_ELEMENTS: BTreeMap<u32, HudElement> = BTreeMap::new();
@@ -322,6 +332,62 @@ impl Painting<'_, '_, '_> {
                     self.item_tip(shown, area);
                 }
             }
+            Element::Field {
+                label,
+                default,
+                kind,
+                name,
+                ..
+            } => {
+                if let Some(area) = area {
+                    let style = self.style(item.element);
+                    // one without a name is only to be read
+                    let boxed =
+                        !name.is_empty() && style.get("border").is_none_or(|b| b != "false");
+                    self.field(&style, label, default, *kind, area, boxed);
+                }
+            }
+            Element::Checkbox {
+                label, selected, ..
+            } => self.checkbox(label, *selected, pos),
+            Element::Dropdown {
+                items, selected, ..
+            } => {
+                if let Some(area) = area {
+                    // counted from 1; without a number, the first
+                    let chosen = selected
+                        .unwrap_or(1)
+                        .checked_sub(1)
+                        .and_then(|i| items.get(i));
+                    let style = self.style(item.element);
+                    self.face(&style, area, true);
+                    let side = area.height();
+                    let text = Rect {
+                        x1: area.x1 - side,
+                        ..area
+                    };
+                    self.button_text(&style, chosen.map_or("", String::as_str), text);
+                    let arrow = Rect {
+                        x0: area.x1 - side,
+                        ..area
+                    };
+                    self.button_text(&Style::new(), "v", arrow);
+                }
+            }
+            Element::Scrollbar {
+                value, vertical, ..
+            } => {
+                if let Some(area) = area {
+                    self.scrollbar(area, *value, *vertical);
+                }
+            }
+            Element::TabHeader {
+                captions, current, ..
+            } => {
+                if let Some(area) = area {
+                    self.tabs(captions, *current, area);
+                }
+            }
             Element::Box { color, .. } => {
                 if let Some(area) = area
                     && let Some(color) = boxed(color)
@@ -379,6 +445,108 @@ impl Painting<'_, '_, '_> {
         if let Some(image) = style.get("fgimg").filter(|name| !name.is_empty()) {
             let middle = style.get("fgimg_middle").map(String::as_str);
             self.picture(image, middle, area);
+        }
+    }
+
+    /// How wide a character is, and how high a line, in pixels.
+    fn cell(&self) -> (i32, i32) {
+        let scale = self.look().scale;
+        (
+            (font::CELL[0] * scale) as i32,
+            (font::CELL[1] * scale) as i32,
+        )
+    }
+
+    /// A text field with what it starts with, and its label above.
+    fn field(
+        &mut self,
+        style: &Style,
+        label: &str,
+        text: &str,
+        kind: FieldKind,
+        area: Rect,
+        boxed: bool,
+    ) {
+        let (cell, down) = self.cell();
+        if boxed {
+            layer::fill(self.context.image, area, FIELD);
+        }
+        let mut look = self.look();
+        if let Some(color) = style.get("textcolor").and_then(|text| color::parse(text)) {
+            look.color = color;
+        }
+        let shown = match kind {
+            FieldKind::Password => "*".repeat(text.chars().count()),
+            _ => text.to_string(),
+        };
+        let inside = Rect {
+            x0: area.x0 + cell / 2,
+            x1: area.x1 - cell / 2,
+            ..area
+        };
+        if kind == FieldKind::TextArea {
+            self.paragraph(&shown, inside);
+        } else {
+            let across = (inside.width() / cell).max(0) as usize;
+            let line = rich::lines(&shown, look.color).swap_remove(0);
+            let at = [inside.x0, area.y0 + (area.height() - down) / 2];
+            let line = &line[..line.len().min(across)];
+            rich::draw(self.context.image, line, at, look);
+        }
+        self.write(label, [area.x0, area.y0 - down]);
+    }
+
+    /// A box, ticked or not, with its label beside it. `pos` is the middle
+    /// of its left side.
+    fn checkbox(&mut self, label: &str, ticked: bool, pos: Pos) {
+        let (_, side) = self.cell();
+        let (x, y) = (self.pixels(pos.x), self.pixels(pos.y) - side / 2);
+        let area = Rect::new(x, y, side, side);
+        layer::fill(self.context.image, area, TRACK);
+        if ticked {
+            let at = |across: i32, down: i32| [x + side * across / 8, y + side * down / 8];
+            for lift in [0, 1] {
+                let raise = |[x, y]: [i32; 2]| [x, y - lift];
+                let image = &mut *self.context.image;
+                layer::line(image, raise(at(1, 4)), raise(at(3, 6)), [255; 4]);
+                layer::line(image, raise(at(3, 6)), raise(at(7, 2)), [255; 4]);
+            }
+        }
+        self.write(label, [x + side + side / 4, y]);
+    }
+
+    /// A track with its handle where `value` is.
+    fn scrollbar(&mut self, area: Rect, value: i32, vertical: bool) {
+        layer::fill(self.context.image, area, TRACK);
+        let (length, thick) = if vertical {
+            (area.height(), area.width())
+        } else {
+            (area.width(), area.height())
+        };
+        let handle = thick.min(length);
+        let part = (value as f32 / SCROLL_END).clamp(0.0, 1.0);
+        let from = ((length - handle) as f32 * part).round() as i32;
+        let handle = if vertical {
+            Rect::new(area.x0, area.y0 + from, thick, handle)
+        } else {
+            Rect::new(area.x0 + from, area.y0, handle, thick)
+        };
+        layer::fill(self.context.image, handle, HANDLE);
+    }
+
+    /// Tabs side by side, each as wide as its words.
+    fn tabs(&mut self, captions: &[String], current: usize, area: Rect) {
+        let (cell, down) = self.cell();
+        let mut x = area.x0;
+        for (i, caption) in captions.iter().enumerate() {
+            let line = rich::lines(caption, [255; 4]).swap_remove(0);
+            let width = cell * (line.len() as i32 + 2);
+            let tab = Rect::new(x, area.y0, width, area.height());
+            let color = if i + 1 == current { CURRENT_TAB } else { TAB };
+            layer::fill(self.context.image, tab, color);
+            let at = [x + cell, area.y0 + (area.height() - down) / 2];
+            rich::draw(self.context.image, &line, at, self.look());
+            x += width + 1;
         }
     }
 
@@ -937,6 +1105,61 @@ mod tests {
                 tip([40, 0, 60, 20], "On the part"),
             ]
         );
+    }
+
+    /// Whether any pixel of the part is white.
+    fn written(form: &Drawn, [x0, y0, x1, y1]: [u32; 4]) -> bool {
+        (y0..y1).any(|y| (x0..x1).any(|x| form.image.pixel(x, y) == Some([255; 4])))
+    }
+
+    #[test]
+    fn a_field_has_a_box_with_its_text_and_its_label_above() {
+        let form = on_black("field[0,1;4,0.8;a;II;III]");
+        assert_eq!(form.image.pixel(70, 22), Some(FIELD));
+        assert!(written(&form, [0, 20, 60, 36]), "no text");
+        assert!(written(&form, [0, 2, 40, 20]), "no label");
+        // what is typed into a password field is not shown
+        let hidden = on_black("pwdfield[0,1;4,0.8;a;]");
+        assert!(!written(&hidden, [0, 20, 60, 36]));
+    }
+
+    #[test]
+    fn a_checkbox_is_ticked_if_it_starts_so() {
+        let (unticked, ticked) = (
+            on_black("checkbox[0,1;a;;false]"),
+            on_black("checkbox[0,1;a;;true]"),
+        );
+        assert!(!written(&unticked, [0, 0, 20, 40]));
+        assert!(written(&ticked, [0, 0, 20, 40]));
+    }
+
+    #[test]
+    fn a_dropdown_shows_its_choice() {
+        let form = on_black("dropdown[0,0;4,1;a;II,III;2]");
+        assert!(written(&form, [0, 0, 60, 20]));
+        // and none, if that is the choice
+        let none = on_black("dropdown[0,0;4,1;a;II,III;0]");
+        assert!(!written(&none, [0, 0, 60, 20]));
+    }
+
+    #[test]
+    fn a_scrollbar_has_its_handle_where_its_value_is() {
+        let at = |value| {
+            let form = on_black(&format!("scrollbar[0,0;4,0.5;horizontal;a;{value}]"));
+            (0..80).find(|&x| form.image.pixel(x, 5) == Some(HANDLE))
+        };
+        assert_eq!(at(0), Some(0));
+        assert!(at(500) > Some(20));
+        assert!(at(1000) > at(500));
+    }
+
+    #[test]
+    fn tabs_stand_on_their_place_with_the_current_one_lit() {
+        let form = on_black("tabheader[0,1;a;AAA,BBB;2]");
+        let at = |x| form.image.pixel(x, 8).unwrap();
+        let first = (1..80).find(|&x| at(x) == TAB).unwrap();
+        let second = (1..80).find(|&x| at(x) == CURRENT_TAB).unwrap();
+        assert!(first < second);
     }
 
     #[test]
