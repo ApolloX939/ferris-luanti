@@ -1066,6 +1066,8 @@ struct Content {
     /// what it leaves is held back.
     awaiting_remote: bool,
     remote_job: Option<RemoteMediaJob>,
+    /// The files that arrived, or were in the cache, by name.
+    media_files: BTreeMap<String, [u8; 20]>,
 }
 
 impl Content {
@@ -1156,6 +1158,17 @@ impl<A: AuthProvider> Session<A> {
     /// entry.
     pub fn node_defs(&self) -> Option<&LazyNodeDefinitions> {
         self.content.node_defs.as_ref()
+    }
+
+    /// The media files that have arrived or were in the cache, each name
+    /// with the SHA-1 of its contents.
+    pub fn media_files(&self) -> &BTreeMap<String, [u8; 20]> {
+        &self.content.media_files
+    }
+
+    /// Where media files are kept, [`Config::media_cache`].
+    pub fn media_cache(&self) -> Option<&Arc<dyn MediaCache>> {
+        self.config.media_cache.as_ref()
     }
 
     /// The map the server has sent so far. Empty unless [`Config::track_map`]
@@ -3015,13 +3028,18 @@ impl<A: AuthProvider> Session<A> {
                 }
             });
             match hit {
-                Some((size, data)) => cached_events.push(Event::MediaReceived {
-                    name: file.name,
-                    sha1: file.sha1,
-                    size,
-                    data,
-                    source: MediaSource::Cache,
-                }),
+                Some((size, data)) => {
+                    self.content
+                        .media_files
+                        .insert(file.name.clone(), file.sha1);
+                    cached_events.push(Event::MediaReceived {
+                        name: file.name,
+                        sha1: file.sha1,
+                        size,
+                        data,
+                        source: MediaSource::Cache,
+                    });
+                }
                 None => {
                     names.push(file.name.clone());
                     pending.insert(file.name, file.sha1);
@@ -3069,6 +3087,7 @@ impl<A: AuthProvider> Session<A> {
             cache.put(&sha1, &data);
         }
         let size = data.len();
+        self.content.media_files.insert(name.clone(), sha1);
         self.events.push_back(Event::MediaReceived {
             name,
             sha1,
@@ -4380,6 +4399,21 @@ mod tests {
         assert_eq!(cache.get(&sha1_of(b"WRONG")), None);
         assert_eq!(cache.get(&sha1_of(b"EXPECTED")), None);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn the_files_that_arrived_are_remembered_by_name() {
+        let cache = Arc::new(MemoryMediaCache::new());
+        cache.put(&sha1_of(b"AAA"), b"AAA");
+        let mut s = joining_with_cache(&cache);
+        assert!(s.media_files().is_empty());
+        assert!(s.media_cache().is_some());
+        let files: [(&str, &[u8]); 3] = [("a", b"AAA"), ("b", b"BBB"), ("bad", b"EXPECTED")];
+        feed(&mut s, &announce(&files, ""));
+        feed(&mut s, &media(&[("b", b"BBB"), ("bad", b"WRONG")]));
+        let expected = [("a", b"AAA"), ("b", b"BBB")].map(|(n, d)| (n.to_string(), sha1_of(d)));
+        assert_eq!(s.media_files(), &BTreeMap::from(expected));
+        assert!(joining().media_cache().is_none());
     }
 
     // ---- remote (HTTP) media -------------------------------------------------
