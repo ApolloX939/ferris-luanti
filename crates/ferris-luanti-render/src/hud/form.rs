@@ -109,6 +109,8 @@ struct Painting<'a, 'b, 'i> {
     /// The `tablecolumns[]` and `tableoptions[]` for the tables to come.
     columns: Vec<TableColumn>,
     table_look: TableLook,
+    /// The least and most of the scrollbars to come.
+    range: (f32, f32),
 }
 
 /// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
@@ -195,6 +197,7 @@ pub fn draw<'r, 'i>(
         styles: Styles::of(&spec.elements),
         columns: Vec::new(),
         table_look: TableLook::default(),
+        range: (0.0, SCROLL_END),
     };
     // what is in a scroll container is where its scrollbar has it
     let placed = scrolled(&layout.items, &spec.elements);
@@ -240,6 +243,15 @@ impl Painting<'_, '_, '_> {
             }
             Element::TableColumns(columns) => self.columns.clone_from(columns),
             Element::TableOptions(options) => self.table_look.say(options),
+            Element::ScrollbarOptions(options) => {
+                for (name, value) in options {
+                    match (name.as_str(), value.parse()) {
+                        ("min", Ok(least)) => self.range.0 = least,
+                        ("max", Ok(most)) => self.range.1 = most,
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -679,7 +691,8 @@ impl Painting<'_, '_, '_> {
             (area.width(), area.height())
         };
         let handle = thick.min(length);
-        let part = (value as f32 / SCROLL_END).clamp(0.0, 1.0);
+        let (least, most) = self.range;
+        let part = ((value as f32 - least) / (most - least).max(1.0)).clamp(0.0, 1.0);
         let from = ((length - handle) as f32 * part).round() as i32;
         let handle = if vertical {
             Rect::new(area.x0, area.y0 + from, thick, handle)
@@ -1395,6 +1408,9 @@ mod tests {
             (0..80).find(|&x| form.image.pixel(x, 5) == Some(HANDLE))
         };
         assert_eq!(at(0), Some(0));
+        let ranged =
+            on_black("scrollbaroptions[min=10;max=20]scrollbar[0,0;4,0.5;horizontal;a;20]");
+        assert_eq!(ranged.image.pixel(75, 5), Some(HANDLE));
         assert!(at(500) > Some(20));
         assert!(at(1000) > at(500));
     }
