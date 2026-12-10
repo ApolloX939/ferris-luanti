@@ -6,6 +6,7 @@
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
 pub mod gpu;
+mod inventory;
 mod link;
 mod media;
 mod saved;
@@ -28,6 +29,7 @@ use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::screenshot::{Light, View};
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::link::{Status, ToViewer};
+use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
 
 use gpu::Painter;
@@ -36,6 +38,15 @@ use media::Pictures;
 use saved::Saved;
 use view::{Builder, Built, Wanted};
 use xray::XRay;
+
+/// The inventory screen in the window.
+struct Inventory {
+    picture: egui::TextureHandle,
+    /// What is said of its parts.
+    tips: Vec<Tip>,
+    /// The color the form has around it.
+    behind: Option<[u8; 4]>,
+}
 
 /// What a bot says of the server it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +214,13 @@ pub struct Viewer {
     options_file: Option<(PathBuf, Saved)>,
     /// What the list of nodes is narrowed to.
     node_search: String,
+    /// The inventory screen, in the window.
+    inventory: Option<Inventory>,
+    /// A drawing of it that is not in the window yet; `Some(None)` if there
+    /// is none to show.
+    new_inventory: Option<Option<Drawn>>,
+    /// How wide it may be, in pixels; 0 while its tab is not looked at.
+    inventory_width: u32,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -253,6 +271,9 @@ impl Default for Viewer {
             options_file: None,
             screen: None,
             overlay: None,
+            inventory: None,
+            new_inventory: None,
+            inventory_width: 0,
             builder: None,
             built: None,
             changed: false,
@@ -343,6 +364,8 @@ impl Viewer {
         self.builder = None;
         self.screen = None;
         self.overlay = None;
+        self.inventory = None;
+        self.new_inventory = None;
         self.ctx = ctx.clone();
         self.watched = Watched {
             connection: Connection::Connecting,
@@ -512,6 +535,7 @@ impl Viewer {
                 self.light
             },
             size: self.view_size,
+            inventory_width: self.inventory_width,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
@@ -528,6 +552,10 @@ impl Viewer {
         if let Some(mut built) = self.builder.as_ref().and_then(Builder::latest) {
             if let Some(screen) = built.screen.take() {
                 self.screen = Some(screen);
+            }
+            // while the tab is away, the last drawing is kept
+            if self.inventory_width > 0 {
+                self.new_inventory = Some(built.inventory.take());
             }
             self.built = Some(built);
             self.changed = true;
@@ -594,6 +622,64 @@ impl Viewer {
             self.shown = true;
             ctx.request_repaint();
         }
+    }
+
+    /// Puts a new drawing of the inventory screen in the window.
+    fn update_inventory(&mut self, ctx: &egui::Context) {
+        let Some(drawn) = self.new_inventory.take() else {
+            return;
+        };
+        self.inventory = drawn.map(|drawn| {
+            let image = &drawn.image;
+            let size = [image.width() as usize, image.height() as usize];
+            let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
+            let options = egui::TextureOptions::NEAREST;
+            let picture = match self.inventory.take() {
+                Some(mut shown) => {
+                    shown.picture.set(colors, options);
+                    shown.picture
+                }
+                None => ctx.load_texture("inventory", colors, options),
+            };
+            Inventory {
+                picture,
+                tips: drawn.tips,
+                behind: drawn.behind,
+            }
+        });
+        ctx.request_repaint();
+    }
+
+    /// The inventory screen, with what is under the pointer said.
+    fn show_inventory(&self, ui: &mut Ui) {
+        let Some(inventory) = &self.inventory else {
+            return;
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let size = inventory.picture.size_vec2() / scale;
+        ScrollArea::vertical().id_salt("inventory").show(ui, |ui| {
+            let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Inventory screen")
+            });
+            if let Some([r, g, b, a]) = inventory.behind {
+                let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                ui.painter().rect_filled(area, 0.0, color);
+            }
+            cover(ui, inventory.picture.id(), area);
+            let tip = response.hover_pos().and_then(|at| {
+                let at = (at - area.min) * scale;
+                let (x, y) = (at.x as i32, at.y as i32);
+                // what is drawn last is on top
+                inventory.tips.iter().rev().find(|tip| {
+                    let [left, top, right, bottom] = tip.area;
+                    (left..right).contains(&x) && (top..bottom).contains(&y)
+                })
+            });
+            if let Some(tip) = tip {
+                response.on_hover_text_at_pointer(&tip.text);
+            }
+        });
     }
 
     /// Draws the whole window.
@@ -822,6 +908,9 @@ impl Viewer {
     }
 
     fn side(&mut self, ui: &mut Ui) {
+        self.update_inventory(ui.ctx());
+        // set again below, if the inventory is looked at
+        let width = std::mem::take(&mut self.inventory_width);
         let tabs = self.tabs();
         // a tab that went away leaves the first one
         if !tabs.contains(&self.tab) {
@@ -842,7 +931,18 @@ impl Viewer {
                 }
             });
             ui.separator();
+            if self.tab == Tab::Inventory {
+                let scale = ui.ctx().pixels_per_point();
+                let pixels = (ui.available_width() * scale).clamp(0.0, 4096.0) as u32;
+                // not smaller by a scrollbar's width each time round
+                self.inventory_width = if pixels.abs_diff(width) < 24 && width > 0 {
+                    width
+                } else {
+                    pixels
+                };
+            }
             match self.tab {
+                Tab::Inventory if self.inventory.is_some() => self.show_inventory(ui),
                 Tab::Options => {
                     ScrollArea::vertical()
                         .id_salt("options")
@@ -1561,6 +1661,49 @@ mod tests {
         let mut spoiled = Viewer::default();
         spoiled.keep_options_in(file);
         assert_eq!(spoiled.view, View::FirstPerson);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_inventory_screen_is_in_its_tab_and_says_what_is_in_a_slot() {
+        let folder = folder("inventory");
+        let mut viewer = placed(&folder);
+        let form = "formspec_version[4]size[4,2]list[current_player;main;0,0;4,2;]";
+        let messages = [
+            ToClient::InventoryFormspec(form.into()),
+            ToClient::Inventory {
+                data: b"List main 8\nWidth 0\nItem mod:thing 5\nEmpty\nEmpty\nEmpty\n\
+                        Empty\nEmpty\nEmpty\nEmpty\nEndInventoryList\nEndInventory\n"
+                    .to_vec(),
+                skip_wield_anim: false,
+            },
+        ];
+        for message in messages {
+            viewer.hear(ToViewer::Message(message.encode().unwrap()));
+        }
+        let mut harness = window(viewer);
+        for _ in 0..500 {
+            if harness.state().inventory.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            harness.run();
+        }
+        harness.run();
+        let shown = harness.state().inventory.as_ref().unwrap();
+        // as wide as the tab, with whole pixels to the slot
+        let [width, height] = shown.picture.size();
+        assert_eq!(width, 2 * height);
+        assert!(width > 100, "{width}");
+        assert!(!shows(&harness, "No inventory yet"));
+        assert_eq!(shown.tips.len(), 1);
+
+        let at = harness.get_by_label("Inventory screen").rect();
+        harness.hover_at(at.min + egui::vec2(10.0, 10.0));
+        for _ in 0..10 {
+            harness.step();
+        }
+        assert!(shows(&harness, "mod:thing"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -15,8 +15,10 @@ use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
 use ferris_luanti::session::{Event, Mirror, SessionError};
 use ferris_luanti::viewer::link::ToViewer;
+use ferris_luanti_render::form::Drawn;
 use ferris_luanti_render::image::Image;
 
+use crate::inventory;
 use crate::media::Pictures;
 use crate::xray::XRay;
 
@@ -67,6 +69,9 @@ pub(crate) struct Wanted {
     pub(crate) xray: Option<Arc<XRay>>,
     /// In pixels.
     pub(crate) size: [u32; 2],
+    /// How wide the inventory screen may be, in pixels; 0 while it is not
+    /// looked at.
+    pub(crate) inventory_width: u32,
     /// How many pixels a point of the window is.
     pub(crate) scale: f32,
 }
@@ -79,6 +84,8 @@ pub(crate) struct Built {
     /// What lies over it, see-through where the player's screen has nothing,
     /// once the window's size is known.
     pub(crate) screen: Option<Image>,
+    /// The inventory screen, if it is wanted and there is one.
+    pub(crate) inventory: Option<Drawn>,
 }
 
 /// The thread that builds the scenes of one copy. Dropping it ends it.
@@ -210,11 +217,18 @@ fn build(
             );
             drawn.is_ok().then_some(image)
         });
+        let inventory = wanted.as_ref().and_then(|wanted| {
+            let width = wanted.inventory_width;
+            (width > 0)
+                .then(|| inventory::draw(copy.session(), &mut media, width, wanted.scale))
+                .flatten()
+        });
         last = Some(Instant::now());
         let built = Built {
             scene,
             pictures: pictures.clone(),
             screen,
+            inventory,
         };
         if to.send(built).is_err() {
             return;
