@@ -13,6 +13,7 @@ use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
+use super::drive::{Drive, Wishes};
 use super::link::{Control, Hello, Menu, Status, ToBot, ToViewer, VERSION};
 use super::seal::{self, SealedRead, SealedWrite};
 
@@ -87,6 +88,9 @@ struct Hub {
     /// Which watcher speaks for the bot; an older one is not listened to.
     watch: u64,
     rule: Rule,
+    /// What the viewer in control has asked, and which that is.
+    wishes: Wishes,
+    wisher: Option<u64>,
     /// The number the last viewer was given.
     viewers: u64,
     greeting: usize,
@@ -113,6 +117,10 @@ impl Hub {
     /// Tells the viewers whose control has changed how it stands now.
     fn tell_control(&mut self) {
         let rule = self.rule;
+        // what one asked is not done once control has left it
+        if std::mem::replace(&mut self.wisher, rule.holder) != rule.holder {
+            self.wishes = Wishes::default();
+        }
         for viewers in [&mut self.waiting, &mut self.watching] {
             viewers.retain_mut(|viewer| {
                 let control = rule.of(viewer.number, viewer.local);
@@ -137,6 +145,9 @@ impl Hub {
         }
     }
 }
+
+/// How many lines of chat may wait to be said.
+const LINES: usize = 8;
 
 /// Who may control the bot, and who does.
 #[derive(Debug, Clone, Copy, Default)]
@@ -293,6 +304,7 @@ impl Viewers {
             shared: self.shared.clone(),
             number,
             server,
+            drive: Drive::default(),
         }
     }
 
@@ -303,6 +315,8 @@ impl Viewers {
         let mut hub = self.shared.hub();
         hub.rule.allow(allowed);
         hub.tell_control();
+        drop(hub);
+        self.shared.wake.notify_one();
     }
 
     /// Tells viewers what the bot is doing, in the program's words.
@@ -402,9 +416,20 @@ fn listen_to(
                         _ => break,
                     },
                     ToBot::Control(take) => ask_control(&shared, number, take),
+                    ToBot::Look { pitch, yaw } if pitch.is_finite() && yaw.is_finite() => {
+                        wish(&shared, number, |wishes| wishes.look = Some((pitch, yaw)));
+                    }
+                    ToBot::Look { .. } => {}
+                    ToBot::Move(moves) => wish(&shared, number, |wishes| wishes.moves = moves),
+                    ToBot::Chat(line) => wish(&shared, number, |wishes| {
+                        if wishes.chat.len() < LINES {
+                            wishes.chat.push_back(line);
+                        }
+                    }),
                 }
             }
             shared.hub().left(number);
+            shared.wake.notify_one();
         })?;
     Ok(())
 }
@@ -426,6 +451,19 @@ fn ask_control(shared: &Shared, number: u64, take: bool) {
         hub.rule.give(number);
     }
     hub.tell_control();
+    drop(hub);
+    // the keys may have been let go
+    shared.wake.notify_one();
+}
+
+/// Takes note of what the viewer asks of the bot, if it has control.
+fn wish(shared: &Shared, number: u64, note: impl FnOnce(&mut Wishes)) {
+    let mut hub = shared.hub();
+    if hub.rule.holder == Some(number) {
+        note(&mut hub.wishes);
+        drop(hub);
+        shared.wake.notify_one();
+    }
 }
 
 /// Sends what is queued, and between that the files asked for, one at a time.
@@ -531,6 +569,8 @@ struct Watch {
     number: u64,
     /// The address of the watched client's server.
     server: Option<String>,
+    /// The walking a viewer has the bot do.
+    drive: Drive,
 }
 
 impl Watch {
@@ -621,6 +661,7 @@ fn copy<A: AuthProvider>(
 
 impl<A: AuthProvider> Watcher<A> for Watch {
     fn restarted(&mut self) {
+        self.drive = Drive::default();
         if let Some(mut hub) = self.hub() {
             let mut watching = std::mem::take(&mut hub.watching);
             hub.waiting.append(&mut watching);
@@ -706,6 +747,19 @@ impl<A: AuthProvider> Watcher<A> for Watch {
         self.over();
     }
 
+    fn act(&mut self, session: &mut Session<A>, now: Duration) -> Option<Duration> {
+        let mut wishes = {
+            let mut hub = self.hub()?;
+            Wishes {
+                moves: hub.wishes.moves,
+                look: hub.wishes.look.take(),
+                chat: std::mem::take(&mut hub.wishes.chat),
+            }
+        };
+        // with the hub free: viewers are not to wait for the bot's physics
+        self.drive.act(session, &mut wishes, now)
+    }
+
     fn wake(&self) -> Arc<Notify> {
         self.shared.wake.clone()
     }
@@ -723,7 +777,7 @@ mod tests {
     use std::io::Read;
 
     use super::*;
-    use crate::viewer::link::{Control, Menu, Status, ToBot, ToViewer};
+    use crate::viewer::link::{Control, Menu, Moves, Status, ToBot, ToViewer};
     use crate::viewer::{Incoming, connect};
 
     const NOW: Duration = Duration::ZERO;
@@ -873,6 +927,60 @@ mod tests {
         a.ask(&ToBot::Control(true)).unwrap();
         heard(&mut a, Control::Yours);
         heard(&mut viewer(&viewers), Control::Taken);
+    }
+
+    /// Waits for the hub to be so.
+    #[track_caller]
+    fn until(viewers: &Viewers, so: impl Fn(&Hub) -> bool) {
+        for _ in 0..500 {
+            if so(&viewers.shared.hub()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not so");
+    }
+
+    #[test]
+    fn only_the_viewer_in_control_is_heeded() {
+        let viewers = listen();
+        viewers.allow_control(true);
+        let mut a = viewer(&viewers);
+        heard(&mut a, Control::Free);
+        let mut b = viewer(&viewers);
+        heard(&mut b, Control::Free);
+        a.ask(&ToBot::Control(true)).unwrap();
+        heard(&mut b, Control::Taken);
+        let forward = Moves {
+            forward: true,
+            ..Moves::default()
+        };
+        let back = Moves {
+            back: true,
+            ..Moves::default()
+        };
+        // what the other says is read before it is seen to be gone
+        b.ask(&ToBot::Move(back)).unwrap();
+        b.ask(&ToBot::Chat("not me".into())).unwrap();
+        a.ask(&ToBot::Move(forward)).unwrap();
+        a.ask(&ToBot::Look {
+            pitch: 5.0,
+            yaw: 90.0,
+        })
+        .unwrap();
+        a.ask(&ToBot::Chat("/status".into())).unwrap();
+        until(&viewers, |hub| !hub.wishes.chat.is_empty());
+        {
+            let hub = viewers.shared.hub();
+            assert_eq!(hub.wishes.moves, forward);
+            assert_eq!(hub.wishes.look, Some((5.0, 90.0)));
+            assert_eq!(hub.wishes.chat, ["/status"]);
+        }
+        // keys are let go with control
+        viewers.allow_control(false);
+        let hub = viewers.shared.hub();
+        assert_eq!(hub.wishes.moves, Moves::default());
+        assert!(hub.wishes.chat.is_empty());
     }
 
     #[test]

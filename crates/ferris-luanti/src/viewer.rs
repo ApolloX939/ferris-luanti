@@ -19,6 +19,7 @@
 //! [`next_event`](crate::Client::next_event). None is ever sent the server
 //! password.
 
+mod drive;
 pub mod link;
 pub mod seal;
 mod server;

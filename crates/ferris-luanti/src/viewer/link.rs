@@ -145,14 +145,53 @@ pub enum ToViewer {
     },
 }
 
-/// What a viewer tells a bot, once it has been let in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The movement keys a viewer holds, and what it has switched on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Moves {
+    /// Walk forward.
+    pub forward: bool,
+    /// Walk backward.
+    pub back: bool,
+    /// Walk to the left.
+    pub left: bool,
+    /// Walk to the right.
+    pub right: bool,
+    /// Jump, or go up.
+    pub jump: bool,
+    /// Sneak, or go down.
+    pub sneak: bool,
+    /// The "special" key.
+    pub aux1: bool,
+    /// Flying is switched on; it takes the `fly` privilege.
+    pub fly: bool,
+    /// Fast movement is switched on; it takes the `fast` privilege.
+    pub fast: bool,
+    /// Going through nodes is switched on; it takes the `noclip` privilege.
+    pub noclip: bool,
+}
+
+/// What a viewer tells a bot, once it has been let in. All but
+/// [`Self::Want`] and [`Self::Control`] are heeded only from the viewer that
+/// has control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToBot {
     /// Send the files with these SHA-1s: no more than [`MAX_WANTED`].
     Want(Vec<[u8; 20]>),
     /// Asks for control, or gives it up. [`ToViewer::Control`] says what came
     /// of it; one that is refused hears nothing new.
     Control(bool),
+    /// Turn the head.
+    Look {
+        /// Looking up or down, in degrees.
+        pitch: f32,
+        /// Looking around, in degrees.
+        yaw: f32,
+    },
+    /// The movement keys held from now on.
+    Move(Moves),
+    /// Say a line of chat; one starting with `/` is a command.
+    Chat(String),
 }
 
 impl ToBot {
