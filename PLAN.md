@@ -157,8 +157,9 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - `ferris-luanti-render` draws them on the CPU, as the `screenshot` feature of `ferris-luanti` and a `Screenshot` request in Python and Go (which need a `media_cache`). First or third person, the server's lighting or full, with or without the player's screen
   - Not drawn: particles; sun, moon, stars and clouds; shadows and other effects; the minimap; digging cracks; view bobbing and the hand's swing; rarer texture modifiers; textures that are not PNG; sprite-sheet and automatic-rotation animation. The server's field-of-view setting is ignored, and the crosshair does not change when it is on an object
 - `ferris-luanti-client`: a connectable viewer
-  - **done:** the window's layout; the link (the `viewer` feature of `ferris-luanti`, and `AcceptViewers` and `Activity` requests in Python and Go); the connection's state, the position, the chat and the bot's activity; the textures and models, fetched from the bot (which needs a media cache) and kept by the viewer; the 3D view, drawn on the graphics card, with the HUD and held item; third person; the Options tab (X-ray draws at full brightness, and is off at every start; the other options are remembered)
-  - Still to do: the Inv, Armor and Ender tabs, forms and control
+  - **done:** the window's layout; the link (the `viewer` feature of `ferris-luanti`, and `AcceptViewers` and `Activity` requests in Python and Go); the connection's state, the position, the chat and the bot's activity; the textures and models, fetched from the bot (which needs a media cache) and kept by the viewer; the 3D view, drawn on the graphics card, with the HUD and held item; third person; the Options tab (X-ray draws at full brightness, and is off at every start; the other options are remembered); the Inv tab (the inventory screen drawn as the server's form says, with a tooltip over each item)
+  - Not drawn in a form: animation (`animated_image` shows its first frame); pointed-at and pressed looks; `field[]` without a position; elements this library does not know
+  - Still to do: the Armor and Ender tabs, forms and control
 
 #### Viewer design
 

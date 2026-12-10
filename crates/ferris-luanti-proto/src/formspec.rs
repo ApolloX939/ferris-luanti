@@ -213,6 +213,10 @@ pub enum Element {
         label: String,
         /// Whether it closes the form.
         exit: bool,
+        /// Whether it has a button's face behind the texture.
+        draw_border: bool,
+        /// The texture while it is pressed, if given.
+        pressed: Option<String>,
     },
     /// `item_image_button[x,y;w,h;item name;name;label]`
     ItemImageButton {
@@ -1071,6 +1075,8 @@ impl Formspec {
                         name: a(3).to_string(),
                         label: unescape(a(4)),
                         exit: name == "image_button_exit",
+                        draw_border: n < 7 || matches!(a(6), "true" | "yes" | ""),
+                        pressed: (n == 8).then(|| unescape(a(7))),
                     }),
                     _ => other(),
                 }
@@ -1170,11 +1176,7 @@ impl Formspec {
                             height,
                             name: a(1 + i).to_string(),
                             captions: items(a(2 + i)),
-                            current: if n >= 6 {
-                                usize::try_from(leading_int(a(3 + i))).unwrap_or(1)
-                            } else {
-                                1
-                            },
+                            current: usize::try_from(leading_int(a(3 + i))).unwrap_or(1),
                             transparent: n >= 6 && is_yes(a(4 + i)),
                             draw_border: n < 6 || is_yes(a(5 + i)),
                         })
@@ -1827,6 +1829,36 @@ fn dropdown_value(items: &[String], index: usize, index_event: bool) -> Option<S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_short_tab_header_says_which_tab_is_current() {
+        let spec = super::Formspec::parse("tabheader[0,1;a;one,two;2]");
+        assert!(matches!(
+            spec.elements[..],
+            [super::Element::TabHeader { current: 2, .. }]
+        ));
+    }
+
+    #[test]
+    fn an_image_button_keeps_whether_it_has_a_border() {
+        let spec = super::Formspec::parse(
+            "image_button[0,0;1,1;a.png;one;]\
+             image_button[0,0;1,1;a.png;two;;false;false;b.png]",
+        );
+        let shown: Vec<_> = spec
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                super::Element::ImageButton {
+                    draw_border,
+                    pressed,
+                    ..
+                } => Some((*draw_border, pressed.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [(true, None), (false, Some("b.png"))]);
+    }
+
     #[test]
     fn a_plain_button_answers_with_its_translated_label() {
         // as `core.formspec_escape(core.translate("m", "Save @1", "it"))`

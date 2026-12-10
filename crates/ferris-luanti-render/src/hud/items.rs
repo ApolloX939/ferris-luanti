@@ -177,7 +177,7 @@ impl Context<'_, '_> {
     }
 
     /// An item in a rectangle, with its wear and count (`drawItemStack`).
-    fn item(&mut self, stack: &ItemStack, rect: Rect) {
+    pub(super) fn item(&mut self, stack: &ItemStack, rect: Rect) {
         if stack.is_empty() {
             return;
         }
