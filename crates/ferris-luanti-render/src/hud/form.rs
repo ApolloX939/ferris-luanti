@@ -728,16 +728,27 @@ impl Painting<'_, '_, '_> {
 
     /// Tabs side by side, each as wide as its words.
     fn tabs(&mut self, captions: &[String], current: usize, area: Rect) {
-        let (cell, down) = self.cell();
+        let (mut cell, mut down) = self.cell();
+        let mut look = self.look();
+        let lines: Vec<_> = captions
+            .iter()
+            .map(|caption| rich::lines(caption, [255; 4]).swap_remove(0))
+            .collect();
+        // the font is wider than Luanti's: where the tabs would run off the
+        // form, they are written at its own size
+        let across: i32 = lines.iter().map(|l| cell * (l.len() as i32 + 2) + 1).sum();
+        if across > area.width() {
+            look.scale = 1;
+            (cell, down) = (font::CELL[0] as i32, font::CELL[1] as i32);
+        }
         let mut x = area.x0;
-        for (i, caption) in captions.iter().enumerate() {
-            let line = rich::lines(caption, [255; 4]).swap_remove(0);
+        for (i, line) in lines.iter().enumerate() {
             let width = cell * (line.len() as i32 + 2);
             let tab = Rect::new(x, area.y0, width, area.height());
             let color = if i + 1 == current { CURRENT_TAB } else { TAB };
             layer::fill(self.context.image, tab, color);
             let at = [x + cell, area.y0 + (area.height() - down) / 2];
-            rich::draw(self.context.image, &line, at, self.look());
+            rich::draw(self.context.image, line, at, look);
             x += width + 1;
         }
     }
@@ -1266,6 +1277,23 @@ mod tests {
         // beside the window there is nothing else
         assert_eq!(form.image.pixel(90, 50), Some([0; 4]));
         assert_ne!(form.image.pixel(2, 8), Some([0; 4]));
+    }
+
+    #[test]
+    fn tabs_too_wide_for_the_form_are_written_smaller() {
+        let nothing = |_: &ListLocation, _: &str| None;
+        let resources = &mut Resources {
+            definition: &mut |_| None,
+            items: &mut items,
+            media: &mut media,
+        };
+        // 40 pixels to the slot, so text is twice its size where it fits
+        let spec =
+            Formspec::parse("formspec_version[4]size[4,2]tabheader[0,0;tabs;Crafting,Recipes;1]");
+        let form = draw(&spec, 40, &nothing, resources).unwrap();
+        // the second tab is whole, and there is room left after it
+        assert_eq!(form.image.pixel(62, 1), Some(TAB));
+        assert_eq!(form.image.pixel(150, 1), Some([0; 4]));
     }
 
     #[test]
