@@ -1,17 +1,19 @@
 //! The bot's end of the link: accepting viewers and telling them what the
 //! client holds.
 
-use std::io::{self, Write};
+use std::collections::{HashSet, VecDeque};
+use std::io::{self, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ferris_luanti_session::client::{Client, Notify, Watcher};
+use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, State};
 
-use super::link::{Hello, Status, ToViewer, VERSION};
+use super::link::{Hello, Status, ToBot, ToViewer, VERSION};
 
 /// How long a connection may take to say its hello, and a viewer to take a
 /// frame.
@@ -83,6 +85,9 @@ struct Hub {
     watch: u64,
     greeting: usize,
     closed: bool,
+    /// The bot's media cache, and the files in it that are its server's.
+    cache: Option<Arc<dyn MediaCache>>,
+    files: HashSet<[u8; 20]>,
 }
 
 impl Hub {
@@ -107,15 +112,25 @@ impl Hub {
     }
 }
 
-/// The queue of one viewer's thread. Dropping it ends the link once what is
-/// queued has gone.
+/// What a viewer's thread is given to do.
 #[derive(Debug)]
-struct Viewer(SyncSender<Arc<Vec<u8>>>);
+enum Out {
+    /// Frames to send.
+    Frames(Arc<Vec<u8>>),
+    /// Files the viewer asked for.
+    Files(Vec<[u8; 20]>),
+}
+
+/// The queue of one viewer's thread. Dropping it ends the link once what is
+/// queued has gone; the thread that reads the viewer's requests holds it only
+/// weakly.
+#[derive(Debug)]
+struct Viewer(Arc<SyncSender<Out>>);
 
 impl Viewer {
     /// Whether the viewer is still there and keeping up.
     fn send(&self, bytes: &Arc<Vec<u8>>) -> bool {
-        self.0.try_send(bytes.clone()).is_ok()
+        self.0.try_send(Out::Frames(bytes.clone())).is_ok()
     }
 }
 
@@ -264,18 +279,77 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
 fn serve(mut stream: TcpStream, shared: &Shared) {
     let queue = greet(&mut stream, shared);
     shared.hub().greeting -= 1;
-    if let Ok(Some(queue)) = queue {
-        for bytes in queue {
-            if stream.write_all(&bytes).is_err() {
-                break;
-            }
-        }
+    if let Ok(Some((queue, requests))) = queue
+        && listen_to(&stream, requests).is_ok()
+    {
+        let _ = send(&mut stream, &queue, shared);
     }
+    // ends the thread that listens, too
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+/// Passes on what the viewer asks, on a thread of its own: it may ask while
+/// it is being sent to.
+fn listen_to(stream: &TcpStream, to: Weak<SyncSender<Out>>) -> io::Result<()> {
+    let from = stream.try_clone()?;
+    // a viewer that has nothing to ask says nothing
+    from.set_read_timeout(None)?;
+    let mut from = BufReader::new(from);
+    thread::Builder::new()
+        .name("viewer requests".into())
+        .spawn(move || {
+            while let Ok(ToBot::Want(files)) = ToBot::read(&mut from) {
+                match to.upgrade() {
+                    Some(to) if to.send(Out::Files(files)).is_ok() => {}
+                    _ => break,
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Sends what is queued, and between that the files asked for, one at a time.
+fn send(stream: &mut TcpStream, queue: &Receiver<Out>, shared: &Shared) -> io::Result<()> {
+    let mut wanted = VecDeque::new();
+    loop {
+        let next = match queue.try_recv() {
+            Ok(next) => Some(next),
+            Err(TryRecvError::Disconnected) => return Ok(()),
+            Err(TryRecvError::Empty) if wanted.is_empty() => match queue.recv() {
+                Ok(next) => Some(next),
+                Err(_) => return Ok(()),
+            },
+            Err(TryRecvError::Empty) => None,
+        };
+        match next {
+            Some(Out::Frames(bytes)) => stream.write_all(&bytes)?,
+            Some(Out::Files(files)) => wanted.extend(files),
+            None => {
+                if let Some(file) = wanted.pop_front().and_then(|sha1| file(shared, sha1)) {
+                    stream.write_all(&encode(&file))?;
+                }
+            }
+        }
+    }
+}
+
+/// The file with this hash, if it is the server's and still in the cache.
+fn file(shared: &Shared, sha1: [u8; 20]) -> Option<ToViewer> {
+    let cache = {
+        let hub = shared.hub();
+        hub.files.contains(&sha1).then(|| hub.cache.clone())??
+    };
+    // read with the hub free: the disk may be slow
+    let data = cache.get(&sha1)?;
+    Some(ToViewer::File { sha1, data })
+}
+
+/// What a viewer that has been let in is served from: the queue of what to
+/// send, and a way to add to it.
+type LetIn = (Receiver<Out>, Weak<SyncSender<Out>>);
+
 /// Takes the hello and, if it will do, puts the viewer among those waiting.
-fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<Receiver<Arc<Vec<u8>>>>> {
+fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<LetIn>> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.set_nodelay(true)?;
@@ -292,7 +366,8 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<Receiver<
         return Ok(None);
     }
     let (to, queue) = sync_channel(BACKLOG);
-    let viewer = Viewer(to);
+    let viewer = Viewer(Arc::new(to));
+    let requests = Arc::downgrade(&viewer.0);
     let mut hub = shared.hub();
     if hub.closed {
         return Ok(None);
@@ -304,7 +379,7 @@ fn greet(stream: &mut TcpStream, shared: &Shared) -> io::Result<Option<Receiver<
     hub.waiting.push(viewer);
     drop(hub);
     shared.wake.notify_one();
-    Ok(Some(queue))
+    Ok(Some((queue, requests)))
 }
 
 /// What the client calls.
@@ -350,13 +425,22 @@ fn player<A: AuthProvider>(session: &Session<A>) -> Option<ToViewer> {
 /// The frames that give a viewer the state as it is, if there is one to
 /// give.
 fn copy<A: AuthProvider>(session: &Session<A>, now: Duration) -> Option<Vec<u8>> {
-    if !matches!(session.state(), State::Joining | State::Ready) {
+    // once the join is over, every file the server has is known
+    if session.state() != State::Ready {
         return None;
     }
     let mut bytes = encode(&ToViewer::Welcome {
         player_name: session.player_name().into(),
         protocol: session.server_protocol()?,
     });
+    let files = session.media_cache().map(|_| {
+        session
+            .media_files()
+            .iter()
+            .map(|(name, sha1)| (name.clone(), *sha1))
+            .collect()
+    });
+    bytes.extend(encode(&ToViewer::Media(files)));
     for message in session.snapshot(now) {
         // what cannot be written is left out
         if let Ok(message) = message.encode() {
@@ -437,6 +521,8 @@ impl<A: AuthProvider> Watcher<A> for Watch {
         if !hub.waiting.is_empty()
             && let Some(bytes) = copy(session, now)
         {
+            hub.cache = session.media_cache().cloned();
+            hub.files = session.media_files().values().copied().collect();
             let bytes = Arc::new(bytes);
             let mut waiting = std::mem::take(&mut hub.waiting);
             waiting.retain(|viewer| viewer.send(&bytes));
@@ -455,12 +541,15 @@ impl<A: AuthProvider> Watcher<A> for Watch {
 
 #[cfg(test)]
 mod tests {
-    use ferris_luanti_proto::message::ToClient;
+    use ferris_luanti_proto::message::{
+        AuthMethods, LATEST_PROTOCOL_VERSION, MediaAnnouncement, ToClient, ToServer,
+    };
     use ferris_luanti_proto::wire::V3f;
-    use ferris_luanti_session::session::{Mirror, NoLogin};
+    use ferris_luanti_session::media_cache::{MediaCache, MemoryMediaCache, sha1_of};
+    use ferris_luanti_session::session::{AuthError, Config, Mechanism, Mirror, NoLogin};
 
     use super::*;
-    use crate::viewer::link::{Status, ToViewer};
+    use crate::viewer::link::{Status, ToBot, ToViewer};
     use crate::viewer::{Incoming, connect};
 
     const NOW: Duration = Duration::ZERO;
@@ -468,7 +557,22 @@ mod tests {
     /// A session to be watched: a mirror's, which needs no server.
     fn bot() -> Mirror {
         let mut bot = Mirror::new("ada", 51, NOW).unwrap();
-        bot.apply(ToClient::Breath(7), NOW).unwrap();
+        // everything a join waits for
+        for message in [
+            ToClient::ItemDef {
+                data: vec![0, 0, 0, 0, 0],
+            },
+            ToClient::NodeDef {
+                data: vec![1, 0, 0, 0, 0, 0, 0],
+            },
+            ToClient::AnnounceMedia {
+                files: Vec::new(),
+                remote_servers: String::new(),
+            },
+            ToClient::Breath(7),
+        ] {
+            bot.apply(message, NOW).unwrap();
+        }
         bot.place(
             V3f {
                 x: 1.0,
@@ -493,7 +597,7 @@ mod tests {
     /// A viewer that has been let in and has heard the status.
     fn viewer(viewers: &Viewers) -> Incoming {
         let mut viewer = connect(viewers.address(), viewers.token()).unwrap();
-        assert_eq!(next(&mut viewer), ToViewer::Status(Status::Connecting));
+        assert!(matches!(next(&mut viewer), ToViewer::Status(_)));
         viewer
     }
 
@@ -503,13 +607,19 @@ mod tests {
 
     /// Reads the copy a viewer is given at the start, down to the position.
     fn copy(viewer: &mut Incoming) -> Vec<ToClient> {
+        let mut first = next(viewer);
+        if first == ToViewer::Status(Status::Playing) {
+            first = next(viewer);
+        }
         assert_eq!(
-            next(viewer),
+            first,
             ToViewer::Welcome {
                 player_name: "ada".into(),
                 protocol: 51
             }
         );
+        // a mirror's session keeps no media
+        assert_eq!(next(viewer), ToViewer::Media(None));
         let mut messages = Vec::new();
         loop {
             match next(viewer) {
@@ -592,13 +702,12 @@ mod tests {
         let mut tell = |event: Event| {
             Watcher::<NoLogin>::event(&mut watch, bot.session(), &event);
         };
-        tell(Event::Ready);
         tell(Event::Died);
         tell(Event::HealthChanged {
             hp: 20,
             damage_effect: false,
         });
-        for status in [Status::Playing, Status::Died, Status::Playing] {
+        for status in [Status::Died, Status::Playing] {
             assert_eq!(next(&mut viewer), ToViewer::Status(status));
         }
         Watcher::<NoLogin>::restarted(&mut watch);
@@ -612,26 +721,112 @@ mod tests {
     fn a_bot_that_had_joined_before_it_was_watched_is_playing() {
         let viewers = listen();
         let mut watch = viewers.watcher();
-        let mut bot = bot();
-        // everything a join waits for
+        let bot = bot();
+        let mut viewer = viewer(&viewers);
+        look(&mut watch, &bot);
+        assert_eq!(next(&mut viewer), ToViewer::Status(Status::Playing));
+        copy(&mut viewer);
+    }
+
+    /// A login that goes through the motions.
+    struct Nobody;
+
+    impl AuthProvider for Nobody {
+        fn start(&mut self, _: Mechanism, _: &str) -> Result<ToServer, AuthError> {
+            Ok(ToServer::SrpBytesM { bytes_m: vec![0] })
+        }
+
+        fn challenge(&mut self, _: &[u8], _: &[u8]) -> Result<ToServer, AuthError> {
+            Ok(ToServer::SrpBytesM { bytes_m: vec![0] })
+        }
+    }
+
+    /// A session logged in to a made-up server, short of the media.
+    fn joining(cache: &Arc<MemoryMediaCache>) -> Session<Nobody> {
+        let mut config = Config::new("ada");
+        config.media_cache = Some(cache.clone());
+        config.remote_media = false;
+        let mut session = Session::new(config, Nobody, NOW).unwrap();
         for message in [
+            ToClient::Hello {
+                serialization_version: 29,
+                protocol_version: LATEST_PROTOCOL_VERSION,
+                auth_methods: AuthMethods::SRP,
+            },
+            ToClient::SrpBytesSB {
+                bytes_s: vec![0],
+                bytes_b: vec![0],
+            },
+            ToClient::AuthAccept {
+                map_seed: 0,
+                send_interval: 0.1,
+                sudo_auth_methods: AuthMethods::NONE,
+            },
             ToClient::ItemDef {
                 data: vec![0, 0, 0, 0, 0],
             },
             ToClient::NodeDef {
                 data: vec![1, 0, 0, 0, 0, 0, 0],
             },
-            ToClient::AnnounceMedia {
-                files: Vec::new(),
-                remote_servers: String::new(),
-            },
         ] {
-            bot.apply(message, NOW).unwrap();
+            say(&mut session, &message);
         }
+        session
+    }
+
+    fn say(session: &mut Session<Nobody>, message: &ToClient) {
+        session
+            .handle_payload(&message.encode().unwrap(), NOW)
+            .unwrap();
+    }
+
+    fn announcement(files: &[(&str, &[u8])]) -> ToClient {
+        ToClient::AnnounceMedia {
+            files: files
+                .iter()
+                .map(|(name, data)| MediaAnnouncement {
+                    name: (*name).into(),
+                    sha1: sha1_of(data),
+                })
+                .collect(),
+            remote_servers: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_viewer_is_told_the_files_and_gets_those_it_asks_for() {
+        let cache = Arc::new(MemoryMediaCache::new());
+        for data in [b"AAA", b"BBB", b"ELS"] {
+            cache.put(&sha1_of(data), data);
+        }
+        let viewers = listen();
+        let mut watch = viewers.watcher();
+        let mut session = joining(&cache);
         let mut viewer = viewer(&viewers);
-        look(&mut watch, &bot);
+        // no copy before the join is over, which is when the files are known
+        Watcher::<Nobody>::changed(&mut watch, &session, NOW);
+        viewers.activity("joining");
+        assert_eq!(next(&mut viewer), ToViewer::Activity("joining".into()));
+
+        say(&mut session, &announcement(&[("a", b"AAA"), ("b", b"BBB")]));
+        Watcher::<Nobody>::changed(&mut watch, &session, NOW);
         assert_eq!(next(&mut viewer), ToViewer::Status(Status::Playing));
-        copy(&mut viewer);
+        assert!(matches!(next(&mut viewer), ToViewer::Welcome { .. }));
+        let files = vec![("a".into(), sha1_of(b"AAA")), ("b".into(), sha1_of(b"BBB"))];
+        assert_eq!(next(&mut viewer), ToViewer::Media(Some(files)));
+
+        // one that is not the server's is not handed out, though it is cached
+        let wanted = vec![sha1_of(b"ELS"), sha1_of(b"BBB"), sha1_of(b"AAA")];
+        viewer.ask(&ToBot::Want(wanted)).unwrap();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            if let ToViewer::File { sha1, data } = next(&mut viewer) {
+                assert_eq!(sha1, sha1_of(&data));
+                got.push(data);
+            }
+        }
+        got.sort();
+        assert_eq!(got, [b"AAA".to_vec(), b"BBB".to_vec()]);
     }
 
     #[test]
