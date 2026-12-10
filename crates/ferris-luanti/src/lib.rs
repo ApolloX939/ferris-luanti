@@ -118,10 +118,8 @@ pub use ferris_luanti_session::session::{self, AuthIntent, Config, Event, MediaP
 pub use ferris_luanti_session::{
     command, media_cache, net, path, physics, player, reconnect, srp, transport, world,
 };
-/// Pictures of what the client sees (the `screenshot` feature).
 #[cfg(feature = "screenshot")]
 pub mod screenshot;
-/// Letting a viewer watch the client (the `viewer` feature).
 #[cfg(feature = "viewer")]
 pub mod viewer;
 /// Long-term memory (the `storage` feature).

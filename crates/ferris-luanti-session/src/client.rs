@@ -27,6 +27,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub mod actions;
 pub mod commands;
@@ -222,8 +223,11 @@ pub trait Watcher<A>: Send {
     fn event(&mut self, session: &Session<A>, event: &Event);
 
     /// The session may have changed, by messages already told of or by what
-    /// the program did.
-    fn changed(&mut self, session: &Session<A>);
+    /// the program did. `now` is the session's own clock.
+    fn changed(&mut self, session: &Session<A>, now: Duration);
+
+    /// The connection is over: the client has nothing more to give.
+    fn ended(&mut self);
 
     /// Rung by the watcher to have [`changed`](Self::changed) called while
     /// the client is only waiting.
@@ -663,7 +667,7 @@ impl<A: AuthProvider> Client<A> {
     /// Tells the watcher, if there is one, to look at the session.
     fn show(&mut self) {
         if let Some(watcher) = self.watcher.as_mut() {
-            watcher.0.changed(&self.session);
+            watcher.0.changed(&self.session, self.start.elapsed());
         }
     }
 
@@ -681,8 +685,13 @@ impl<A: AuthProvider> Client<A> {
     /// The next event from the connection, past any held ones.
     async fn read_event(&mut self) -> Result<Option<Event>, ClientError> {
         let outcome = self.next_of_connection().await;
-        if let Ok(Some(event)) = &outcome {
-            self.observe(event);
+        match &outcome {
+            Ok(Some(event)) => self.observe(event),
+            Ok(None) | Err(_) => {
+                if let Some(watcher) = self.watcher.as_mut() {
+                    watcher.0.ended();
+                }
+            }
         }
         outcome
     }
@@ -2104,7 +2113,11 @@ mod tests {
             }
         }
 
-        fn changed(&mut self, session: &Session<StubAuth>) {
+        fn ended(&mut self) {
+            self.told.lock().unwrap().push("ended".into());
+        }
+
+        fn changed(&mut self, session: &Session<StubAuth>, _: std::time::Duration) {
             if session.player().yaw() == 45.0 {
                 self.told.lock().unwrap().push("looking".into());
             }
