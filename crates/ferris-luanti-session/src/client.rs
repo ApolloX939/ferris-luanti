@@ -26,6 +26,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 
 pub mod actions;
 pub mod commands;
@@ -33,6 +34,8 @@ pub mod commands;
 use ferris_luanti_proto::message::DenyReason;
 use ferris_luanti_proto::object::TrackId;
 use tokio::net::ToSocketAddrs;
+/// What a [`Watcher`] rings to be called.
+pub use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use commands::{CommandListing, CommandRun};
@@ -171,6 +174,14 @@ impl From<SessionError> for ClientError {
     }
 }
 
+/// Waits for the bell, if there is one.
+async fn woken(bell: Option<&Notify>) {
+    match bell {
+        Some(bell) => bell.notified().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// A connection to one server: transport plus handshake [`Session`].
 #[derive(Debug)]
 pub struct Client<A> {
@@ -188,6 +199,43 @@ pub struct Client<A> {
     held: VecDeque<Event>,
     /// Set by [`Client::set_observer`].
     observer: Option<Observer<A>>,
+    /// Set by [`Client::set_watcher`].
+    watcher: Option<Watching<A>>,
+}
+
+/// Follows a [`Client`] closely enough to keep a copy of what it holds, for
+/// something that shows a bot to a person. Unlike an observer
+/// ([`Client::set_observer`]) it is given the server's messages themselves,
+/// and is told of what the program does.
+///
+/// It is called on the connection's task, so it should be quick. For the
+/// copy, see [`Session::snapshot`] and
+/// [`Mirror`](crate::session::Mirror).
+pub trait Watcher<A>: Send {
+    /// The connection is made anew: the session is a new one.
+    fn restarted(&mut self);
+
+    /// The session has taken in a message of the server's.
+    fn received(&mut self, session: &Session<A>, payload: &[u8]);
+
+    /// Something happened, as an observer is told.
+    fn event(&mut self, session: &Session<A>, event: &Event);
+
+    /// The session may have changed, by messages already told of or by what
+    /// the program did.
+    fn changed(&mut self, session: &Session<A>);
+
+    /// Rung by the watcher to have [`changed`](Self::changed) called while
+    /// the client is only waiting.
+    fn wake(&self) -> Arc<Notify>;
+}
+
+struct Watching<A>(Box<dyn Watcher<A>>);
+
+impl<A> fmt::Debug for Watching<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Watcher")
+    }
 }
 
 type Observing<A> = dyn FnMut(&Session<A>, &Event) + Send;
@@ -314,6 +362,7 @@ impl<A: AuthProvider> Client<A> {
             retry: None,
             held: VecDeque::new(),
             observer: None,
+            watcher: None,
         })
     }
 
@@ -467,6 +516,9 @@ impl<A: AuthProvider> Client<A> {
         let config = self.session.config().clone();
         if let Some(retry) = self.retry.as_mut() {
             self.session = Session::new(config, (retry.auth)(), start.elapsed())?;
+            if let Some(watcher) = self.watcher.as_mut() {
+                watcher.0.restarted();
+            }
             self.transport = transport;
             self.start = start;
             retry.due = None;
@@ -555,6 +607,7 @@ impl<A: AuthProvider> Client<A> {
                 .send(out.channel, &out.payload, out.reliable)
                 .await?;
         }
+        self.show();
         Ok(())
     }
 
@@ -601,6 +654,30 @@ impl<A: AuthProvider> Client<A> {
         self.observer = Some(Observer(Box::new(observer)));
     }
 
+    /// Has `watcher` follow the client from now on. It replaces any set
+    /// before.
+    pub fn set_watcher(&mut self, watcher: impl Watcher<A> + 'static) {
+        self.watcher = Some(Watching(Box::new(watcher)));
+    }
+
+    /// Tells the watcher, if there is one, to look at the session.
+    fn show(&mut self) {
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.0.changed(&self.session);
+        }
+    }
+
+    /// Waits until `due`, letting the watcher look when it asks to.
+    async fn pause(&mut self, due: Instant) {
+        let wake = self.watcher.as_ref().map(|watcher| watcher.0.wake());
+        loop {
+            tokio::select! {
+                () = sleep_until(due) => return,
+                () = woken(wake.as_deref()) => self.show(),
+            }
+        }
+    }
+
     /// The next event from the connection, past any held ones.
     async fn read_event(&mut self) -> Result<Option<Event>, ClientError> {
         let outcome = self.next_of_connection().await;
@@ -615,6 +692,9 @@ impl<A: AuthProvider> Client<A> {
         if let Some(observer) = self.observer.as_mut() {
             (observer.0)(&self.session, event);
         }
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.0.event(&self.session, event);
+        }
     }
 
     /// [`read_event`](Self::read_event), before the observer sees it.
@@ -624,7 +704,7 @@ impl<A: AuthProvider> Client<A> {
                 return Ok(Some(event));
             }
             if let Some(due) = self.retry.as_ref().and_then(|r| r.due) {
-                sleep_until(due).await;
+                self.pause(due).await;
                 if let Err(error) = self.rejoin().await
                     && let Some(outcome) = self.ended(Err(error))
                 {
@@ -657,7 +737,10 @@ impl<A: AuthProvider> Client<A> {
             }
 
             let wake = self.session.next_timeout().map(|t| self.start + t);
+            let watcher = self.watcher.as_ref().map(|watcher| watcher.0.wake());
             tokio::select! {
+                // the loop comes round and shows the watcher the session
+                () = woken(watcher.as_deref()) => {}
                 incoming = self.transport.next() => {
                     let Some(incoming) = incoming? else {
                         // A close before `Ready` that the server did not
@@ -676,8 +759,13 @@ impl<A: AuthProvider> Client<A> {
                     };
                     let handled = self
                         .session
-                        .handle_payload(&incoming.data, self.start.elapsed())
-                        .and_then(|()| match self.session.take_remote_media_job() {
+                        .handle_payload(&incoming.data, self.start.elapsed());
+                    if handled.is_ok()
+                        && let Some(watcher) = self.watcher.as_mut()
+                    {
+                        watcher.0.received(&self.session, &incoming.data);
+                    }
+                    let handled = handled.and_then(|()| match self.session.take_remote_media_job() {
                             Some(job) => self.start_remote_media(job),
                             None => Ok(()),
                         });
@@ -1992,6 +2080,75 @@ mod tests {
         client.run_command("thing", "", quick()).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), [1, 2]);
         server_task.await.unwrap();
+    }
+
+    /// Writes down what a watcher is told.
+    struct Notes {
+        told: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        wake: std::sync::Arc<Notify>,
+    }
+
+    impl Watcher<StubAuth> for Notes {
+        fn restarted(&mut self) {
+            self.told.lock().unwrap().push("restarted".into());
+        }
+
+        fn received(&mut self, _: &Session<StubAuth>, payload: &[u8]) {
+            let note = format!("received {:#04x}", payload[1]);
+            self.told.lock().unwrap().push(note);
+        }
+
+        fn event(&mut self, _: &Session<StubAuth>, event: &Event) {
+            if *event == Event::Ready {
+                self.told.lock().unwrap().push("ready".into());
+            }
+        }
+
+        fn changed(&mut self, session: &Session<StubAuth>) {
+            if session.player().yaw() == 45.0 {
+                self.told.lock().unwrap().push("looking".into());
+            }
+        }
+
+        fn wake(&self) -> std::sync::Arc<Notify> {
+            self.wake.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_watcher_is_told_what_comes_and_what_the_program_does() {
+        let (mut client, mut server) = pair().await;
+        let server_task = tokio::spawn(async move {
+            serve_join(&mut server).await;
+            server
+        });
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wake = std::sync::Arc::new(Notify::new());
+        client.set_watcher(Notes {
+            told: told.clone(),
+            wake: wake.clone(),
+        });
+        client.wait_ready().await.unwrap();
+        let _server = server_task.await.unwrap();
+        {
+            let told = told.lock().unwrap();
+            // each message of the server's, in order, and the events
+            assert_eq!(told[0], "received 0x02");
+            assert!(told.contains(&"received 0x3a".to_string()), "{told:?}");
+            assert!(told.contains(&"ready".to_string()), "{told:?}");
+        }
+        // what the program changes is seen with its next action
+        told.lock().unwrap().clear();
+        client.set_look(0.0, 45.0);
+        client.send_chat("hello").await.unwrap();
+        assert!(told.lock().unwrap().contains(&"looking".to_string()));
+        // and the watcher can ask to look while nothing happens
+        told.lock().unwrap().clear();
+        wake.notify_one();
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_millis(300), client.next_event());
+        let _ = waited.await;
+        assert!(told.lock().unwrap().contains(&"looking".to_string()));
     }
 
     #[tokio::test]
