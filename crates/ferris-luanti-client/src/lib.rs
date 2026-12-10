@@ -11,8 +11,10 @@ mod media;
 #[cfg(test)]
 mod testing;
 mod view;
+mod xray;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
@@ -20,7 +22,6 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
-use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::screenshot::{Light, View};
@@ -32,6 +33,7 @@ use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
 use view::{Builder, Built, Wanted};
+use xray::XRay;
 
 /// What a bot says of the server it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +194,11 @@ pub struct Viewer {
     view: View,
     /// How the world is lit.
     light: Light,
+    /// Whether the chosen nodes are seen through.
+    xray_on: bool,
+    xray: XRay,
+    /// What the list of nodes is narrowed to.
+    node_search: String,
     /// A drawing of the player's screen that has not been taken.
     screen: Option<Image>,
     /// That drawing, in the window.
@@ -236,6 +243,9 @@ impl Default for Viewer {
             told: None,
             view: View::FirstPerson,
             light: Light::Server,
+            xray_on: false,
+            xray: XRay::default(),
+            node_search: String::new(),
             screen: None,
             overlay: None,
             builder: None,
@@ -449,21 +459,27 @@ impl Viewer {
     /// The media file of this name, once it has been fetched.
     pub fn media(&self, name: &str) -> Option<Vec<u8>> {
         let pictures = self.pictures.as_ref()?.as_ref()?;
-        pictures.cache.get(pictures.files.get(name)?)
+        pictures.get(name)
     }
 
     /// Tells the builder what is wanted, if that has changed.
     fn tell(&mut self) {
         let wanted = Wanted {
             view: self.view,
-            light: self.light,
+            xray: self.xray_on.then(|| Arc::new(self.xray.clone())),
+            // what is behind a node seen through has no light of its own
+            light: if self.xray_on {
+                Light::Full
+            } else {
+                self.light
+            },
             size: self.view_size,
             scale: self.scale,
         };
         if let Some(builder) = &self.builder
-            && self.told != Some(wanted)
+            && self.told.as_ref() != Some(&wanted)
         {
-            builder.want(wanted);
+            builder.want(wanted.clone());
             self.told = Some(wanted);
         }
     }
@@ -503,7 +519,7 @@ impl Viewer {
         if std::mem::take(&mut self.new_server) {
             painter.forget();
         }
-        let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
+        let mut media = |name: &str| pictures.get(name);
         let picture = painter.paint(&scene.mesh, &scene.camera, size, scene.sky, &mut media);
         self.changed = false;
         self.painted_size = size;
@@ -683,6 +699,61 @@ impl Viewer {
         };
     }
 
+    /// X-ray's switch and, while it is on, the nodes to choose from.
+    fn xray_options(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.xray_on, "X-ray mode (many servers ban it)");
+        if !self.xray_on {
+            return;
+        }
+        ui.label("The world is drawn at full brightness.");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.xray.outline, false, "Hidden");
+            ui.radio_value(&mut self.xray.outline, true, "Outlined");
+        });
+        ui.horizontal(|ui| {
+            ui.label(format!("{} chosen", self.xray.nodes.len()));
+            if ui.button("Clear").clicked() {
+                self.xray.nodes.clear();
+            }
+        });
+        let label = ui.label("Search nodes");
+        ui.add(TextEdit::singleline(&mut self.node_search))
+            .labelled_by(label.id);
+        let defs = self
+            .copy
+            .as_ref()
+            .and_then(|copy| copy.session().node_defs());
+        let Some(defs) = defs else {
+            ui.label("The bot has not sent the node definitions");
+            return;
+        };
+        let sought = self.node_search.to_lowercase();
+        let mut names: Vec<&str> = defs
+            .names()
+            .map(|(_, name)| name)
+            .filter(|name| !["", "air", "ignore"].contains(name))
+            .filter(|name| name.to_lowercase().contains(&sought))
+            .collect();
+        names.sort_unstable();
+        let row = ui.spacing().interact_size.y;
+        let height = ui.available_height().max(row * 6.0);
+        ScrollArea::vertical()
+            .id_salt("nodes")
+            .max_height(height)
+            .show_rows(ui, row, names.len(), |ui, rows| {
+                for &name in &names[rows] {
+                    let mut chosen = self.xray.nodes.contains(name);
+                    if ui.checkbox(&mut chosen, name).changed() {
+                        if chosen {
+                            self.xray.nodes.insert(name.to_string());
+                        } else {
+                            self.xray.nodes.remove(name);
+                        }
+                    }
+                }
+            });
+    }
+
     fn options(&mut self, ui: &mut Ui) {
         ui.strong("View");
         ui.radio_value(&mut self.view, View::FirstPerson, "First person");
@@ -694,6 +765,8 @@ impl Viewer {
         ui.add_space(8.0);
         ui.strong("Connection");
         self.connections(ui);
+        ui.add_space(8.0);
+        self.xray_options(ui);
     }
 
     /// Who is connected to whom: to be read only. The token and the bot's
@@ -735,7 +808,12 @@ impl Viewer {
             });
             ui.separator();
             match self.tab {
-                Tab::Options => self.options(ui),
+                Tab::Options => {
+                    ScrollArea::vertical()
+                        .id_salt("options")
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.options(ui));
+                }
                 _ => {
                     ui.label(self.tab.empty());
                 }
@@ -824,12 +902,15 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use ferris_luanti::media_cache::sha1_of;
     use ferris_luanti::media_cache::{DirMediaCache, MediaCache};
+    use ferris_luanti::proto::content::CONTENT_UNKNOWN;
+    use ferris_luanti::proto::map::{MapBlock, Node};
     use ferris_luanti::proto::message::ToClient;
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
     use ferris_luanti::proto::object::{
         ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties,
     };
     use ferris_luanti::proto::wire::V3f;
+    use ferris_luanti::proto::wire::V3s16;
     use ferris_luanti::viewer::link::{Hello, ToBot};
     use ferris_luanti::viewer::{Options, Viewers};
     use ferris_luanti_render::image::Image;
@@ -1369,6 +1450,46 @@ mod tests {
             assert!(shows(&harness, text), "{text}");
         }
         assert!(!shows(&harness, "s3cret"));
+    }
+
+    #[test]
+    fn x_ray_redraws_the_chosen_nodes_at_full_brightness() {
+        let folder = folder("xray");
+        let mut viewer = placed(&folder);
+        let block = ToClient::BlockData {
+            pos: V3s16 { x: 0, y: 0, z: 0 },
+            data: MapBlock::filled(Node::new(CONTENT_UNKNOWN)).encode_network(),
+        };
+        viewer.hear(ToViewer::Message(block.encode().unwrap()));
+        // a node that is always defined
+        viewer.xray.nodes.insert("unknown".into());
+        viewer.xray.outline = true;
+        let outlined = |viewer: &Viewer| {
+            viewer.built.as_ref().is_some_and(|built| {
+                let textures = &built.scene.mesh.textures;
+                textures.iter().any(|t| t.name == xray::OUTLINE)
+            })
+        };
+        wait_for_screen(&mut viewer);
+        // chosen, but X-ray is off
+        assert!(!outlined(&viewer));
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "X-ray mode (many servers ban it)");
+        assert!(shows(&harness, "1 chosen"));
+        for _ in 0..500 {
+            harness.state_mut().take_screen();
+            if outlined(harness.state()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(outlined(harness.state()));
+        let told = harness.state().told.as_ref().unwrap();
+        assert_eq!(told.light, Light::Full);
+        click(&mut harness, "Clear");
+        assert!(harness.state().xray.nodes.is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// A viewer of the bot of [`cube_ahead`], with all it needs to draw.

@@ -187,6 +187,24 @@ pub fn scene<A: AuthProvider>(
     view: View,
     light: Light,
 ) -> Result<Scene, ScreenshotError> {
+    scene_redefined(session, now, media, view, light, &mut |_| ())
+}
+
+/// As [`scene()`], with each node drawn as `redefine` leaves its definition:
+/// to hide or mark some kinds of node. Where the camera can be is still as
+/// the server's definitions have it.
+///
+/// # Errors
+///
+/// [`ScreenshotError`] says why there is nothing to draw.
+pub fn scene_redefined<A: AuthProvider>(
+    session: &Session<A>,
+    now: Duration,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    view: View,
+    light: Light,
+    redefine: &mut dyn FnMut(&mut ContentFeatures),
+) -> Result<Scene, ScreenshotError> {
     let third = view == View::ThirdPerson;
     let (Some(feet), Some(eye)) = (session.player().position(), session.camera_position(third))
     else {
@@ -265,11 +283,23 @@ pub fn scene<A: AuthProvider>(
         })
         .collect();
 
+    let mut drawn: HashMap<u16, Option<Arc<ContentFeatures>>> = HashMap::new();
+    let mut redefined = |content: u16| {
+        drawn
+            .entry(content)
+            .or_insert_with(|| {
+                let mut node = definition(content)?;
+                redefine(Arc::make_mut(&mut node));
+                Some(node)
+            })
+            .clone()
+    };
+
     let mesh = scene::of_world(
         &blocks,
         &objects,
         &camera,
-        &mut definition,
+        &mut redefined,
         &mut items,
         media,
         light,

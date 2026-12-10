@@ -4,12 +4,12 @@
 //! The thread keeps its own copy of the bot's state, fed what the window's is
 //! fed, so that neither waits for the other.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
-use ferris_luanti::media_cache::MediaCache;
 use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
 use ferris_luanti::screenshot::{self, Light, Scene, Screen, View};
@@ -18,6 +18,7 @@ use ferris_luanti::viewer::link::ToViewer;
 use ferris_luanti_render::image::Image;
 
 use crate::media::Pictures;
+use crate::xray::XRay;
 
 /// How often the world is built again at most.
 pub(crate) const REDRAW: Duration = Duration::from_millis(200);
@@ -56,12 +57,14 @@ enum News {
 }
 
 /// How the window wants the world.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Wanted {
     /// Where the player is seen from.
     pub(crate) view: View,
     /// How the world is lit.
     pub(crate) light: Light,
+    /// The nodes to see through, while X-ray is on.
+    pub(crate) xray: Option<Arc<XRay>>,
     /// In pixels.
     pub(crate) size: [u32; 2],
     /// How many pixels a point of the window is.
@@ -164,15 +167,29 @@ fn build(
             continue;
         };
         changed = false;
-        let mut media = |name: &str| pictures.cache.get(pictures.files.get(name)?);
-        let view = wanted.map_or(View::FirstPerson, |wanted| wanted.view);
-        let light = wanted.map_or(Light::Server, |wanted| wanted.light);
-        let scene = screenshot::scene(copy.session(), started.elapsed(), &mut media, view, light);
+        let mut media = |name: &str| pictures.get(name);
+        let view = wanted
+            .as_ref()
+            .map_or(View::FirstPerson, |wanted| wanted.view);
+        let light = wanted.as_ref().map_or(Light::Server, |wanted| wanted.light);
+        let xray = wanted.as_ref().and_then(|wanted| wanted.xray.clone());
+        let scene = screenshot::scene_redefined(
+            copy.session(),
+            started.elapsed(),
+            &mut media,
+            view,
+            light,
+            &mut |node| {
+                if let Some(xray) = &xray {
+                    xray.redefine(node);
+                }
+            },
+        );
         // it fails until the bot is placed and the definitions have come
         let Ok(scene) = scene else {
             continue;
         };
-        let screen = wanted.and_then(|Wanted { size, scale, .. }| {
+        let screen = wanted.as_ref().and_then(|&Wanted { size, scale, .. }| {
             if size.contains(&0) {
                 return None;
             }
