@@ -189,6 +189,9 @@ func call(t *testing.T, c *Client) {
 	check(c.Screenshot(ctx, "view.png", ScreenshotOptions{
 		ThirdPerson: true, FullBright: true, HideHUD: true, Width: 64, Height: 48,
 	}))
+	got(c.AcceptViewers(ctx, ViewerOptions{}))
+	got(c.AcceptViewers(ctx, ViewerOptions{Address: "127.0.0.1:30500", Token: "t"}))
+	check(c.Activity(ctx, "mining"))
 	got(c.CancelAll(ctx))
 }
 

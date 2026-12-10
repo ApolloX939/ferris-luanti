@@ -27,7 +27,7 @@ use crate::long::{self, Asker, Long};
 use crate::media::Media;
 use crate::queue::{MAX_QUEUED_EVENTS, Next, Notify, Queue};
 use crate::remember::{self, Remembering};
-use crate::{Failure, Login, Request, events, form, reads};
+use crate::{Failure, Login, Request, events, form, reads, viewers};
 
 /// What a request comes to.
 pub(crate) type Answer = Result<Value, Failure>;
@@ -291,6 +291,7 @@ async fn run<A: AuthProvider + 'static>(
     let _ = joined.send(Ok(()));
     // false once the connection has ended, while the session still answers
     let mut live = true;
+    let mut viewers = None;
     let mut long = Long::new(listening);
     loop {
         long.listen(&mut client, queue).await;
@@ -323,8 +324,20 @@ async fn run<A: AuthProvider + 'static>(
                     request => {
                         let rest = long.start(&mut client, queue, live, asker, request).await;
                         if let Some((asker, request)) = rest {
-                            let answer =
-                                perform(&mut client, memory.as_ref(), &media, request).await;
+                            let answer = match request {
+                                Request::AcceptViewers { address, token } => {
+                                    viewers::accept(&mut viewers, &mut client, address, token)
+                                }
+                                Request::Activity { text } => {
+                                    if let Some(viewers) = &viewers {
+                                        viewers.activity(&text);
+                                    }
+                                    Ok(Value::Null)
+                                }
+                                request => {
+                                    perform(&mut client, memory.as_ref(), &media, request).await
+                                }
+                            };
                             asker.answer(queue, answer);
                         }
                     }

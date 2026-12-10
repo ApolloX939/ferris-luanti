@@ -560,6 +560,25 @@ class Requests:
         )
         return self._ask({"Screenshot": {"path": os.fspath(path), **options}})
 
+    # viewers
+
+    def accept_viewers(
+        self, *, address: "str | None" = None, token: "str | None" = None
+    ) -> "dict[str, str]":
+        """Starts accepting viewers, in place of any accepted before, and
+        says where they connect and what they must give:
+        ``{"address": "127.0.0.1:5000", "token": "..."}``. Without an
+        ``address`` only viewers on this computer get in, at a port the
+        system picks; without a ``token`` one is made. Viewers are never sent
+        the server password."""
+        return self._ask(
+            {"AcceptViewers": _given(address=address, token=token)}
+        )
+
+    def activity(self, text: str) -> None:
+        """Tells viewers what the bot is doing, in the program's words."""
+        return self._ask({"Activity": {"text": text}})
+
     # long requests
 
     def cancel(self, id: "int | None" = None) -> int:

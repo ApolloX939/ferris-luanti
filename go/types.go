@@ -372,6 +372,12 @@ type RememberedItem struct {
 	LastSeen uint64 `json:"last_seen"`
 }
 
+// ViewerAccess is where viewers connect and what they must give.
+type ViewerAccess struct {
+	Address string `json:"address"`
+	Token   string `json:"token"`
+}
+
 // Media is a media file that has arrived.
 type Media struct {
 	SHA1 string `json:"sha1"`
