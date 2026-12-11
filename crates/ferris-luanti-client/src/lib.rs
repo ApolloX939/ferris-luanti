@@ -2041,7 +2041,9 @@ mod tests {
         viewer.hear(ToViewer::Message(moved.encode().unwrap()));
         let mut seen = Vec::new();
         for _ in 0..500 {
-            viewer.draw_world(&mut painter);
+            // moved on but not painted: a slow frame would pass over the way
+            viewer.receive();
+            viewer.move_on();
             let (camera, mesh) = viewer.moving.as_ref().unwrap();
             // without the lines around what is pointed at
             let of_cube = mesh
