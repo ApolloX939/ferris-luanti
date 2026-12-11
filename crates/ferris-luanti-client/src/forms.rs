@@ -12,6 +12,7 @@ use ferris_luanti_render::form::{self, Drawn};
 use ferris_luanti_render::hud::Resources;
 use ferris_luanti_render::scene::Item;
 
+use crate::edits::Edits;
 use crate::items::{Held, Ring, Spot};
 
 /// A form drawn, and what there is to click in it.
@@ -22,6 +23,8 @@ pub(crate) struct Laid {
     pub(crate) spots: Vec<([i32; 4], Spot)>,
     /// The lists a shift-click sends items round.
     pub(crate) ring: Ring,
+    /// The form as drawn, which answers are made from.
+    pub(crate) spec: Formspec,
 }
 
 /// The most pixels a slot has across, at a scale of 1: about what Luanti
@@ -42,6 +45,7 @@ pub(crate) fn inventory<A: AuthProvider>(
     width: u32,
     scale: f32,
     held: Option<&Held>,
+    edits: &Edits,
 ) -> Option<Laid> {
     let text = session
         .inventory_formspec()
@@ -49,7 +53,7 @@ pub(crate) fn inventory<A: AuthProvider>(
     let spec = Formspec::parse_with_prepend(text, session.formspec_prepend());
     // on this screen, what a form calls its own is the player's
     let room = [width as f32, f32::INFINITY];
-    draw(session, media, &spec, None, room, scale, held)
+    draw(session, media, &spec, None, room, scale, held, edits)
 }
 
 /// The lists an ender or void chest keeps a player's things in, and how many
@@ -125,7 +129,8 @@ pub(crate) fn armor<A: AuthProvider>(
     let text = format!("formspec_version[4]size[5.5,5.25]{model}{slots}");
     let room = [width as f32, f32::INFINITY];
     let spec = Formspec::parse(&text);
-    draw(session, media, &spec, None, room, scale, held)
+    let edits = &Edits::default();
+    draw(session, media, &spec, None, room, scale, held, edits)
 }
 
 /// What is in the ender or void chest.
@@ -150,7 +155,8 @@ pub(crate) fn ender<A: AuthProvider>(
     );
     let room = [width as f32, f32::INFINITY];
     let spec = Formspec::parse(&text);
-    draw(session, media, &spec, None, room, scale, held)
+    let edits = &Edits::default();
+    draw(session, media, &spec, None, room, scale, held, edits)
 }
 
 /// `text` as it is written inside a formspec.
@@ -174,12 +180,13 @@ pub(crate) fn popup<A: AuthProvider>(
     size: [u32; 2],
     scale: f32,
     held: Option<&Held>,
+    edits: &Edits,
 ) -> Option<Laid> {
     let room = size.map(|side| side as f32 * OF_THE_VIEW);
     match menu {
         Menu::Server { formspec, .. } => {
             let spec = Formspec::parse_with_prepend(formspec, session.formspec_prepend());
-            draw(session, media, &spec, None, room, scale, held)
+            draw(session, media, &spec, None, room, scale, held, edits)
         }
         &Menu::Node {
             position: [x, y, z],
@@ -194,6 +201,7 @@ pub(crate) fn popup<A: AuthProvider>(
                 room,
                 scale,
                 held,
+                edits,
             )
         }
     }
@@ -201,6 +209,7 @@ pub(crate) fn popup<A: AuthProvider>(
 
 /// `spec` as large as fits in `room`. `node` is the node it is of, whose
 /// lists a form calls its own; without one, those are the player's.
+#[allow(clippy::too_many_arguments)]
 fn draw<A: AuthProvider>(
     session: &Session<A>,
     media: &mut Media<'_>,
@@ -209,7 +218,9 @@ fn draw<A: AuthProvider>(
     [width, height]: [f32; 2],
     scale: f32,
     held: Option<&Held>,
+    edits: &Edits,
 ) -> Option<Laid> {
+    let spec = &edits.applied(spec);
     let units = form::size(spec)?;
     // whole pixels, so that the slots are all alike
     let slot = (width / units.w)
@@ -251,10 +262,11 @@ fn draw<A: AuthProvider>(
         let inventory = session.inventory_at(&location)?;
         inventory.list(name).map(|list| list.items.as_slice())
     };
-    let drawn = form::draw(
+    let drawn = form::draw_scrolled(
         spec,
         slot as u32,
         &lists,
+        &edits.rows,
         &mut Resources {
             definition: &mut definition,
             items: &mut items,
@@ -275,7 +287,12 @@ fn draw<A: AuthProvider>(
         .collect();
     let mut ring = Ring::default();
     ringed(&spec.elements, node, &mut Vec::new(), &mut ring);
-    Some(Laid { drawn, spots, ring })
+    Some(Laid {
+        drawn,
+        spots,
+        ring,
+        spec: spec.clone(),
+    })
 }
 
 /// The inventory a form means: what it calls its own is its node's, or the

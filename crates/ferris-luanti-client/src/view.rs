@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::edits::Edits;
 use crate::forms::Laid;
 use crate::items::Held;
 use eframe::egui::Context;
@@ -82,6 +83,10 @@ pub(crate) struct Wanted {
     pub(crate) scale: f32,
     /// The items on the pointer.
     pub(crate) held: Option<Held>,
+    /// What has been changed in the form over the view, and in the
+    /// inventory screen.
+    pub(crate) popup_edits: Edits,
+    pub(crate) side_edits: Edits,
 }
 
 /// A scene, and what its textures are made from.
@@ -243,7 +248,10 @@ fn build(
                 let session = copy.session();
                 let held = wanted.held.as_ref();
                 let drawn = match wanted.tab {
-                    Tab::Inventory => forms::inventory(session, &mut media, width, scale, held),
+                    Tab::Inventory => {
+                        let edits = &wanted.side_edits;
+                        forms::inventory(session, &mut media, width, scale, held, edits)
+                    }
                     Tab::Armor => forms::armor(session, &mut media, width, scale, held),
                     Tab::Ender => forms::ender(session, &mut media, width, scale, held),
                     Tab::Options => None,
@@ -256,7 +264,8 @@ fn build(
             .and_then(|(wanted, menu)| {
                 let held = wanted.held.as_ref();
                 let (size, scale) = (wanted.size, wanted.scale);
-                forms::popup(copy.session(), &mut media, menu, size, scale, held)
+                let edits = &wanted.popup_edits;
+                forms::popup(copy.session(), &mut media, menu, size, scale, held, edits)
             });
         let cursor = wanted.as_ref().and_then(|wanted| {
             let side = (40.0 * wanted.scale) as u32;

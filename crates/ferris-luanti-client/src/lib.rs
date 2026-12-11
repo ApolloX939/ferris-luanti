@@ -5,6 +5,7 @@
 //! says it is doing. It connects to a bot that accepts viewers
 //! (`ferris_luanti::viewer`) from a form, or from the command line.
 
+mod edits;
 mod forms;
 pub mod gpu;
 mod handling;
@@ -28,6 +29,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
+use ferris_luanti::proto::formspec::Formspec;
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
 use ferris_luanti::proto::wire::V3s16;
@@ -37,7 +39,7 @@ use ferris_luanti::viewer::Asker;
 pub use ferris_luanti::viewer::link::Control;
 use ferris_luanti::viewer::link::{Menu, Status, ToBot, ToViewer};
 use ferris_luanti_render::camera::Camera;
-use ferris_luanti_render::form::{Drawn, Tip};
+use ferris_luanti_render::form::{self, Drawn, Tip};
 use ferris_luanti_render::image::Image;
 use ferris_luanti_render::scene::Mesh;
 
@@ -62,6 +64,9 @@ struct FormPicture {
     spots: Vec<([i32; 4], items::Spot)>,
     ring: items::Ring,
     window: [i32; 4],
+    /// What takes input, and the form it is answered from.
+    controls: Vec<form::Control>,
+    spec: Formspec,
 }
 
 /// What a bot says of the server it is on.
@@ -199,6 +204,11 @@ pub struct Viewer {
     form_took: bool,
     /// Whether this frame's clicks were a form's.
     handled: bool,
+    /// What has been changed in the forms, and what the forms were then.
+    popup_edits: edits::Edits,
+    side_edits: edits::Edits,
+    edited_popup: Option<Menu>,
+    edited_side: String,
     /// What is shown.
     pub watched: Watched,
     /// The bot's address, as in the form.
@@ -325,6 +335,10 @@ impl Default for Viewer {
             to_inventory: false,
             form_took: false,
             handled: false,
+            popup_edits: edits::Edits::default(),
+            side_edits: edits::Edits::default(),
+            edited_popup: None,
+            edited_side: String::new(),
             pilot: Pilot::default(),
             line: String::new(),
             say_now: false,
@@ -663,6 +677,8 @@ impl Viewer {
             side_width: self.side_width,
             scale: self.scale,
             held: self.hand.held.clone(),
+            popup_edits: self.popup_edits.clone(),
+            side_edits: self.side_edits.clone(),
         };
         if let Some(builder) = &self.builder
             && self.told.as_ref() != Some(&wanted)
@@ -858,19 +874,24 @@ impl Viewer {
         let Some(shown) = &self.side_picture else {
             return;
         };
+        // what is laid over the picture borrows all of the window
+        let size = shown.picture.size_vec2() / ui.ctx().pixels_per_point();
         let name = match self.pictured {
             Tab::Armor => "Worn armor",
             Tab::Ender => "Ender chest",
             Tab::Inventory | Tab::Options => "Inventory screen",
         };
-        let size = shown.picture.size_vec2() / ui.ctx().pixels_per_point();
         ScrollArea::vertical().id_salt(name).show(ui, |ui| {
+            let Some(shown) = &self.side_picture else {
+                return;
+            };
             let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
             if let Some(color) = shown.behind_color() {
                 ui.painter().rect_filled(area, 0.0, color);
             }
             shown.show(ui, response, area, name);
             self.side_area = Some(area);
+            self.work_controls(ui, handling::Which::Side, area);
         });
     }
 
@@ -889,6 +910,7 @@ impl Viewer {
             let response = ui.interact(area, ui.id().with("popup"), egui::Sense::hover());
             popup.show(ui, response, area, "Open form");
             self.popup_area = Some(area);
+            self.work_controls(ui, handling::Which::Popup, area);
         }
         let label = if self.popup_hidden {
             "Show form"
@@ -1471,7 +1493,13 @@ fn update_picture(
     let Some(laid) = new else {
         return;
     };
-    *shown = laid.map(|Laid { drawn, spots, ring }| {
+    *shown = laid.map(|laid| {
+        let Laid {
+            drawn,
+            spots,
+            ring,
+            spec,
+        } = laid;
         let image = &drawn.image;
         let size = [image.width() as usize, image.height() as usize];
         let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
@@ -1490,6 +1518,8 @@ fn update_picture(
             spots,
             ring,
             window: drawn.window,
+            controls: drawn.controls,
+            spec,
         }
     });
     ctx.request_repaint();
@@ -2596,6 +2626,124 @@ mod tests {
         // and I goes back to steering
         press(&mut harness, egui::Key::I);
         assert!(harness.state().pilot.look.is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The middle of the named part of the form over the view, in the window.
+    #[track_caller]
+    fn part_at(harness: &Harness<'_, Viewer>, name: &str) -> egui::Pos2 {
+        let viewer = harness.state();
+        let shown = viewer.popup.as_ref().unwrap();
+        let part = shown.controls.iter().find(|part| part.name == name);
+        let [left, top, right, bottom] = part.unwrap().area;
+        let middle = egui::vec2((left + right) as f32, (top + bottom) as f32) / 2.0;
+        viewer.popup_area.unwrap().min + middle / harness.ctx.pixels_per_point()
+    }
+
+    /// The fields of the one answer asked for since last looked.
+    #[track_caller]
+    fn answered(harness: &mut Harness<'_, Viewer>) -> Vec<(String, String)> {
+        match asked(harness).as_slice() {
+            [ToBot::Answer { fields, .. }] => {
+                let mut fields: Vec<_> = fields.fields.clone().into_iter().collect();
+                fields.sort();
+                fields
+            }
+            other => panic!("not one answer: {other:?}"),
+        }
+    }
+
+    const SIGN: &str = "formspec_version[4]size[8,8]field[1,1;4,1;word;;]\
+        checkbox[1,3;sure;Sure;false]dropdown[1,4;3;kind;a,b;1]\
+        scrollbar[1,5.5;4,0.5;horizontal;bar;0]button[1,6.5;2,1;ok;OK]";
+
+    fn viewer_form_again(harness: &mut Harness<'_, Viewer>) {
+        harness.state_mut().hear(ToViewer::Form(Some(Menu::Server {
+            formname: "sign".into(),
+            formspec: SIGN.into(),
+        })));
+        wait_until(harness, |viewer| {
+            viewer.popup.is_some() && viewer.popup_area.is_some()
+        });
+    }
+
+    #[test]
+    fn a_form_is_filled_in_and_answered_by_the_one_in_control() {
+        let folder = folder("answering");
+        let mut viewer = placed(&folder);
+        viewer.hear(ToViewer::Control(Control::Yours));
+        viewer.hear(ToViewer::Form(Some(Menu::Server {
+            formname: "sign".into(),
+            formspec: SIGN.into(),
+        })));
+        let mut harness = window(viewer);
+        wait_until(&mut harness, |viewer| {
+            viewer.popup.is_some() && viewer.popup_area.is_some()
+        });
+        asked(&mut harness);
+
+        let at = part_at(&harness, "word");
+        click_at(&mut harness, at);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("hi".into()));
+        harness.step();
+        assert_eq!(asked(&mut harness), []);
+        // an I in a field is a letter, not the way to the inventory
+        press(&mut harness, egui::Key::I);
+        assert_ne!(harness.state().tab, Tab::Options);
+
+        let at = part_at(&harness, "sure");
+        click_at(&mut harness, at);
+        let ticked = answered(&mut harness);
+        assert!(
+            ticked.contains(&("sure".into(), "true".into())),
+            "{ticked:?}"
+        );
+        assert!(ticked.contains(&("word".into(), "hi".into())), "{ticked:?}");
+
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        let at = part_at(&harness, "bar");
+        click_at(&mut harness, at);
+        let moved = answered(&mut harness);
+        assert!(
+            moved.contains(&("bar".into(), "CHG:500".into())),
+            "{moved:?}"
+        );
+
+        wait_until(&mut harness, |viewer| viewer.popup.is_some());
+        let at = part_at(&harness, "ok");
+        click_at(&mut harness, at);
+        let pressed = answered(&mut harness);
+        assert!(pressed.contains(&("ok".into(), "OK".into())), "{pressed:?}");
+        // the rest of the form goes with it, as it was left
+        assert!(
+            pressed.contains(&("word".into(), "hi".into())),
+            "{pressed:?}"
+        );
+        // a button of this kind leaves the form open
+        assert!(harness.state().popup.is_some());
+
+        press(&mut harness, egui::Key::Escape);
+        let closed = answered(&mut harness);
+        assert!(
+            closed.contains(&("quit".into(), "true".into())),
+            "{closed:?}"
+        );
+        assert!(harness.state().popup.is_none());
+
+        // a dropdown opens its items, and Esc then puts away only those
+        viewer_form_again(&mut harness);
+        let at = part_at(&harness, "kind");
+        click_at(&mut harness, at);
+        press(&mut harness, egui::Key::Escape);
+        assert_eq!(asked(&mut harness), []);
+        assert!(harness.state().popup.is_some());
+        click_at(&mut harness, at);
+        click(&mut harness, "b");
+        let chosen = answered(&mut harness);
+        assert!(chosen.contains(&("kind".into(), "b".into())), "{chosen:?}");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
