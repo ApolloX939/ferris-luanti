@@ -18,6 +18,7 @@ mod light;
 mod liquid;
 mod mesh;
 mod objects;
+mod outline;
 mod shapes;
 #[cfg(test)]
 mod testing;
@@ -36,6 +37,7 @@ pub(crate) use item::{said, tint};
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
+pub use outline::outline;
 pub use tint::view_tint;
 
 /// A flat four-cornered piece of the world.

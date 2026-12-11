@@ -664,10 +664,14 @@ impl Viewer {
     /// drawn any differently for that.
     fn move_on(&mut self) -> bool {
         self.in_motion = false;
-        let (Some(copy), Some(built)) = (&self.copy, &self.built) else {
+        let (Some(copy), Some(built)) = (&mut self.copy, &self.built) else {
             // what was last seen of a bot that is gone stays
             return false;
         };
+        // what the player points at, with one's own look if steering
+        let player = copy.session().player();
+        let (pitch, yaw) = self.pilot.look.unwrap_or((player.pitch(), player.yaw()));
+        let pointed = copy.pointed(pitch, yaw, !self.pilot.digging());
         let session = copy.session();
         let now = self.started.elapsed();
         let player = session.player();
@@ -686,6 +690,7 @@ impl Viewer {
             (own.pitch, own.yaw) = (pitch, yaw);
         }
         self.in_motion = in_motion;
+        shown.outline = pointed.map_or_else(Vec::new, |pointed| pointed.boxes);
         let pictures = &built.pictures;
         let mut media = |name: &str| pictures.get(name);
         let Ok((mesh, camera)) = screenshot::moving(
@@ -1896,9 +1901,13 @@ mod tests {
         for _ in 0..500 {
             viewer.draw_world(&mut painter);
             let (camera, mesh) = viewer.moving.as_ref().unwrap();
-            let corners = mesh.faces.iter().flat_map(|face| face.corners);
-            let count = (mesh.faces.len() * 4) as f32;
-            let cube = corners.map(|c| c.position.x).sum::<f32>() / count;
+            // without the lines around what is pointed at
+            let of_cube = mesh
+                .faces
+                .iter()
+                .filter(|face| !mesh.textures[face.texture].name.starts_with("[fill"));
+            let corners: Vec<_> = of_cube.flat_map(|face| face.corners).collect();
+            let cube = corners.iter().map(|c| c.position.x).sum::<f32>() / corners.len() as f32;
             seen.push((camera.position.x, cube));
             if !viewer.in_motion {
                 break;
@@ -2756,8 +2765,15 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        let outlined = |viewer: &Viewer| {
+            let (_, mesh) = viewer.moving.as_ref().unwrap();
+            mesh.textures.iter().any(|t| t.name.starts_with("[fill"))
+        };
+        // at the cube ahead
+        assert!(outlined(&viewer));
         viewer.pilot.look = Some((10.0, 45.0));
         viewer.draw_world(&mut painter).unwrap();
+        assert!(!outlined(&viewer));
         let (camera, _) = viewer.moving.as_ref().unwrap();
         assert_eq!((camera.pitch, camera.yaw), (10.0, 45.0));
         std::fs::remove_dir_all(folder).unwrap();

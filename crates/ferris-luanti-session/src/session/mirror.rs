@@ -52,6 +52,13 @@ impl Mirror {
         &self.session
     }
 
+    /// What the player would point at with this look, as
+    /// [`Session::pointed_toward`] has it; without `objects`, only nodes.
+    pub fn pointed(&mut self, pitch: f32, yaw: f32, objects: bool) -> Option<Pointed> {
+        // nothing is pointed at while that cannot be told
+        self.session.point(pitch, yaw, objects).ok().flatten()
+    }
+
     /// Takes in a message, such as one of [`Session::snapshot`]'s, and
     /// returns what it changed.
     pub fn apply(&mut self, message: ToClient, now: Duration) -> Result<Vec<Event>, SessionError> {

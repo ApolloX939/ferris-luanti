@@ -137,6 +137,11 @@ impl Pilot {
         chosen
     }
 
+    /// Whether the button that digs is held, which has objects passed over.
+    pub(crate) fn digging(&self) -> bool {
+        self.buttons.0
+    }
+
     /// Lets go of the mouse buttons, and says whether any were held.
     pub(crate) fn let_go_of_buttons(&mut self) -> bool {
         std::mem::take(&mut self.buttons) != (false, false)

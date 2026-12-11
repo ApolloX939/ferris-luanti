@@ -39,7 +39,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferris_luanti_proto::content::{ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions};
+use ferris_luanti_proto::content::{
+    Aabb, ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions,
+};
 use ferris_luanti_proto::hud::HUD_FLAG_WIELDITEM;
 use ferris_luanti_proto::map::MapBlock;
 use ferris_luanti_proto::wire::{V3f, V3s16};
@@ -261,6 +263,8 @@ pub struct Shown {
     pub player: Option<Pose>,
     /// The place and the turn of objects, by their ids.
     pub objects: HashMap<u16, (V3f, V3f)>,
+    /// The boxes of what is pointed at, which are drawn around it.
+    pub outline: Vec<Aabb>,
 }
 
 /// What moves: the players, mobs and other objects, and where the player's
@@ -286,7 +290,7 @@ pub fn moving<A: AuthProvider>(
     let blocks: Vec<_> = session.world().blocks().collect();
     let light = lit(session, now, light);
     let camera = seen_from(session, third, pose, &blocks, &mut definition);
-    let mesh = with_objects(session, now, third, pose, shown, |objects| {
+    let mut mesh = with_objects(session, now, third, pose, shown, |objects| {
         scene::of_objects(
             &blocks,
             objects,
@@ -298,6 +302,7 @@ pub fn moving<A: AuthProvider>(
             cache,
         )
     });
+    scene::outline(&mut mesh, &shown.outline, camera.position);
     Ok((mesh, camera))
 }
 
