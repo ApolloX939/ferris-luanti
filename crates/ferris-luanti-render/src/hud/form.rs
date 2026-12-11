@@ -79,6 +79,24 @@ pub struct Drawn {
     pub behind: Option<Rgba>,
     /// What there is to say of the places the pointer may be on.
     pub tips: Vec<Tip>,
+    /// The inventory slots that can be seen, empty ones too.
+    pub slots: Vec<Slot>,
+    /// The window in the picture: left, top, right and bottom, in pixels.
+    /// What is outside it and not a slot is outside the form.
+    pub window: [i32; 4],
+}
+
+/// Where a slot of a list is in the picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    /// The slot: left, top, right and bottom, in pixels.
+    pub area: [i32; 4],
+    /// The inventory, as the form names it.
+    pub location: ListLocation,
+    /// The list in it.
+    pub list: String,
+    /// The slot in the list, counting from 0.
+    pub index: usize,
 }
 
 /// What is said of a part of the window while the pointer is on it.
@@ -107,6 +125,7 @@ struct Painting<'a, 'b, 'i> {
     real: bool,
     lists: &'a dyn Fn(&ListLocation, &str) -> Option<&'i [ItemStack]>,
     slots: Slots,
+    places: Vec<Slot>,
     tips: Vec<Tip>,
     styles: Styles,
     /// The `tablecolumns[]` and `tableoptions[]` for the tables to come.
@@ -220,6 +239,7 @@ pub fn draw<'r, 'i>(
             image: None,
         },
         tips: Vec::new(),
+        places: Vec::new(),
         styles: Styles::of(&spec.elements),
         columns: Vec::new(),
         table_look: TableLook::default(),
@@ -236,8 +256,16 @@ pub fn draw<'r, 'i>(
         painting.group(group);
     }
     painting.tooltips(&spec.elements, &placed);
-    let tips = painting.tips;
+    let (tips, slots) = (painting.tips, painting.places);
+    let window = [
+        window_area.x0,
+        window_area.y0,
+        window_area.x1,
+        window_area.y1,
+    ];
     Some(Drawn {
+        slots,
+        window,
         image,
         behind: screen.then_some(full_screen),
         tips,
@@ -322,12 +350,18 @@ impl Painting<'_, '_, '_> {
         let (width, height) = (self.context.image.width(), self.context.image.height());
         // drawn apart, and then only what is inside put on the window
         let window = std::mem::replace(self.context.image, Image::new(width, height, [0; 4]));
-        let tips = self.tips.len();
+        let (tips, places) = (self.tips.len(), self.places.len());
         for item in group {
             self.element(item);
         }
         let layer = std::mem::replace(self.context.image, window);
         layer::blit(self.context.image, &layer, clip, clip, [255; 4], None);
+        let inside = self.places.split_off(places);
+        self.places
+            .extend(inside.into_iter().filter_map(|mut slot| {
+                slot.area = within(slot.area, clip)?;
+                Some(slot)
+            }));
         let inside = self.tips.split_off(tips);
         self.tips.extend(inside.into_iter().filter_map(|mut tip| {
             tip.area = within(tip.area, clip)?;
@@ -981,6 +1015,12 @@ impl Painting<'_, '_, '_> {
             let y = pos.y + (i / columns) as f32 * down;
             let side = self.pixels(1.0);
             let rect = Rect::new(self.pixels(x), self.pixels(y), side, side);
+            self.places.push(Slot {
+                area: [rect.x0, rect.y0, rect.x1, rect.y1],
+                location: location.clone(),
+                list: name.into(),
+                index: start.saturating_add(i),
+            });
             self.slot(stack, rect);
         }
     }
@@ -1329,6 +1369,18 @@ mod tests {
         assert_eq!(at(45, 20), blue);
         assert_eq!(at(9, 20), white);
         assert_eq!(at(32, 20), black);
+    }
+
+    #[test]
+    fn each_slot_says_where_it_is_and_which_it_is() {
+        let form = drawn(
+            "formspec_version[4]size[4,2]list[current_player;main;0.5,0.5;2,1;1]",
+            &[stack(1), stack(2), ItemStack::empty()],
+        );
+        let slots: Vec<_> = form.slots.iter().map(|s| (s.area, s.index)).collect();
+        assert_eq!(slots, [([10, 10, 30, 30], 1), ([35, 10, 55, 30], 2)]);
+        assert_eq!(form.slots[0].list, "main");
+        assert_eq!(form.window, [0, 0, 80, 40]);
     }
 
     #[test]
