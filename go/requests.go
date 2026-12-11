@@ -500,6 +500,24 @@ func (c *Client) Activity(ctx context.Context, text string) error {
 	return c.do(ctx, "Activity", with{"text": text})
 }
 
+// AllowControl allows a viewer to take control of the bot, or turns that off,
+// which takes it from whoever has it. It is off until allowed, and off again
+// after [Client.AcceptViewers]. Without viewers accepted it does nothing.
+func (c *Client) AllowControl(ctx context.Context, allowed bool) error {
+	return c.do(ctx, "AllowControl", with{"allowed": allowed})
+}
+
+// Pointed gives what the player points at, or nil for nothing.
+func (c *Client) Pointed(ctx context.Context) (*Pointed, error) {
+	return ask[*Pointed](ctx, c, "Pointed", with{})
+}
+
+// PointedToward is [Client.Pointed] for a look other than the player's, in
+// degrees.
+func (c *Client) PointedToward(ctx context.Context, pitch, yaw float32) (*Pointed, error) {
+	return ask[*Pointed](ctx, c, "Pointed", with{"pitch": pitch, "yaw": yaw})
+}
+
 // ScreenshotOptions says what kind of picture [Client.Screenshot] takes. The
 // zero value is a 960 by 600 picture in the first person, lit as the server
 // says, with the player's screen drawn over the world.

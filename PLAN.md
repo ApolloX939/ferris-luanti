@@ -159,7 +159,7 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 - `ferris-luanti-client`: a connectable viewer
   - **done:** the window's layout; the link (the `viewer` feature of `ferris-luanti`, and `AcceptViewers` and `Activity` requests in Python and Go); the connection's state, the position, the chat and the bot's activity; the textures and models, fetched from the bot (which needs a media cache) and kept by the viewer; the 3D view, drawn on the graphics card, with the HUD and held item; third person; the Options tab (X-ray draws at full brightness, and is off at every start; the other options are remembered); the Inv tab (the inventory screen drawn as the server's form says, with a tooltip over each item); forms the bot has open, popped up over the view until closed as in Luanti or hidden by the person watching; the Armor tab (`3d_armor` and Mineclonia: the worn pieces beside the player's model) and the Ender tab (Mineclonia's ender chest and `void_chest`)
   - Not drawn in a form: animation (`animated_image` shows its first frame); pointed-at and pressed looks; `field[]` without a position; elements this library does not know
-  - Still to do: control
+  - **done:** control, as below under Control
 
 #### Viewer design
 
@@ -214,9 +214,10 @@ The view moves every frame, not only when the world is built again: the bot, its
 - A bot can so be anything from watch-only to a client that keeps a player online while they are away, to be taken over when they want
 - Control from another computer needs a token the library made, not one the program picked
 - Control sends the same requests as the bindings
+- Done: Python and Go allow control and ask what the bot points at (`AllowControl` and `Pointed`)
 - Done: looking, walking and chat. A button takes control. Clicking the view captures the mouse, as in Luanti, and Esc gives it back; the person's own look shows at once. WASD, Space, Shift and E move, K, J and H switch flying, fast and noclip (used only with the privilege), and T or / opens the chat. Whoever has control can send server commands, with the bot's privileges
 - Aiming, digging and placing work as in Luanti: the mouse buttons, wheel and number keys; an outline around what is aimed at, and the game's cracks on a node being dug. Players, mobs and dropped items can be punched and right-clicked as well as nodes
-- Done: asking what the bot points at (`Session::pointed`, or `pointed_toward` for another look), by Luanti's rules. Not yet in Python and Go
+- Done: asking what the bot points at (`Session::pointed`, or `pointed_toward` for another look), by Luanti's rules
 - Done: the mouse buttons, wheel and number keys, and the outline around what the bot points at, and cracks on a node being dug, the game's own if it sends the picture
 - Forms and inventory work as in Luanti: all its mouse handling of items, crafting included, and every part of a form that takes input. While steering, I frees the mouse and shows the Inv tab, and I or Esc goes back
 - Done: moving, dropping and crafting items, and closing a form with Esc, and working buttons, text fields, checkboxes, dropdowns, scrollbars, tabs, lists and tables. Not yet the wheel scrolling a scroll container, button keys or hypertext links; the split of a left drag shows only once the server answers

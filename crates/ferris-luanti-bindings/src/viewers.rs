@@ -44,7 +44,7 @@ pub(crate) fn accept<A: AuthProvider + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use ferris_luanti::viewer::link::{Status, ToViewer};
+    use ferris_luanti::viewer::link::{Control, Status, ToViewer};
     use ferris_luanti::viewer::{Incoming, connect};
     use serde_json::{Value, json};
 
@@ -68,6 +68,8 @@ mod tests {
         // said before anyone can watch, it is no error
         let doing = |text: &str| ask(&worker, json!({"Activity": {"text": text}}));
         assert_eq!(doing("early").unwrap(), Value::Null);
+        let allow = |allowed: bool| ask(&worker, json!({"AllowControl": {"allowed": allowed}}));
+        assert_eq!(allow(true).unwrap(), Value::Null);
 
         let answer = ask(&worker, json!({"AcceptViewers": {}})).unwrap();
         let address = answer["address"].as_str().unwrap();
@@ -84,6 +86,15 @@ mod tests {
         doing("mining").unwrap();
         until(&mut viewer, |frame| {
             *frame == ToViewer::Activity("mining".into())
+        });
+        // allowed before there were viewers does not count for these
+        allow(true).unwrap();
+        until(&mut viewer, |frame| {
+            *frame == ToViewer::Control(Control::Free)
+        });
+        allow(false).unwrap();
+        until(&mut viewer, |frame| {
+            *frame == ToViewer::Control(Control::Off)
         });
 
         // accepting again closes those there were

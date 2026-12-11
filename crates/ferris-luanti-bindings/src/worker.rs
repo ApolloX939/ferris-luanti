@@ -328,6 +328,12 @@ async fn run<A: AuthProvider + 'static>(
                                 Request::AcceptViewers { address, token } => {
                                     viewers::accept(&mut viewers, &mut client, address, token)
                                 }
+                                Request::AllowControl { allowed } => {
+                                    if let Some(viewers) = &viewers {
+                                        viewers.allow_control(allowed);
+                                    }
+                                    Ok(Value::Null)
+                                }
                                 Request::Activity { text } => {
                                     if let Some(viewers) = &viewers {
                                         viewers.activity(&text);
@@ -440,6 +446,12 @@ async fn perform<A: AuthProvider>(
         Request::Interact { action, pointed } => {
             client.interact(action, pointed).await?;
             Ok(Value::Null)
+        }
+        Request::Pointed { pitch, yaw } => {
+            let player = client.session().player();
+            let pitch = pitch.unwrap_or(player.pitch());
+            let yaw = yaw.unwrap_or(player.yaw());
+            json(&client.pointed_toward(pitch, yaw)?)
         }
         Request::Dig { pos } => json(&client.dig(pos).await?),
         Request::StartDigging { pos, above } => {

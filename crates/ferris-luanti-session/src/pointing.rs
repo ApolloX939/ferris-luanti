@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 /// What is pointed at.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Pointed {
     /// The node or object, as the server is told of it

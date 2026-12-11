@@ -453,6 +453,24 @@ pub enum Request {
         /// What it is doing.
         text: String,
     },
+    /// Allows a viewer to take control of the bot, or turns that off, which
+    /// takes it from whoever has it. It is off until allowed, and off again
+    /// after `AcceptViewers`. Without viewers accepted it does nothing.
+    AllowControl {
+        /// Whether it is allowed.
+        allowed: bool,
+    },
+    /// What the player points at, as the server counts it:
+    /// `{"thing": {"Node": {"under": ..., "above": ...}}, "boxes": [...]}`,
+    /// or null for nothing.
+    Pointed {
+        /// How far to look down, in degrees; without one, as the player does.
+        #[serde(default)]
+        pitch: Option<f32>,
+        /// Which way to look, in degrees; without one, as the player does.
+        #[serde(default)]
+        yaw: Option<f32>,
+    },
     /// Gives up a request that takes a while: a walk, or a command waiting
     /// for its answer. The answer is how many were given up.
     Cancel {

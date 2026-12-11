@@ -44,6 +44,7 @@ use commands::{CommandListing, CommandRun};
 use crate::command::{CommandInfo, CommandReply, HelpError, ReplyTiming};
 use crate::http_media::{self, Msg};
 use crate::net::{TransportError, UdpTransport};
+use crate::pointing::Pointed;
 use crate::reconnect::{End, Reconnect, Tries};
 use crate::session::{
     AuthProvider, ChatError, Config, DigError, Event, InteractError, RemoteMediaJob, Session,
@@ -1002,6 +1003,17 @@ impl<A: AuthProvider> Client<A> {
     /// Sets which way the player looks. See [`Session::set_look`].
     pub fn set_look(&mut self, pitch: f32, yaw: f32) {
         self.session.set_look(pitch, yaw);
+    }
+
+    /// What the player points at. See [`Session::pointed`].
+    pub fn pointed(&mut self) -> Result<Option<Pointed>, ClientError> {
+        Ok(self.session.pointed()?)
+    }
+
+    /// What the player would point at with another look. See
+    /// [`Session::pointed_toward`].
+    pub fn pointed_toward(&mut self, pitch: f32, yaw: f32) -> Result<Option<Pointed>, ClientError> {
+        Ok(self.session.pointed_toward(pitch, yaw)?)
     }
 
     /// Selects a hotbar slot. See [`Session::set_wield_index`].

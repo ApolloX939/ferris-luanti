@@ -85,6 +85,8 @@ fn answers(samples: &mut Samples) {
     );
     read("InReach", json!({"InReach": {"pos": at(3, 7, 3)}}));
     read("DigParams", json!({"DigParams": {"pos": at(3, 7, 3)}}));
+    // straight down, at the floor
+    read("Pointed", json!({"Pointed": {"pitch": 90.0, "yaw": 0.0}}));
     let formspec = "field[note;Note;]textlist[0,0;4,4;rows;a,b]button[0,5;1,1;ok;OK]";
     read("OpenForm", json!({"OpenForm": {"formspec": formspec}}));
     let steps = json!([{"SetText": {"name": "note", "text": "x"}}, {"Press": {"button": "ok"}}]);
