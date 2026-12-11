@@ -13,7 +13,8 @@ use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
-use super::drive::{Drive, Wishes};
+use super::drive::{Drive, STEP, Wishes};
+use super::hands::Hands;
 use super::link::{Control, Hello, Menu, Status, ToBot, ToViewer, VERSION};
 use super::seal::{self, SealedRead, SealedWrite};
 
@@ -305,6 +306,7 @@ impl Viewers {
             number,
             server,
             drive: Drive::default(),
+            hands: Hands::default(),
         }
     }
 
@@ -421,6 +423,16 @@ fn listen_to(
                     }
                     ToBot::Look { .. } => {}
                     ToBot::Move(moves) => wish(&shared, number, |wishes| wishes.moves = moves),
+                    ToBot::Buttons { dig, place } => wish(&shared, number, |wishes| {
+                        // a press is kept until acted on, however short
+                        let buttons = &mut wishes.buttons;
+                        buttons.dig_pressed |= dig && !buttons.dig;
+                        buttons.place_pressed |= place && !buttons.place;
+                        (buttons.dig, buttons.place) = (dig, place);
+                    }),
+                    ToBot::Wield(slot) => {
+                        wish(&shared, number, |wishes| wishes.wield = Some(slot));
+                    }
                     ToBot::Chat(line) => wish(&shared, number, |wishes| {
                         if wishes.chat.len() < LINES {
                             wishes.chat.push_back(line);
@@ -571,6 +583,8 @@ struct Watch {
     server: Option<String>,
     /// The walking a viewer has the bot do.
     drive: Drive,
+    /// What its mouse buttons have it do.
+    hands: Hands,
 }
 
 impl Watch {
@@ -751,14 +765,27 @@ impl<A: AuthProvider> Watcher<A> for Watch {
     fn act(&mut self, session: &mut Session<A>, now: Duration) -> Option<Duration> {
         let mut wishes = {
             let mut hub = self.hub()?;
-            Wishes {
+            let wishes = Wishes {
                 moves: hub.wishes.moves,
                 look: hub.wishes.look.take(),
                 chat: std::mem::take(&mut hub.wishes.chat),
-            }
+                buttons: hub.wishes.buttons,
+                wield: hub.wishes.wield.take(),
+            };
+            let buttons = &mut hub.wishes.buttons;
+            (buttons.dig_pressed, buttons.place_pressed) = (false, false);
+            wishes
         };
         // with the hub free: viewers are not to wait for the bot's physics
-        self.drive.act(session, &mut wishes, now)
+        let walk = self.drive.act(session, &mut wishes, now);
+        if let Some(slot) = wishes.wield {
+            self.hands.let_go(session);
+            // a slot the hotbar does not have is not taken
+            let _ = session.set_wield_index(slot);
+        }
+        // after the head and the feet, which move what is pointed at
+        let busy = self.hands.act(session, wishes.buttons, now);
+        walk.into_iter().chain(busy.then(|| now + STEP)).min()
     }
 
     fn wake(&self) -> Arc<Notify> {
@@ -976,6 +1003,16 @@ mod tests {
             assert_eq!(hub.wishes.moves, forward);
             assert_eq!(hub.wishes.look, Some((5.0, 90.0)));
             assert_eq!(hub.wishes.chat, ["/status"]);
+        }
+        // a click is kept however soon the button is let go
+        for dig in [true, false] {
+            a.ask(&ToBot::Buttons { dig, place: false }).unwrap();
+        }
+        a.ask(&ToBot::Wield(3)).unwrap();
+        until(&viewers, |hub| hub.wishes.wield == Some(3));
+        {
+            let buttons = viewers.shared.hub().wishes.buttons;
+            assert_eq!((buttons.dig, buttons.dig_pressed), (false, true));
         }
         // keys are let go with control
         viewers.allow_control(false);

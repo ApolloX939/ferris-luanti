@@ -20,6 +20,7 @@
 //! password.
 
 mod drive;
+mod hands;
 pub mod link;
 pub mod seal;
 mod server;

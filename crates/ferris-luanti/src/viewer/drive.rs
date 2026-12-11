@@ -6,12 +6,13 @@ use std::time::Duration;
 use ferris_luanti_proto::wire::V3f;
 use ferris_luanti_session::physics::WalkInput;
 
+use super::hands::Buttons;
 use super::link::Moves;
 use crate::session::{AuthProvider, Session};
 
 /// How often a step of walking is taken, as often as the server wants
 /// positions.
-const STEP: Duration = Duration::from_millis(90);
+pub(super) const STEP: Duration = Duration::from_millis(90);
 
 /// What the viewer in control has asked and is not done yet.
 #[derive(Debug, Default)]
@@ -22,6 +23,10 @@ pub(super) struct Wishes {
     pub(super) look: Option<(f32, f32)>,
     /// Lines to say.
     pub(super) chat: VecDeque<String>,
+    /// The mouse buttons it holds.
+    pub(super) buttons: Buttons,
+    /// The hotbar slot it last chose.
+    pub(super) wield: Option<u16>,
 }
 
 /// What of a player can be driven.

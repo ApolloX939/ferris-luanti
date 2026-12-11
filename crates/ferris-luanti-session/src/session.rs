@@ -1843,8 +1843,18 @@ impl<A: AuthProvider> Session<A> {
         self.pointed_toward(self.player.pitch(), self.player.yaw())
     }
 
+    /// As [`Self::pointed`], but past objects to the node behind them, as
+    /// Luanti's client points while the button it digs with is held.
+    pub fn pointed_node(&mut self) -> Result<Option<Pointed>, DigError> {
+        self.point(self.player.pitch(), self.player.yaw(), false)
+    }
+
     /// As [`Self::pointed`], for a look other than the one the player has.
     pub fn pointed_toward(&mut self, pitch: f32, yaw: f32) -> Result<Option<Pointed>, DigError> {
+        self.point(pitch, yaw, true)
+    }
+
+    fn point(&mut self, pitch: f32, yaw: f32, objects: bool) -> Result<Option<Pointed>, DigError> {
         // farther than any item should reach, to bound the search
         const MOST: f32 = 32.0;
         let Some(from) = self.camera_position(false) else {
@@ -1866,9 +1876,11 @@ impl<A: AuthProvider> Session<A> {
         }
         let (rules, liquids) = self.pointing_rules()?;
         let mut cast = Cast::new(from, along, reach);
-        let node = self.pointed_node(&mut cast, from, along, reach, &rules, liquids)?;
+        let node = self.nearest_node(&mut cast, from, along, reach, &rules, liquids)?;
         // only what is nearer than that node is found from here on
-        let object = self.pointed_object(&mut cast, &rules);
+        let object = objects
+            .then(|| self.nearest_object(&mut cast, &rules))
+            .flatten();
         Ok(match object.or(node) {
             Some((_, Pointable::Blocking)) | None => None,
             Some((pointed, _)) => Some(pointed),
@@ -1895,7 +1907,7 @@ impl<A: AuthProvider> Session<A> {
     }
 
     /// The nearest node the ray enters, and how it can be pointed at.
-    fn pointed_node(
+    fn nearest_node(
         &mut self,
         cast: &mut Cast,
         from: V3f,
@@ -2002,7 +2014,7 @@ impl<A: AuthProvider> Session<A> {
 
     /// The nearest object the ray enters, and how it can be pointed at. The
     /// player and what is attached to it are not looked at.
-    fn pointed_object(
+    fn nearest_object(
         &self,
         cast: &mut Cast,
         rules: &Pointabilities,
@@ -2202,6 +2214,11 @@ impl<A: AuthProvider> Session<A> {
             at: now + Duration::from_secs_f32(params.time.clamp(0.0, 3600.0)) + DIG_MARGIN,
         });
         Ok(params)
+    }
+
+    /// The node whose dig [`Self::dig`] started and has yet to finish.
+    pub fn digging(&self) -> Option<V3s16> {
+        self.pending_dig.map(|d| d.pos)
     }
 
     /// The node next to `pos` on the side the player is on.

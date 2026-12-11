@@ -195,6 +195,16 @@ pub enum ToBot {
     Move(Moves),
     /// Say a line of chat; one starting with `/` is a command.
     Chat(String),
+    /// The mouse buttons held from now on: `dig` is the left one, which
+    /// punches too, and `place` the right one, which uses too.
+    Buttons {
+        /// The left button.
+        dig: bool,
+        /// The right button.
+        place: bool,
+    },
+    /// Take what is in a hotbar slot in hand, counting from 0.
+    Wield(u16),
 }
 
 impl ToBot {
