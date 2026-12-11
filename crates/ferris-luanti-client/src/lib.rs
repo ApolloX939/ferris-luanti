@@ -713,9 +713,15 @@ impl Viewer {
             let had = self.built.as_ref().map(|old| old.pictures.count());
             if had != Some(built.pictures.count()) {
                 self.models = screenshot::Cache::default();
+                self.world = None;
+            }
+            // putting a world on the card takes a while, so one that is the
+            // same stays there
+            let old = self.built.as_ref();
+            if old.is_none_or(|old| old.scene.mesh != built.scene.mesh) {
+                self.world = None;
             }
             self.built = Some(built);
-            self.world = None;
             self.changed = true;
         }
         self.look_at_held();

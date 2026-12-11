@@ -15,6 +15,7 @@ mod crack;
 mod flat;
 mod held;
 mod item;
+mod kept;
 mod light;
 mod liquid;
 mod mesh;
@@ -36,6 +37,7 @@ pub use crack::crack;
 pub use held::{held_light, of_held_item};
 pub use item::Item;
 pub(crate) use item::{said, tint};
+pub use kept::{Chunks, of_world_kept};
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
@@ -365,6 +367,30 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The faces of the nodes of the block at `position`.
+    fn block(
+        &mut self,
+        position: V3s16,
+        block: &MapBlock,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        for (index, node) in block.nodes().iter().enumerate() {
+            if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
+                continue;
+            }
+            let Some(features) = definition(node.content) else {
+                continue;
+            };
+            let at = [
+                i32::from(position.x) * 16 + (index % 16) as i32,
+                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
+                i32::from(position.z) * 16 + (index / 256) as i32,
+            ];
+            self.node(at, *node, features, definition, media);
+        }
+    }
+
     /// The faces of the node at `at`.
     fn node(
         &mut self,
@@ -610,20 +636,7 @@ pub fn of_world(
         palettes: HashMap::new(),
     };
     for &(position, block) in blocks {
-        for (index, node) in block.nodes().iter().enumerate() {
-            if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
-                continue;
-            }
-            let Some(features) = definition(node.content) else {
-                continue;
-            };
-            let at = [
-                i32::from(position.x) * 16 + (index % 16) as i32,
-                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
-                i32::from(position.z) * 16 + (index / 256) as i32,
-            ];
-            built.node(at, *node, features, &mut definition, media);
-        }
+        built.block(position, block, &mut definition, media);
     }
     built.objects(objects, camera, &mut definition, items, media);
     built.mesh

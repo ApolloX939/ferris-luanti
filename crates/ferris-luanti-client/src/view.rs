@@ -27,7 +27,7 @@ use crate::media::Pictures;
 use crate::xray::XRay;
 
 /// How often the world is built again at most.
-pub(crate) const REDRAW: Duration = Duration::from_millis(200);
+pub(crate) const REDRAW: Duration = Duration::from_millis(50);
 
 /// Takes in a frame that changes the state, and says what happened. `None`
 /// for a frame that is about something else.
@@ -274,11 +274,20 @@ impl Heard {
 }
 
 fn build_world(mut news: Heard, to: &Sender<Built>, ctx: &Context) {
+    let mut kept = screenshot::Chunks::default();
+    // what the faces kept were made with
+    let mut made_with = None;
     while let Some(pictures) = news.due(REDRAW) {
         let mut media = |name: &str| pictures.get(name);
         let (view, light) = (news.view(), news.light());
         let xray = news.wanted.as_ref().and_then(|wanted| wanted.xray.clone());
-        let scene = screenshot::still_redefined(
+        // another picture or another X-ray has every face made anew
+        let with = (pictures.count(), xray.clone());
+        if made_with.as_ref() != Some(&with) {
+            kept = screenshot::Chunks::default();
+            made_with = Some(with);
+        }
+        let scene = screenshot::still_kept(
             news.copy.session(),
             news.started.elapsed(),
             &mut media,
@@ -289,6 +298,7 @@ fn build_world(mut news: Heard, to: &Sender<Built>, ctx: &Context) {
                     xray.redefine(node);
                 }
             },
+            &mut kept,
         );
         // it fails until the bot is placed and the definitions have come
         let Ok(scene) = scene else {

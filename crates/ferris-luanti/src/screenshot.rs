@@ -49,8 +49,8 @@ use ferris_luanti_proto::wire::{V3f, V3s16};
 use ferris_luanti_render::camera::Camera;
 use ferris_luanti_render::image::{Image, Rgba};
 use ferris_luanti_render::model::Playing;
-pub use ferris_luanti_render::scene::Cache;
 use ferris_luanti_render::scene::Mesh;
+pub use ferris_luanti_render::scene::{Cache, Chunks};
 use ferris_luanti_render::{hud, picture, scene};
 
 use crate::Client;
@@ -210,7 +210,7 @@ pub fn scene_redefined<A: AuthProvider>(
     light: Light,
     redefine: &mut dyn FnMut(&mut ContentFeatures),
 ) -> Result<Scene, ScreenshotError> {
-    drawn(session, now, media, view, light, redefine, true)
+    drawn(session, now, media, view, light, redefine, true, None)
 }
 
 /// As [`scene_redefined`] without what moves: only the nodes, which change
@@ -242,7 +242,35 @@ pub fn still_redefined<A: AuthProvider>(
     light: Light,
     redefine: &mut dyn FnMut(&mut ContentFeatures),
 ) -> Result<Scene, ScreenshotError> {
-    drawn(session, now, media, view, light, redefine, false)
+    drawn(session, now, media, view, light, redefine, false, None)
+}
+
+/// As [`still_redefined`], keeping in `kept` the faces of each map block, so
+/// that the next time only those near what has changed are made again. Start
+/// a new `kept` where `media` or `redefine` would give something else.
+///
+/// # Errors
+///
+/// [`ScreenshotError`] says why there is nothing to draw.
+pub fn still_kept<A: AuthProvider>(
+    session: &Session<A>,
+    now: Duration,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    view: View,
+    light: Light,
+    redefine: &mut dyn FnMut(&mut ContentFeatures),
+    kept: &mut Chunks,
+) -> Result<Scene, ScreenshotError> {
+    drawn(
+        session,
+        now,
+        media,
+        view,
+        light,
+        redefine,
+        false,
+        Some(kept),
+    )
 }
 
 /// Where a player is drawn from.
@@ -354,6 +382,7 @@ pub fn moving<A: AuthProvider>(
 }
 
 /// The whole of a scene, or all of it but the objects.
+#[allow(clippy::too_many_arguments)]
 fn drawn<A: AuthProvider>(
     session: &Session<A>,
     now: Duration,
@@ -362,6 +391,7 @@ fn drawn<A: AuthProvider>(
     light: Light,
     redefine: &mut dyn FnMut(&mut ContentFeatures),
     moves: bool,
+    kept: Option<&mut Chunks>,
 ) -> Result<Scene, ScreenshotError> {
     let third = view == View::ThirdPerson;
     let shown = Shown::default();
@@ -394,10 +424,10 @@ fn drawn<A: AuthProvider>(
             light,
         )
     };
-    let mesh = if moves {
-        with_objects(session, now, third, pose, &shown, mesh_with)
-    } else {
-        mesh_with(&[])
+    let mesh = match kept {
+        _ if moves => with_objects(session, now, third, pose, &shown, mesh_with),
+        Some(kept) => scene::of_world_kept(kept, &blocks, &mut redefined, media, light).0,
+        None => mesh_with(&[]),
     };
     Ok(Scene {
         mesh,
