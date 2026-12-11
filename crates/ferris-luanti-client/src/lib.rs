@@ -856,7 +856,10 @@ impl Viewer {
                 });
                 lines(ui, "chat lines", &self.watched.chat);
             });
-        Panel::bottom("position").show(ui, |ui| self.position_bar(ui));
+        Panel::bottom("position").show(ui, |ui| {
+            self.switches(ui);
+            self.position_bar(ui);
+        });
         CentralPanel::default().show(ui, |ui| {
             // under the words, the world as the bot sees it
             let area = ui.max_rect();
@@ -951,6 +954,31 @@ impl Viewer {
         if submitted {
             self.connect(ui.ctx());
         }
+    }
+
+    /// What the keys that switch have switched, for the one in control.
+    fn switches(&self, ui: &mut Ui) {
+        if self.watched.control != Control::Yours {
+            return;
+        }
+        let moves = self.pilot.moves;
+        let state = |on| if on { "on" } else { "off" };
+        // as in Luanti, going through nodes is a way of flying
+        let noclip = if moves.noclip && !moves.fly {
+            "on, but only while flying"
+        } else {
+            state(moves.noclip)
+        };
+        ui.horizontal(|ui| {
+            for (name, state) in [
+                ("Flying (K)", state(moves.fly)),
+                ("Fast (J)", state(moves.fast)),
+                ("Noclip (H)", noclip),
+            ] {
+                ui.label(format!("{name}: {state}"));
+                ui.add_space(24.0);
+            }
+        });
     }
 
     fn position_bar(&mut self, ui: &mut Ui) {
@@ -1440,6 +1468,8 @@ mod tests {
     }
 
     fn click(harness: &mut Harness<'_, Viewer>, label: &str) {
+        // a panel that has just grown is in its place a frame later
+        harness.step();
         harness.get_by_label(label).click();
         harness.run();
     }
@@ -2577,6 +2607,31 @@ mod tests {
         harness.key_press(egui::Key::Escape);
         harness.step();
         assert_eq!(asked(&mut harness), []);
+    }
+
+    fn press(harness: &mut Harness<'_, Viewer>, key: egui::Key) {
+        harness.key_press(key);
+        harness.step();
+        harness.step();
+    }
+
+    #[test]
+    fn what_is_switched_on_is_shown_to_the_one_in_control() {
+        let mut harness = steering();
+        for text in ["Flying (K): off", "Fast (J): off", "Noclip (H): off"] {
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+        }
+        press(&mut harness, egui::Key::H);
+        assert!(shows(&harness, "Noclip (H): on, but only while flying"));
+        press(&mut harness, egui::Key::K);
+        press(&mut harness, egui::Key::J);
+        for text in ["Flying (K): on", "Fast (J): on", "Noclip (H): on"] {
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+        }
+        harness.state_mut().hear(ToViewer::Control(Control::Free));
+        harness.step();
+        harness.step();
+        assert!(!shows(&harness, "Flying"));
     }
 
     #[test]
