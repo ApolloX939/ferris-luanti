@@ -1,7 +1,7 @@
 {
   "AcceptViewers": [
     {
-      "address": "127.0.0.1:54128",
+      "address": "127.0.0.1:52581",
       "token": "made-up"
     }
   ],
@@ -2651,6 +2651,38 @@
       "bot",
       "other"
     ]
+  ],
+  "Pointed": [
+    {
+      "boxes": [
+        {
+          "max": {
+            "x": 3.5,
+            "y": 7.5,
+            "z": 3.5
+          },
+          "min": {
+            "x": 2.5,
+            "y": 6.5,
+            "z": 2.5
+          }
+        }
+      ],
+      "thing": {
+        "Node": {
+          "above": {
+            "x": 3,
+            "y": 8,
+            "z": 3
+          },
+          "under": {
+            "x": 3,
+            "y": 7,
+            "z": 3
+          }
+        }
+      }
+    }
   ],
   "RememberedBlock": [
     {

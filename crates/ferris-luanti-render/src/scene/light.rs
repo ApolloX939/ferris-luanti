@@ -61,7 +61,7 @@ type Pair = [u8; 2];
 
 /// What lighting needs to know of a kind of node.
 #[derive(Clone, Copy)]
-struct Kind {
+pub(super) struct Kind {
     /// Whether `param1` holds its light.
     holds: bool,
     /// Whether it is a solid cube.
@@ -233,6 +233,12 @@ impl Lighter {
             frame: None,
             shades: true,
         }
+    }
+
+    /// Adds the kinds it knows to those in `kept`, and takes on those.
+    pub(super) fn learn(&mut self, kept: &mut HashMap<u16, Kind>) {
+        kept.extend(self.kinds.drain());
+        self.kinds.clone_from(kept);
     }
 
     /// Gives faces nothing but their tile's color, for a node that will be lit

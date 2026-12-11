@@ -11,13 +11,16 @@ use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod behind;
+mod crack;
 mod flat;
 mod held;
 mod item;
+mod kept;
 mod light;
 mod liquid;
 mod mesh;
 mod objects;
+mod outline;
 mod shapes;
 #[cfg(test)]
 mod testing;
@@ -30,12 +33,15 @@ use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
 pub use behind::behind;
+pub use crack::crack;
 pub use held::{held_light, of_held_item};
 pub use item::Item;
 pub(crate) use item::{said, tint};
+pub use kept::{Chunks, of_world_kept};
 pub use light::Light;
 use light::{Lighter, Lit};
 pub use objects::Object;
+pub use outline::outline;
 pub use tint::view_tint;
 
 /// A flat four-cornered piece of the world.
@@ -361,6 +367,30 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The faces of the nodes of the block at `position`.
+    fn block(
+        &mut self,
+        position: V3s16,
+        block: &MapBlock,
+        definition: &mut impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        for (index, node) in block.nodes().iter().enumerate() {
+            if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
+                continue;
+            }
+            let Some(features) = definition(node.content) else {
+                continue;
+            };
+            let at = [
+                i32::from(position.x) * 16 + (index % 16) as i32,
+                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
+                i32::from(position.z) * 16 + (index / 256) as i32,
+            ];
+            self.node(at, *node, features, definition, media);
+        }
+    }
+
     /// The faces of the node at `at`.
     fn node(
         &mut self,
@@ -543,6 +573,46 @@ pub fn of_blocks(
     )
 }
 
+/// What is read once for the objects drawn again and again: their models and
+/// palettes. It is good for one server's media only.
+#[derive(Debug, Default)]
+pub struct Cache {
+    models: objects::Models,
+    palettes: HashMap<String, Option<Vec<Rgba>>>,
+}
+
+/// The faces of `objects` alone, lit by the nodes in `blocks` as
+/// [`of_world`] lights them, for drawing what moves apart from what stays.
+#[allow(clippy::too_many_arguments)]
+pub fn of_objects(
+    blocks: &[(V3s16, &MapBlock)],
+    objects: &[Object<'_>],
+    camera: &Camera,
+    mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
+    items: &mut dyn FnMut(&str) -> Option<Item>,
+    media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    light: Light,
+    cache: &mut Cache,
+) -> Mesh {
+    // this is done for every frame: reading all of a large world would take
+    // longer than that
+    let near = objects::near(blocks, objects);
+    let map = Map::of(&near);
+    let mut built = Builder {
+        mesh: Mesh::default(),
+        textures: HashMap::new(),
+        map: &map,
+        lighter: Lighter::new(light, &near, &mut definition),
+        model_faces: mesh::MAX_MODEL_FACES,
+        models: std::mem::take(&mut cache.models),
+        palettes: std::mem::take(&mut cache.palettes),
+    };
+    built.objects(objects, camera, &mut definition, items, media);
+    cache.models = built.models;
+    cache.palettes = built.palettes;
+    built.mesh
+}
+
 /// The faces of the nodes in `blocks` and of `objects`, as [`of_blocks`]
 /// makes them. `camera` is where they are seen from, which sprites turn to,
 /// and `items` says what an item's name stands for.
@@ -566,20 +636,7 @@ pub fn of_world(
         palettes: HashMap::new(),
     };
     for &(position, block) in blocks {
-        for (index, node) in block.nodes().iter().enumerate() {
-            if matches!(node.content, CONTENT_AIR | CONTENT_IGNORE) {
-                continue;
-            }
-            let Some(features) = definition(node.content) else {
-                continue;
-            };
-            let at = [
-                i32::from(position.x) * 16 + (index % 16) as i32,
-                i32::from(position.y) * 16 + (index / 16 % 16) as i32,
-                i32::from(position.z) * 16 + (index / 256) as i32,
-            ];
-            built.node(at, *node, features, &mut definition, media);
-        }
+        built.block(position, block, &mut definition, media);
     }
     built.objects(objects, camera, &mut definition, items, media);
     built.mesh

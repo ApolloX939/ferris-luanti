@@ -2,7 +2,10 @@ package ferrisluanti
 
 // What the methods take, beyond the types the library also gives back.
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // ReplyTiming is how long a command's answer is waited for. A nil field is the
 // library's default.
@@ -98,6 +101,56 @@ func (p PointedThing) MarshalJSON() ([]byte, error) {
 		return json.Marshal(map[string]any{"Object": *p.object})
 	}
 	return json.Marshal("Nothing")
+}
+
+// UnmarshalJSON reads it as the library names it.
+func (p *PointedThing) UnmarshalJSON(text []byte) error {
+	*p = PointedThing{}
+	var name string
+	if json.Unmarshal(text, &name) == nil {
+		if name != "Nothing" {
+			return fmt.Errorf("pointed thing %q is not known", name)
+		}
+		return nil
+	}
+	var kinds struct {
+		Node   *pointedNode
+		Object *uint16
+	}
+	if err := json.Unmarshal(text, &kinds); err != nil {
+		return err
+	}
+	if kinds.Node == nil && kinds.Object == nil {
+		return fmt.Errorf("pointed thing %s is not known", text)
+	}
+	p.node, p.object = kinds.Node, kinds.Object
+	return nil
+}
+
+// Node gives the node pointed at and the one on the side it is seen from, if
+// it is a node.
+func (p PointedThing) Node() (under, above Pos, ok bool) {
+	if p.node == nil {
+		return Pos{}, Pos{}, false
+	}
+	return p.node.Under, p.node.Above, true
+}
+
+// Object gives the id of the object pointed at, if it is one.
+func (p PointedThing) Object() (id uint16, ok bool) {
+	if p.object == nil {
+		return 0, false
+	}
+	return *p.object, true
+}
+
+// Pointed is what a player points at.
+type Pointed struct {
+	// Thing is the node or object.
+	Thing PointedThing `json:"thing"`
+	// Boxes are what it is pointed at by, in the world: where an outline
+	// around it goes.
+	Boxes []Box `json:"boxes"`
 }
 
 // InventoryLocation says which inventory.

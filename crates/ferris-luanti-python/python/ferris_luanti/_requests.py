@@ -579,6 +579,22 @@ class Requests:
         """Tells viewers what the bot is doing, in the program's words."""
         return self._ask({"Activity": {"text": text}})
 
+    def allow_control(self, allowed: bool = True) -> None:
+        """Allows a viewer to take control of the bot, or turns that off,
+        which takes it from whoever has it. It is off until allowed, and off
+        again after :meth:`accept_viewers`. Without viewers accepted it does
+        nothing."""
+        return self._ask({"AllowControl": {"allowed": allowed}})
+
+    def pointed(
+        self, *, pitch: "float | None" = None, yaw: "float | None" = None
+    ) -> "dict[str, Any] | None":
+        """What the player points at, or None for nothing: ``thing`` is
+        ``{"Node": {"under": ..., "above": ...}}`` or ``{"Object": id}``, and
+        ``boxes`` is where an outline around it goes. ``pitch`` and ``yaw``
+        ask for another look than the player's."""
+        return self._ask({"Pointed": _given(pitch=pitch, yaw=yaw)})
+
     # long requests
 
     def cancel(self, id: "int | None" = None) -> int:

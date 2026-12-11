@@ -52,6 +52,13 @@ impl Mirror {
         &self.session
     }
 
+    /// What the player would point at with this look, as
+    /// [`Session::pointed_toward`] has it; without `objects`, only nodes.
+    pub fn pointed(&mut self, pitch: f32, yaw: f32, objects: bool) -> Option<Pointed> {
+        // nothing is pointed at while that cannot be told
+        self.session.point(pitch, yaw, objects).ok().flatten()
+    }
+
     /// Takes in a message, such as one of [`Session::snapshot`]'s, and
     /// returns what it changed.
     pub fn apply(&mut self, message: ToClient, now: Duration) -> Result<Vec<Event>, SessionError> {
@@ -76,6 +83,12 @@ impl Mirror {
         player.set_position(position);
         player.set_look(pitch, yaw);
         player.set_wield_index(wield_index);
+    }
+
+    /// Says whether the other session's player goes through nodes, which no
+    /// message of the server's says either.
+    pub fn set_noclip(&mut self, on: bool) {
+        self.session.noclip = on;
     }
 
     /// Throws away what the session wants sent and hands out what happened.

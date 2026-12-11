@@ -10,13 +10,15 @@ use std::thread;
 use eframe::egui::Context;
 use ferris_luanti::media_cache::DirMediaCache;
 use ferris_luanti::viewer::link::ToViewer;
-use ferris_luanti::viewer::{Incoming, connect};
+use ferris_luanti::viewer::{Asker, Incoming, connect};
 
 use crate::media::Pictures;
 
 /// What the thread passes on.
 #[derive(Debug)]
 pub(crate) enum Heard {
+    /// The bot can be told things now, through this.
+    Open(Asker),
     /// The bot sent this.
     Frame(ToViewer),
     /// Where the fetching of textures and models stands; `None` if the bot
@@ -98,7 +100,14 @@ fn read(
         socket.stream = Some(stream);
     }
     let mut pictures = None;
+    let mut open = false;
     while let Ok(frame) = incoming.next_frame() {
+        if !open && let Ok(asker) = incoming.asker() {
+            open = true;
+            if !tell(Heard::Open(asker)) {
+                return;
+            }
+        }
         let heard = match frame {
             ToViewer::Media(None) => Heard::Media(None),
             ToViewer::Media(Some(listed)) => match fetch(&mut incoming, folder, listed) {

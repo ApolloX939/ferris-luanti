@@ -41,9 +41,12 @@ use std::time::Duration;
 use crate::daylight::Daylight;
 use crate::physics::{self, Body, Params, WalkInput};
 use crate::playback::Playback;
+use crate::pointing::{self, Cast, Pointed};
 use crate::reconnect::ReconnectCause;
-use ferris_luanti_proto::content::ToolCapabilities;
-use ferris_luanti_proto::content::{ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions};
+use ferris_luanti_proto::content::{Aabb, Pointable, ToolCapabilities};
+use ferris_luanti_proto::content::{
+    ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions, LiquidType, Pointabilities,
+};
 use ferris_luanti_proto::dig::{self, DigParams};
 use ferris_luanti_proto::formspec::{Form, Formspec, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
@@ -53,12 +56,50 @@ use ferris_luanti_proto::message::{
     MediaAnnouncement, PROTOCOL_VERSION_MIN, PlayerListKind, PlayerPos, PointedThing,
     SERIALIZATION_VERSION, ToClient, ToServer,
 };
-use ferris_luanti_proto::object::{ObjectCommand, ObjectInit, TrackId};
+use ferris_luanti_proto::nodebox;
+use ferris_luanti_proto::object::{
+    ObjectCommand, ObjectInit, Pointable as ObjectPointable, TrackId,
+};
 use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
 
+use crate::light;
 use crate::media_cache::{MediaCache, sha1_of};
 use crate::player::Player;
 use crate::world::{ActiveObject, World};
+
+/// A box moved by `by`.
+fn shifted(b: Aabb, by: V3f) -> Aabb {
+    let moved = |v: V3f| V3f {
+        x: v.x + by.x,
+        y: v.y + by.y,
+        z: v.z + by.z,
+    };
+    Aabb {
+        min: moved(b.min),
+        max: moved(b.max),
+    }
+}
+
+/// The box about `b` turned by `yaw` degrees around the point it is
+/// measured from.
+fn turned(b: Aabb, yaw: f32) -> Aabb {
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    let corners = [
+        (b.min.x, b.min.z),
+        (b.min.x, b.max.z),
+        (b.max.x, b.min.z),
+        (b.max.x, b.max.z),
+    ]
+    .map(|(x, z)| (x * cos - z * sin, x * sin + z * cos));
+    let (mut min, mut max) = (b.min, b.max);
+    (min.x, min.z) = corners[0];
+    (max.x, max.z) = corners[0];
+    for (x, z) in corners {
+        (min.x, min.z) = (min.x.min(x), min.z.min(z));
+        (max.x, max.z) = (max.x.max(x), max.z.max(z));
+    }
+    Aabb { min, max }
+}
 
 /// The name of the form that is the death screen (`builtin/game/death_screen.lua`).
 const DEATH_FORMNAME: &str = "__builtin:death";
@@ -990,6 +1031,20 @@ struct PendingDig {
     pos: V3s16,
     above: V3s16,
     at: Duration,
+    started: Duration,
+    takes: Duration,
+}
+
+/// A dig under way: [`Session::digging`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Digging {
+    /// The node being dug.
+    pub pos: V3s16,
+    /// When the dig started, as [`Session::dig`] was told the time.
+    pub started: Duration,
+    /// How long the dig takes.
+    pub takes: Duration,
 }
 
 /// Slack added to a dig's time before it is declared finished, so that the
@@ -1035,6 +1090,7 @@ pub struct Session<A> {
     /// What the nodes' collision boxes are, by node (content id and `param2`).
     collision_cache: HashMap<(u16, u8), CachedNode>,
     /// What [`walk`](Session::walk) knows about the surroundings between calls.
+    noclip: bool,
     walk_state: physics::BodyState,
     /// The keys the player holds, which every report carries.
     held: Keys,
@@ -1131,6 +1187,7 @@ impl<A: AuthProvider> Session<A> {
             shown_form: None,
             formspec_prepend: String::new(),
             collision_cache: HashMap::new(),
+            noclip: false,
             walk_state: physics::BodyState::default(),
             held: Keys::default(),
             last_prune_block: None,
@@ -1173,6 +1230,18 @@ impl<A: AuthProvider> Session<A> {
     /// entry.
     pub fn item_defs(&self) -> Option<&LazyItemDefinitions> {
         self.content.item_defs.as_ref()
+    }
+
+    /// Lights the map anew around a node that was `old`.
+    fn relight(&mut self, pos: V3s16, old: Option<Node>) {
+        let (Some(old), Some(nodes)) = (old, &self.content.node_defs) else {
+            return;
+        };
+        // what is not known holds no light and lets none by
+        light::relight(&mut self.world, pos, old, |content| {
+            let features = nodes.get(content).ok().flatten();
+            features.map_or_else(Default::default, |features| light::Kind::of(&features))
+        });
     }
 
     /// The node definitions, once received. Looking one up parses just that
@@ -1509,6 +1578,13 @@ impl<A: AuthProvider> Session<A> {
         self.held
     }
 
+    /// Whether the player goes through nodes, as the last
+    /// [`walk`](Self::walk) had it: noclip asked for and the privilege held.
+    /// Luanti then shows what there is from inside a node.
+    pub fn noclip(&self) -> bool {
+        self.noclip
+    }
+
     /// Holds `keys` and reports them; they stay held until changed, here or
     /// by [`walk`](Self::walk), which holds the keys its input does (but
     /// keeps dig, place and zoom).
@@ -1561,13 +1637,19 @@ impl<A: AuthProvider> Session<A> {
     /// from. `None` before the server has placed the player.
     pub fn camera_position(&self, third_person: bool) -> Option<V3f> {
         let feet = self.player.position()?;
+        Some(self.camera_position_at(feet, self.player.yaw(), third_person))
+    }
+
+    /// As [`Self::camera_position`], for a player whose feet are at `feet`
+    /// and who faces `yaw`: for showing it on the way there.
+    pub fn camera_position_at(&self, feet: V3f, yaw: f32, third_person: bool) -> V3f {
         let offset = self.eye_offsets[usize::from(third_person)];
-        let (sin, cos) = self.player.yaw().to_radians().sin_cos();
-        Some(V3f {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        V3f {
             x: feet.x + offset.x * cos - offset.z * sin,
             y: feet.y + self.eye_height() + offset.y,
             z: feet.z + offset.x * sin + offset.z * cos,
-        })
+        }
     }
 
     /// How the server wants the view lit, [`Lighting::default`] until it
@@ -1776,6 +1858,244 @@ impl<A: AuthProvider> Session<A> {
         ))
     }
 
+    /// What the player points at with its look: the node or object that
+    /// Luanti's client would pick, from the player's eyes and within
+    /// [`reach`](Self::reach) (no more than 32 nodes). `None` if that is
+    /// nothing, or before the server has placed the player and sent the
+    /// definitions. Needs [`Config::track_map`].
+    ///
+    /// An object's selection box that turns with it is turned only by its
+    /// yaw, and taken as the box about what that gives.
+    pub fn pointed(&mut self) -> Result<Option<Pointed>, DigError> {
+        self.pointed_toward(self.player.pitch(), self.player.yaw())
+    }
+
+    /// As [`Self::pointed`], but past objects to the node behind them, as
+    /// Luanti's client points while the button it digs with is held.
+    pub fn pointed_node(&mut self) -> Result<Option<Pointed>, DigError> {
+        self.point(self.player.pitch(), self.player.yaw(), false)
+    }
+
+    /// As [`Self::pointed`], for a look other than the one the player has.
+    pub fn pointed_toward(&mut self, pitch: f32, yaw: f32) -> Result<Option<Pointed>, DigError> {
+        self.point(pitch, yaw, true)
+    }
+
+    fn point(&mut self, pitch: f32, yaw: f32, objects: bool) -> Result<Option<Pointed>, DigError> {
+        // farther than any item should reach, to bound the search
+        const MOST: f32 = 32.0;
+        let Some(from) = self.camera_position(false) else {
+            return Ok(None);
+        };
+        if self.content.node_defs.is_none() || self.content.item_defs.is_none() {
+            return Ok(None);
+        }
+        let along = pointing::direction(pitch, yaw);
+        let reach = self.reach()?;
+        let reach = if reach.is_nan() {
+            0.0
+        } else {
+            reach.clamp(0.0, MOST)
+        };
+        let numbers = [from.x, from.y, from.z, along.x, along.y, along.z];
+        if !numbers.iter().all(|v| v.is_finite()) {
+            return Ok(None);
+        }
+        let (rules, liquids) = self.pointing_rules()?;
+        let mut cast = Cast::new(from, along, reach);
+        let node = self.nearest_node(&mut cast, from, along, reach, &rules, liquids)?;
+        // only what is nearer than that node is found from here on
+        let object = objects
+            .then(|| self.nearest_object(&mut cast, &rules))
+            .flatten();
+        Ok(match object.or(node) {
+            Some((_, Pointable::Blocking)) | None => None,
+            Some((pointed, _)) => Some(pointed),
+        })
+    }
+
+    /// What the wielded item (or the empty hand) says of pointing.
+    fn pointing_rules(&self) -> Result<(Pointabilities, bool), DigError> {
+        let (selected, hand) = self.held_items();
+        let tool = if selected.name.is_empty() {
+            hand
+        } else {
+            selected
+        };
+        let defs = self
+            .content
+            .item_defs
+            .as_ref()
+            .ok_or(DigError::NoDefinitions)?;
+        Ok(match defs.get(&tool.name)? {
+            Some(d) => (d.pointabilities.unwrap_or_default(), d.liquids_pointable),
+            None => Default::default(),
+        })
+    }
+
+    /// The nearest node the ray enters, and how it can be pointed at.
+    fn nearest_node(
+        &mut self,
+        cast: &mut Cast,
+        from: V3f,
+        along: V3f,
+        reach: f32,
+        rules: &Pointabilities,
+        liquids: bool,
+    ) -> Result<Option<(Pointed, Pointable)>, DigError> {
+        // how far a node's selection box may stick out of it
+        const SPILL: f32 = 2.0;
+        let span = |from: f32, along: f32| {
+            let to = from + along * reach;
+            let low = (from.min(to) - SPILL).round() as i16;
+            let high = (from.max(to) + SPILL).round() as i16;
+            low..=high
+        };
+        let mut found = None;
+        for z in span(from.z, along.z) {
+            for y in span(from.y, along.y) {
+                for x in span(from.x, along.x) {
+                    let at = V3s16 { x, y, z };
+                    let middle = V3f {
+                        x: f32::from(x),
+                        y: f32::from(y),
+                        z: f32::from(z),
+                    };
+                    let around = |v: V3f, by: f32| V3f {
+                        x: v.x + by,
+                        y: v.y + by,
+                        z: v.z + by,
+                    };
+                    if !cast.crosses(&Aabb {
+                        min: around(middle, -SPILL - 0.5),
+                        max: around(middle, SPILL + 0.5),
+                    }) {
+                        continue;
+                    }
+                    let Some(node) = self.world.node(at) else {
+                        continue;
+                    };
+                    let Some(features) = self.node_features(node.content)? else {
+                        continue;
+                    };
+                    let overridden = pointing::overridden(
+                        &rules.nodes,
+                        &rules.node_groups,
+                        &features.name,
+                        |group| features.groups.get(group).is_some_and(|&level| level > 0),
+                    );
+                    let pointable = match overridden {
+                        Some(pointable) => pointable,
+                        None if liquids && features.liquid_type != LiquidType::None => {
+                            Pointable::Yes
+                        }
+                        None => features.pointable,
+                    };
+                    if pointable == Pointable::No {
+                        continue;
+                    }
+                    let mut broken = None;
+                    let neighbors = nodebox::connected_neighbors(&features, node, |d| {
+                        let next = self.world.node(V3s16 {
+                            x: at.x.checked_add(d.x)?,
+                            y: at.y.checked_add(d.y)?,
+                            z: at.z.checked_add(d.z)?,
+                        })?;
+                        match self.node_features(next.content) {
+                            Ok(f) => Some((next, f?.as_ref().clone())),
+                            Err(e) => {
+                                broken = Some(e);
+                                None
+                            }
+                        }
+                    });
+                    if let Some(e) = broken {
+                        return Err(e.into());
+                    }
+                    let boxes: Vec<Aabb> =
+                        nodebox::boxes(&features.selection_box, &features, node, neighbors)
+                            .into_iter()
+                            .map(|b| shifted(b, middle))
+                            .collect();
+                    let Some(hit) = cast.test(&boxes) else {
+                        continue;
+                    };
+                    // the node the face is on, which a box sticking out of
+                    // its node may not be
+                    let inward = |v: f32, center: f32| {
+                        (if v < center { v + 0.002 } else { v - 0.002 }).round() as i16
+                    };
+                    let [nx, ny, nz] = hit.normal;
+                    let above = V3s16 {
+                        x: inward(hit.point.x, hit.center.x).saturating_add(nx),
+                        y: inward(hit.point.y, hit.center.y).saturating_add(ny),
+                        z: inward(hit.point.z, hit.center.z).saturating_add(nz),
+                    };
+                    let thing = PointedThing::Node { under: at, above };
+                    found = Some((Pointed { thing, boxes }, pointable));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The nearest object the ray enters, and how it can be pointed at. The
+    /// player and what is attached to it are not looked at.
+    fn nearest_object(
+        &self,
+        cast: &mut Cast,
+        rules: &Pointabilities,
+    ) -> Option<(Pointed, Pointable)> {
+        let own = self
+            .world
+            .player_object(&self.config.player_name)
+            .map(|o| o.id);
+        let mut found = None;
+        for object in self.world.objects() {
+            let carried = object.attachment.as_ref().map(|a| a.parent);
+            if own.is_some() && (Some(object.id) == own || carried == own) {
+                continue;
+            }
+            let (Some(p), Some(at)) = (&object.properties, self.world.position_of(object.id))
+            else {
+                continue;
+            };
+            let own_say = match p.pointable {
+                ObjectPointable::Not => Pointable::No,
+                ObjectPointable::Yes => Pointable::Yes,
+                ObjectPointable::Blocking => Pointable::Blocking,
+            };
+            let pointable = pointing::overridden(
+                &rules.objects,
+                &rules.object_groups,
+                &object.name,
+                |group| {
+                    object
+                        .armor_groups
+                        .iter()
+                        .any(|(name, level)| name == group && *level > 0)
+                },
+            )
+            .unwrap_or(own_say);
+            if !p.is_visible || pointable == Pointable::No {
+                continue;
+            }
+            let mut boxed = p.selection_box;
+            if p.rotate_selection_box {
+                boxed = turned(boxed, object.rotation.y);
+            }
+            let boxes = [shifted(boxed, at)];
+            if cast.test(&boxes).is_some() {
+                let pointed = Pointed {
+                    thing: PointedThing::Object(object.id),
+                    boxes: boxes.to_vec(),
+                };
+                found = Some((pointed, pointable));
+            }
+        }
+        found
+    }
+
     /// Where the thing the player is attached to puts it, in nodes, if it is
     /// attached to an object the client knows. The bone it is attached to is
     /// not looked at ([`World::position_of`]).
@@ -1915,12 +2235,24 @@ impl<A: AuthProvider> Session<A> {
         let above = self.face_toward_player(pos);
         // the checks above leave only a state error, which cannot happen
         let _ = self.start_digging(pos, above);
+        let takes = Duration::from_secs_f32(params.time.clamp(0.0, 3600.0));
         self.pending_dig = Some(PendingDig {
             pos,
             above,
-            at: now + Duration::from_secs_f32(params.time.clamp(0.0, 3600.0)) + DIG_MARGIN,
+            at: now + takes + DIG_MARGIN,
+            started: now,
+            takes,
         });
         Ok(params)
+    }
+
+    /// The dig [`Self::dig`] started and has yet to finish.
+    pub fn digging(&self) -> Option<Digging> {
+        self.pending_dig.map(|d| Digging {
+            pos: d.pos,
+            started: d.started,
+            takes: d.takes,
+        })
     }
 
     /// The node next to `pos` on the side the player is on.
@@ -2067,23 +2399,8 @@ impl<A: AuthProvider> Session<A> {
             ..walking
         };
         let params = self.physics_params();
-        let mut body = Body {
-            position,
-            velocity: self.player.speed(),
-            on_ground: self.player.on_ground(),
-            state: self.walk_state,
-        };
-        let objects = self.nearby_object_boxes(position);
-        {
-            let mut solids = MapSolids {
-                world: &self.world,
-                remembered: None,
-                defs: self.content.node_defs.as_ref(),
-                cache: &mut self.collision_cache,
-                objects,
-            };
-            physics::step(&mut body, input, &params, dt, &mut solids);
-        }
+        self.noclip = input.noclip && params.noclip_allowed;
+        let body = self.stepped(position, input, &params, dt);
         self.walk_state = body.state;
         if let Some(impact) = body.state.impact {
             self.hurt_by_fall(impact);
@@ -2093,6 +2410,42 @@ impl<A: AuthProvider> Session<A> {
         self.player.set_on_ground(body.on_ground);
         self.position_changed();
         Ok(())
+    }
+
+    /// The body a step of walking from `position` leaves.
+    fn stepped(&mut self, position: V3f, input: WalkInput, params: &Params, dt: f32) -> Body {
+        let mut body = Body {
+            position,
+            velocity: self.player.speed(),
+            on_ground: self.player.on_ground(),
+            state: self.walk_state,
+        };
+        let objects = self.nearby_object_boxes(position);
+        let mut solids = MapSolids {
+            world: &self.world,
+            remembered: None,
+            defs: self.content.node_defs.as_ref(),
+            cache: &mut self.collision_cache,
+            objects,
+        };
+        physics::step(&mut body, input, params, dt, &mut solids);
+        body
+    }
+
+    /// Whether a step of walking with `input` would take the player lower:
+    /// what held it up may have been dug away. Nothing is moved or sent.
+    pub fn would_fall(&mut self, input: WalkInput) -> bool {
+        // long enough to drop by what can be told apart
+        const STEP: f32 = 0.09;
+        if self.state != State::Ready || self.carried_position().is_some() {
+            return false;
+        }
+        let Some(position) = self.player.position() else {
+            return false;
+        };
+        let params = self.physics_params();
+        let body = self.stepped(position, input, &params, STEP);
+        body.position.y < position.y - 0.001
     }
 
     /// Tells the server of the health a landing took, as Luanti's client
@@ -2885,7 +3238,9 @@ impl<A: AuthProvider> Session<A> {
                     keep_metadata,
                 },
             ) => {
+                let old = self.world.node(pos);
                 if self.config.track_map && self.world.set_node(pos, node) {
+                    self.relight(pos, old);
                     if !keep_metadata {
                         self.world.remove_metadata(pos);
                     }
@@ -2933,7 +3288,9 @@ impl<A: AuthProvider> Session<A> {
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::RemoveNode { pos }) => {
+                let old = self.world.node(pos);
                 if self.config.track_map && self.world.remove_node(pos) {
+                    self.relight(pos, old);
                     self.world.remove_metadata(pos);
                     let node = self.world.node(pos).unwrap_or_default();
                     self.events.push_back(Event::NodeChanged { pos, node });
@@ -5400,6 +5757,100 @@ mod tests {
     }
 
     #[test]
+    fn walking_with_noclip_is_noted_only_with_the_privilege() {
+        let mut s = ready();
+        feed(&mut s, &move_player(0.0, 0.0, 0.0));
+        let ghost = WalkInput {
+            noclip: true,
+            ..WalkInput::default()
+        };
+        s.walk(ghost, 0.09).unwrap();
+        assert!(!s.noclip(), "no privilege");
+        let privileges = ToClient::Privileges(vec!["noclip".into()]);
+        feed(&mut s, &privileges.encode().unwrap());
+        s.walk(ghost, 0.09).unwrap();
+        assert!(s.noclip());
+        s.walk(WalkInput::default(), 0.09).unwrap();
+        assert!(!s.noclip());
+    }
+
+    #[test]
+    fn a_node_looked_at_is_pointed_at_within_reach() {
+        let mut s = ready();
+        feed(&mut s, &move_player(0.0, 0.0, 0.0));
+        use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        // at the height of the eyes, three nodes ahead
+        let node = V3s16 { x: 0, y: 2, z: 3 };
+        block.set_node(node, Node::new(CONTENT_UNKNOWN));
+        let message = ToClient::BlockData {
+            pos: V3s16 { x: 0, y: 0, z: 0 },
+            data: block.encode_network(),
+        };
+        feed(&mut s, &message.encode().unwrap());
+        let pointed = s.pointed_toward(0.0, 0.0).unwrap().expect("a node");
+        assert_eq!(
+            pointed.thing,
+            PointedThing::Node {
+                under: node,
+                above: V3s16 { x: 0, y: 2, z: 2 },
+            }
+        );
+        assert_eq!(pointed.boxes.len(), 1);
+        assert_eq!(pointed.boxes[0].min.z, 2.5);
+        // looking the other way there is nothing
+        assert_eq!(s.pointed_toward(0.0, 180.0).unwrap(), None);
+        s.set_look(0.0, 0.0);
+        assert_eq!(s.pointed().unwrap(), Some(pointed));
+    }
+
+    #[test]
+    fn an_object_in_front_of_a_node_is_what_is_pointed_at() {
+        use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+        use ferris_luanti_proto::object::{ObjectCommand, ObjectProperties, Pointable};
+        let behind = V3s16 { x: 4, y: 2, z: 0 };
+        // a thing of a node's size, three nodes along +x at eye height
+        let thing = |pointable| {
+            let mut s = ready();
+            feed(&mut s, &move_player(0.0, 0.0, 0.0));
+            let mut added = object_init("mob", false, 4, 30.0);
+            let mut init = ObjectInit::decode(&added.init).unwrap();
+            let properties = ObjectProperties {
+                pointable,
+                ..ObjectProperties::default()
+            };
+            init.messages = vec![ObjectCommand::SetProperties(Box::new(properties)).encode()];
+            added.init = init.encode().unwrap();
+            let add = ToClient::ActiveObjectRemoveAdd {
+                removed: vec![],
+                added: vec![added],
+            };
+            feed(&mut s, &add.encode().unwrap());
+            // and a node behind it
+            let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+            block.set_node(behind, Node::new(CONTENT_UNKNOWN));
+            let message = ToClient::BlockData {
+                pos: V3s16 { x: 0, y: 0, z: 0 },
+                data: block.encode_network(),
+            };
+            feed(&mut s, &message.encode().unwrap());
+            s.pointed_toward(0.0, 270.0).unwrap()
+        };
+        let pointed = thing(Pointable::Yes).expect("the object");
+        assert_eq!(pointed.thing, PointedThing::Object(4));
+        assert_eq!(pointed.boxes[0].min.x, 2.5);
+        // pointed through, the node behind is what is left
+        assert_eq!(
+            thing(Pointable::Not).expect("the node").thing,
+            PointedThing::Node {
+                under: behind,
+                above: V3s16 { x: 3, ..behind },
+            }
+        );
+        assert_eq!(thing(Pointable::Blocking), None);
+    }
+
+    #[test]
     fn the_keys_held_are_reported() {
         let mut s = ready();
         feed(&mut s, &move_player(0.0, 0.0, 0.0));
@@ -6758,6 +7209,30 @@ Item a:b",
         // and the new position is what the server hears
         s.handle_timeout(secs(100));
         assert!(!drain(&mut s).is_empty());
+    }
+
+    #[test]
+    fn one_whose_footing_is_gone_would_fall() {
+        let mut s = ready();
+        feed(&mut s, &room());
+        feed(&mut s, &move_player(30.0, 120.0, 30.0));
+        for _ in 0..40 {
+            s.walk(WalkInput::default(), 0.1).unwrap();
+        }
+        let at = s.player().position().unwrap();
+        assert!(!s.would_fall(WalkInput::default()));
+        // dig out the floor under all of the body
+        for x in 2..5 {
+            for z in 2..5 {
+                for y in 0..=7 {
+                    let removed = ToClient::RemoveNode { pos: v(x, y, z) };
+                    feed(&mut s, &removed.encode().unwrap());
+                }
+            }
+        }
+        assert!(s.would_fall(WalkInput::default()));
+        // only asked, not done
+        assert_eq!(s.player().position(), Some(at));
     }
 
     #[test]

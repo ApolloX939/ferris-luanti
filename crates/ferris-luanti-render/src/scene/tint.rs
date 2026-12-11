@@ -13,7 +13,8 @@ use crate::image::Rgba;
 
 /// What is laid over everything seen from `eye` (in nodes) by a player whose
 /// feet are at `feet`: the color the node there gives, or black inside a solid
-/// one. Nothing, with no alpha, in the open or where the map is not known.
+/// one if that is `blinding`, as it is to one without noclip looking through
+/// its own eyes. Nothing, with no alpha, in the open or where the map is not known.
 /// `blocks`, `definition` and `light` are as [`of_blocks`](super::of_blocks)
 /// takes them.
 pub fn view_tint(
@@ -22,16 +23,19 @@ pub fn view_tint(
     feet: V3f,
     mut definition: impl FnMut(u16) -> Option<Arc<ContentFeatures>>,
     light: Light,
+    blinding: bool,
 ) -> Rgba {
     let map = Map::of(blocks);
     let node = map.node([eye.x, eye.y, eye.z].map(|c| c.round() as i32));
     let Some(features) = node.and_then(|n| definition(n.content)) else {
         return [0; 4];
     };
-    if matches!(
-        features.draw_type,
-        DrawType::Normal | DrawType::PlantlikeRooted
-    ) {
+    if blinding
+        && matches!(
+            features.draw_type,
+            DrawType::Normal | DrawType::PlantlikeRooted
+        )
+    {
         return [0, 0, 0, 255];
     }
     let color = features.post_effect_color;
@@ -99,7 +103,7 @@ mod tests {
             y: 3.0,
             z: 3.0,
         };
-        view_tint(&[(at, &block)], eye, eye, nodes, light)
+        view_tint(&[(at, &block)], eye, eye, nodes, light, true)
     }
 
     #[test]
@@ -110,7 +114,7 @@ mod tests {
         assert_eq!(tint_in(STONE, Light::Full), [0, 0, 0, 255]);
         // nor is anything said of a place that is not known
         let eye = V3f::default();
-        assert_eq!(view_tint(&[], eye, eye, nodes, Light::Full), [0; 4]);
+        assert_eq!(view_tint(&[], eye, eye, nodes, Light::Full, true), [0; 4]);
     }
 
     #[test]

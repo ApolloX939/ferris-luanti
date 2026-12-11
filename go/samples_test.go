@@ -43,6 +43,7 @@ var sampled = map[string]func() any{
 	"OpenForm":            func() any { return new(Form) },
 	"Player":              func() any { return new(Player) },
 	"Players":             func() any { return new([]string) },
+	"Pointed":             func() any { return new(Pointed) },
 	"RememberedBlock":     func() any { return new(RememberedBlock) },
 	"RememberedBlocks":    func() any { return new([]RememberedBlockSeen) },
 	"RememberedInventory": func() any { return new(RememberedInventory) },

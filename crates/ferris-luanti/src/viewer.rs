@@ -19,9 +19,12 @@
 //! [`next_event`](crate::Client::next_event). None is ever sent the server
 //! password.
 
+mod drive;
+mod hands;
 pub mod link;
+pub mod seal;
 mod server;
 mod viewing;
 
 pub use server::{Options, Viewers};
-pub use viewing::{Incoming, connect};
+pub use viewing::{Asker, Incoming, connect};

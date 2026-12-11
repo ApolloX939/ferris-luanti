@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use ferris_luanti_proto::content::{AlphaMode, ContentFeatures};
 use ferris_luanti_proto::inventory::ItemStack;
-use ferris_luanti_proto::map::Node;
+use ferris_luanti_proto::map::{MapBlock, Node};
 use ferris_luanti_proto::object::{Attachment, BoneOverride, ObjectProperties, Sprite};
-use ferris_luanti_proto::wire::V3f;
+use ferris_luanti_proto::wire::{V3f, V3s16};
 
 use super::{Builder, CORNER_UV, Face, Frame, Item, SIDES, Texture};
 use crate::camera::Camera;
@@ -100,6 +100,39 @@ fn is_sprite(properties: &ObjectProperties) -> bool {
         properties.visual.as_str(),
         "mesh" | "cube" | "node" | "item" | "wielditem" | "upright_sprite"
     )
+}
+
+/// How far from an object's box, in nodes, a block may still light it: what
+/// hangs from it stands a little way off.
+const REACH: f32 = 4.0;
+
+/// The blocks that may light any of `objects`.
+pub(super) fn near<'a>(
+    blocks: &[(V3s16, &'a MapBlock)],
+    objects: &[Object<'_>],
+) -> Vec<(V3s16, &'a MapBlock)> {
+    let block = |node: f32| ((node.round() as i32).div_euclid(16)) as i16;
+    let spans: Vec<[(i16, i16); 3]> = objects
+        .iter()
+        .map(|object| {
+            let at = three(object.position);
+            let collision = &object.properties.collision_box;
+            let (min, max) = (three(collision.min), three(collision.max));
+            std::array::from_fn(|a| (block(at[a] + min[a] - REACH), block(at[a] + max[a] + REACH)))
+        })
+        .collect();
+    blocks
+        .iter()
+        .copied()
+        .filter(|(position, _)| {
+            let position = [position.x, position.y, position.z];
+            spans.iter().any(|span| {
+                span.iter()
+                    .zip(position)
+                    .all(|(&(from, to), at)| (from..=to).contains(&at))
+            })
+        })
+        .collect()
 }
 
 /// Whether an object is out of sight of the one looking.
@@ -507,7 +540,7 @@ mod tests {
 
     use super::super::testing::{corners, faces};
     use super::super::tests::{STONE, at, definition};
-    use super::super::{Face, Light, Mesh, of_world};
+    use super::super::{Cache, Face, Light, Mesh, of_objects, of_world};
     use super::*;
     use crate::camera::Camera;
     use ferris_luanti_proto::content::CONTENT_AIR;
@@ -553,6 +586,50 @@ mod tests {
             &mut media,
             light,
         )
+    }
+
+    #[test]
+    fn objects_alone_are_lit_as_in_the_world() {
+        let block = |param1| {
+            MapBlock::filled(Node {
+                param1,
+                ..Node::new(CONTENT_AIR)
+            })
+        };
+        // dim here, bright in the next block along, and one far away
+        let (here, next, far) = (block(0x03), block(0x0c), block(0x0f));
+        let blocks = [
+            (at(0, 0, 0), &here),
+            (at(1, 0, 0), &next),
+            (at(40, 0, 0), &far),
+        ];
+        let properties = model("tri.obj");
+        let objects = [
+            object(&properties, v(2.0, 2.0, 2.0)),
+            object(&properties, v(18.0, 2.0, 2.0)),
+        ];
+        let camera = Camera::at(v(0.0, 0.0, -5.0));
+        let light = Light::Server {
+            day_night_ratio: 1000,
+            lighting: Lighting::default(),
+        };
+        let items = &mut |_: &str| None;
+        let alone = of_objects(
+            &blocks,
+            &objects,
+            &camera,
+            definition,
+            items,
+            &mut media,
+            light,
+            &mut Cache::default(),
+        );
+        let whole = of_world(
+            &blocks, &objects, &camera, definition, items, &mut media, light,
+        );
+        assert_eq!(alone, whole);
+        let colors: Vec<_> = alone.faces.iter().map(|f| f.corners[0].color).collect();
+        assert_ne!(colors.first(), colors.last());
     }
 
     fn mesh_of(objects: &[Object<'_>]) -> Mesh {

@@ -83,6 +83,9 @@
   {"AcceptViewers":{}},
   {"AcceptViewers":{"address":"127.0.0.1:30500","token":"t"}},
   {"Activity":{"text":"mining"}},
+  {"AllowControl":{"allowed":true}},
+  {"Pointed":{}},
+  {"Pointed":{"pitch":10,"yaw":20}},
   {"Cancel":{}},
   "Disconnect"
 ]

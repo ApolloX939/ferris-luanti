@@ -79,8 +79,30 @@ struct Kind {
 /// Corners drawn in one go.
 struct Run {
     kind: Kind,
-    texture: usize,
+    texture: Texture,
     corners: Range<u32>,
+}
+
+/// Faces on the card, in the order they are to be drawn.
+struct Batch {
+    corners: wgpu::Buffer,
+    runs: Vec<Run>,
+}
+
+/// A world that is on the card, made by [`Painter::upload`].
+pub struct World {
+    solid: Batch,
+    /// What is seen through, which is put in order anew for every place it is
+    /// seen from.
+    through: Vec<(Face, Texture)>,
+    /// The textures of all of it.
+    textures: Mesh,
+}
+
+impl std::fmt::Debug for World {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("World").finish_non_exhaustive()
+    }
 }
 
 /// Draws meshes into pictures on a graphics card.
@@ -249,22 +271,73 @@ impl Painter {
         &mut self,
         mesh: &Mesh,
         camera: &Camera,
+        size: [u32; 2],
+        sky: Rgba,
+        media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> wgpu::Texture {
+        let world = self.upload(mesh, media);
+        self.paint_with(&world, &Mesh::default(), camera, size, sky, media)
+    }
+
+    /// Puts a world that stays as it is on the card, to be drawn from many
+    /// places by [`Self::paint_with`].
+    pub fn upload(&mut self, mesh: &Mesh, media: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> World {
+        self.learn(mesh, media);
+        let (through, solid) = apart(mesh);
+        World {
+            solid: self.batch(&solid),
+            through: through
+                .into_iter()
+                .map(|(face, texture)| (face.clone(), texture.clone()))
+                .collect(),
+            textures: Mesh {
+                textures: mesh.textures.clone(),
+                faces: Vec::new(),
+            },
+        }
+    }
+
+    /// As [`Self::paint`], for a `world` that is on the card with the faces
+    /// of `moving` in it.
+    pub fn paint_with(
+        &mut self,
+        world: &World,
+        moving: &Mesh,
+        camera: &Camera,
         [width, height]: [u32; 2],
         sky: Rgba,
         media: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> wgpu::Texture {
-        self.learn(mesh, media);
+        // the world's textures may have been forgotten since it was put there
+        self.learn(&world.textures, media);
+        self.learn(moving, media);
         let matrix = camera.clip_matrix(width, height);
         self.queue
             .write_buffer(&self.camera, 0, &bytes(matrix.as_flattened()));
-        let (corners, runs) = arrange(mesh, camera, [width, height]);
-        let corners = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("corners"),
-                contents: &bytes(&corners),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+        let (through, solid) = apart(moving);
+        let solid = self.batch(&solid);
+        // what is seen through is drawn last, the farthest first, whichever
+        // of the two it is in
+        let projection = camera.projection(width, height);
+        let distance = |face: &Face| {
+            let seen = face.corners.map(|c| projection.view(c.position));
+            let middle: [f32; 3] =
+                std::array::from_fn(|a| seen.iter().map(|c| c[a]).sum::<f32>() / 4.0);
+            middle.iter().map(|v| v * v).sum::<f32>()
+        };
+        let mut through: Vec<(f32, &Face, &Texture)> = world
+            .through
+            .iter()
+            .map(|(face, texture)| (face, texture))
+            .chain(through)
+            .map(|(face, texture)| (distance(face), face, texture))
+            .collect();
+        through.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let through: Vec<(&Face, &Texture)> = through
+            .into_iter()
+            .map(|(_, face, texture)| (face, texture))
+            .collect();
+        let through = self.batch(&through);
         let picture = target(&self.device, [width, height], FORMAT);
         let depth = target(&self.device, [width, height], DEPTH);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -296,25 +369,70 @@ impl Painter {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.camera_bound, &[]);
-            // with nothing to draw there is no slice of corners to take
-            if corners.size() > 0 {
-                pass.set_vertex_buffer(0, corners.slice(..));
-            }
-            for run in runs {
-                let pipeline = self.pipelines.iter().find(|(kind, _)| *kind == run.kind);
-                let texture = mesh
-                    .textures
-                    .get(run.texture)
-                    .and_then(|t| self.textures.get(t));
-                if let (Some((_, pipeline)), Some(texture)) = (pipeline, texture) {
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(1, texture, &[]);
-                    pass.draw(run.corners, 0..1);
-                }
-            }
+            self.draw(&mut pass, &world.solid);
+            self.draw(&mut pass, &solid);
+            self.draw(&mut pass, &through);
         }
         self.queue.submit([encoder.finish()]);
         picture
+    }
+
+    /// Puts faces on the card, to be drawn in the order given.
+    fn batch(&self, faces: &[(&Face, &Texture)]) -> Batch {
+        let mut corners = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
+        let mut count = 0;
+        for &(face, texture) in faces {
+            let [mut a, mut b, mut c, mut d] = face.corners;
+            if face.other_diagonal {
+                [a, b, c, d] = [b, c, d, a];
+            }
+            for corner in [a, b, c, a, c, d] {
+                let p = corner.position;
+                corners.extend([p.x, p.y, p.z]);
+                corners.extend(corner.uv);
+                corners.extend(corner.color);
+            }
+            let kind = Kind {
+                alpha: face.alpha,
+                culled: face.backface_culling,
+            };
+            match runs.last_mut() {
+                Some(run) if run.kind == kind && run.texture == *texture => run.corners.end += 6,
+                _ => runs.push(Run {
+                    kind,
+                    texture: texture.clone(),
+                    corners: count..count + 6,
+                }),
+            }
+            count += 6;
+        }
+        let corners = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("corners"),
+                contents: &bytes(&corners),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        Batch { corners, runs }
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch) {
+        // with nothing to draw there is no slice of corners to take
+        if batch.corners.size() == 0 {
+            return;
+        }
+        pass.set_vertex_buffer(0, batch.corners.slice(..));
+        for run in &batch.runs {
+            let pipeline = self.pipelines.iter().find(|(kind, _)| *kind == run.kind);
+            if let (Some((_, pipeline)), Some(texture)) =
+                (pipeline, self.textures.get(&run.texture))
+            {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, texture, &[]);
+                pass.draw(run.corners.clone(), 0..1);
+            }
+        }
     }
 
     /// Drops the textures kept, for another server's media.
@@ -402,52 +520,18 @@ fn target(
     })
 }
 
-/// The corners of every face's two triangles, in the order they are to be
-/// drawn: what is seen through goes last, the farthest first.
-fn arrange(mesh: &Mesh, camera: &Camera, [width, height]: [u32; 2]) -> (Vec<f32>, Vec<Run>) {
-    let projection = camera.projection(width, height);
-    let distance = |face: &Face| {
-        let seen = face.corners.map(|c| projection.view(c.position));
-        let middle: [f32; 3] =
-            std::array::from_fn(|a| seen.iter().map(|c| c[a]).sum::<f32>() / 4.0);
-        middle.iter().map(|v| v * v).sum::<f32>()
-    };
-    let (mut through, mut solid): (Vec<&Face>, Vec<&Face>) = mesh
+/// The faces that are seen through, and the others with those drawn alike
+/// together: depth sorts those out. Each comes with its texture; one without
+/// is left out.
+#[allow(clippy::type_complexity)]
+fn apart(mesh: &Mesh) -> (Vec<(&Face, &Texture)>, Vec<(&Face, &Texture)>) {
+    let (through, mut solid): (Vec<_>, Vec<_>) = mesh
         .faces
         .iter()
-        .partition(|face| face.alpha == AlphaMode::Blend);
-    through.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
-    // depth sorts out the solid ones, so those drawn alike go together
-    solid.sort_by_key(|face| (face.texture, face.backface_culling));
-    let mut corners = Vec::new();
-    let mut runs: Vec<Run> = Vec::new();
-    let mut count = 0;
-    for face in solid.into_iter().chain(through) {
-        let [mut a, mut b, mut c, mut d] = face.corners;
-        if face.other_diagonal {
-            [a, b, c, d] = [b, c, d, a];
-        }
-        for corner in [a, b, c, a, c, d] {
-            let p = corner.position;
-            corners.extend([p.x, p.y, p.z]);
-            corners.extend(corner.uv);
-            corners.extend(corner.color);
-        }
-        let kind = Kind {
-            alpha: face.alpha,
-            culled: face.backface_culling,
-        };
-        match runs.last_mut() {
-            Some(run) if run.kind == kind && run.texture == face.texture => run.corners.end += 6,
-            _ => runs.push(Run {
-                kind,
-                texture: face.texture,
-                corners: count..count + 6,
-            }),
-        }
-        count += 6;
-    }
-    (corners, runs)
+        .filter_map(|face| Some((face, mesh.textures.get(face.texture)?)))
+        .partition(|(face, _)| face.alpha == AlphaMode::Blend);
+    solid.sort_by_key(|(face, _)| (face.texture, face.backface_culling));
+    (through, solid)
 }
 
 #[cfg(test)]
@@ -568,6 +652,62 @@ mod tests {
     }
 
     #[test]
+    fn a_world_put_on_the_card_once_is_seen_with_what_moves_in_it() {
+        let Some((device, queue)) = card() else {
+            eprintln!("no graphics card to test with: skipped");
+            return;
+        };
+        let mesh = mesh();
+        // every other face moves, with its textures numbered its own way
+        let half = |moves: bool| {
+            let mut half = Mesh {
+                textures: mesh.textures.clone(),
+                faces: mesh
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| (i % 2 == 1) == moves)
+                    .map(|(_, face)| face.clone())
+                    .collect(),
+            };
+            if moves {
+                half.textures.reverse();
+                for face in &mut half.faces {
+                    face.texture = half.textures.len() - 1 - face.texture;
+                }
+            }
+            half
+        };
+        let (still, moving) = (half(false), half(true));
+        let mut painter = Painter::new(&device, &queue);
+        let world = painter.upload(&still, &mut media);
+        for (yaw, pitch) in [(0.0, 0.0), (20.0, 15.0)] {
+            let mut camera = Camera::at(V3f::default());
+            (camera.yaw, camera.pitch) = (yaw, pitch);
+            let expected = picture::take(&mesh, &camera, SIZE[0], SIZE[1], SKY, media);
+            let painted = painter.paint_with(&world, &moving, &camera, SIZE, SKY, &mut media);
+            assert_same(&read(&device, &queue, &painted), &expected, yaw);
+        }
+        // as after another server's media
+        painter.forget();
+        let camera = Camera::at(V3f::default());
+        let expected = picture::take(&mesh, &camera, SIZE[0], SIZE[1], SKY, media);
+        let painted = painter.paint_with(&world, &moving, &camera, SIZE, SKY, &mut media);
+        assert_same(&read(&device, &queue, &painted), &expected, 0.0);
+    }
+
+    #[track_caller]
+    fn assert_same(got: &[u8], expected: &Image, yaw: f32) {
+        let wrong = got
+            .chunks(4)
+            .zip(expected.bytes().chunks(4))
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
+            .count();
+        // pixels right on an edge may go either way
+        assert!(wrong < 160, "{wrong} pixels differ at yaw {yaw}");
+    }
+
+    #[test]
     fn the_card_draws_what_the_processor_draws() {
         let Some((device, queue)) = card() else {
             eprintln!("no graphics card to test with: skipped");
@@ -588,14 +728,7 @@ mod tests {
             // twice: the second time with the textures kept
             for _ in 0..2 {
                 let painted = painter.paint(&mesh, &camera, SIZE, SKY, &mut media);
-                let got = read(&device, &queue, &painted);
-                let wrong = got
-                    .chunks(4)
-                    .zip(expected.bytes().chunks(4))
-                    .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
-                    .count();
-                // pixels right on an edge may go either way
-                assert!(wrong < 160, "{wrong} pixels differ at yaw {yaw}");
+                assert_same(&read(&device, &queue, &painted), &expected, yaw);
             }
         }
     }

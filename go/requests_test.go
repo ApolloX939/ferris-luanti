@@ -192,6 +192,9 @@ func call(t *testing.T, c *Client) {
 	got(c.AcceptViewers(ctx, ViewerOptions{}))
 	got(c.AcceptViewers(ctx, ViewerOptions{Address: "127.0.0.1:30500", Token: "t"}))
 	check(c.Activity(ctx, "mining"))
+	check(c.AllowControl(ctx, true))
+	got(c.Pointed(ctx))
+	got(c.PointedToward(ctx, 10, 20))
 	got(c.CancelAll(ctx))
 }
 
