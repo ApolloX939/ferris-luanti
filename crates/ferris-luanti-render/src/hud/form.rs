@@ -84,6 +84,75 @@ pub struct Drawn {
     /// The window in the picture: left, top, right and bottom, in pixels.
     /// What is outside it and not a slot is outside the form.
     pub window: [i32; 4],
+    /// What can be seen that takes input, other than slots.
+    pub controls: Vec<Control>,
+}
+
+/// Where something that takes input is in the picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    /// The part: left, top, right and bottom, in pixels.
+    pub area: [i32; 4],
+    /// The element's name.
+    pub name: String,
+    /// What it is.
+    pub kind: ControlKind,
+}
+
+/// What a [`Control`] is, with how it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlKind {
+    /// A button of any sort.
+    Button,
+    /// A field that can be written in.
+    Field {
+        /// Whether it takes lines.
+        multiline: bool,
+        /// Whether what is written is not shown.
+        password: bool,
+        /// What is in it.
+        text: String,
+    },
+    /// A checkbox with its label.
+    Checkbox {
+        /// Whether it is ticked.
+        ticked: bool,
+    },
+    /// A dropdown.
+    Dropdown {
+        /// Its choices.
+        items: Vec<String>,
+        /// Which is chosen, counting from 0.
+        chosen: Option<usize>,
+    },
+    /// One of a tab header's tabs.
+    Tab {
+        /// Which, counting from 1.
+        index: usize,
+    },
+    /// A whole text list or table, which may have more rows than show.
+    Rows {
+        /// The first row shown, counting from 0.
+        first: usize,
+        /// The most the first can be.
+        most: usize,
+    },
+    /// A row of a text list or table.
+    Row {
+        /// Which, counting from 1.
+        index: usize,
+    },
+    /// A scrollbar.
+    Scrollbar {
+        /// Whether it runs up and down.
+        vertical: bool,
+        /// Where it is.
+        value: i32,
+        /// Its ends.
+        min: i32,
+        /// Its ends.
+        max: i32,
+    },
 }
 
 /// Where a slot of a list is in the picture.
@@ -125,6 +194,8 @@ struct Painting<'a, 'b, 'i> {
     real: bool,
     lists: &'a dyn Fn(&ListLocation, &str) -> Option<&'i [ItemStack]>,
     slots: Slots,
+    controls: Vec<Control>,
+    rows: HashMap<String, usize>,
     places: Vec<Slot>,
     tips: Vec<Tip>,
     styles: Styles,
@@ -147,13 +218,26 @@ pub fn size(spec: &Formspec) -> Option<Size> {
     })
 }
 
-/// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
-/// gives the items of an inventory's list, if it is known. `None` if the form
-/// does not say how large it is.
+/// Draws `spec` as [`draw_scrolled`] does, its lists and tables where their
+/// chosen rows can be seen.
 pub fn draw<'r, 'i>(
     spec: &Formspec,
     slot: u32,
     lists: &dyn Fn(&ListLocation, &str) -> Option<&'i [ItemStack]>,
+    resources: &mut Resources<'r>,
+) -> Option<Drawn> {
+    draw_scrolled(spec, slot, lists, &HashMap::new(), resources)
+}
+
+/// Draws `spec` with `slot` pixels to the side of an inventory slot. `lists`
+/// gives the items of an inventory's list, if it is known. `None` if the form
+/// does not say how large it is. `rows` has the first row to show of the
+/// text lists and tables scrolled, by name.
+pub fn draw_scrolled<'r, 'i>(
+    spec: &Formspec,
+    slot: u32,
+    lists: &dyn Fn(&ListLocation, &str) -> Option<&'i [ItemStack]>,
+    rows: &HashMap<String, usize>,
     resources: &mut Resources<'r>,
 ) -> Option<Drawn> {
     let layout = spec.layout();
@@ -240,6 +324,8 @@ pub fn draw<'r, 'i>(
         },
         tips: Vec::new(),
         places: Vec::new(),
+        controls: Vec::new(),
+        rows: rows.clone(),
         styles: Styles::of(&spec.elements),
         columns: Vec::new(),
         table_look: TableLook::default(),
@@ -257,6 +343,7 @@ pub fn draw<'r, 'i>(
     }
     painting.tooltips(&spec.elements, &placed);
     let (tips, slots) = (painting.tips, painting.places);
+    let controls = painting.controls;
     let window = [
         window_area.x0,
         window_area.y0,
@@ -266,6 +353,7 @@ pub fn draw<'r, 'i>(
     Some(Drawn {
         slots,
         window,
+        controls,
         image,
         behind: screen.then_some(full_screen),
         tips,
@@ -351,11 +439,18 @@ impl Painting<'_, '_, '_> {
         // drawn apart, and then only what is inside put on the window
         let window = std::mem::replace(self.context.image, Image::new(width, height, [0; 4]));
         let (tips, places) = (self.tips.len(), self.places.len());
+        let controls = self.controls.len();
         for item in group {
             self.element(item);
         }
         let layer = std::mem::replace(self.context.image, window);
         layer::blit(self.context.image, &layer, clip, clip, [255; 4], None);
+        let inside = self.controls.split_off(controls);
+        self.controls
+            .extend(inside.into_iter().filter_map(|mut control| {
+                control.area = within(control.area, clip)?;
+                Some(control)
+            }));
         let inside = self.places.split_off(places);
         self.places
             .extend(inside.into_iter().filter_map(|mut slot| {
@@ -485,8 +580,9 @@ impl Painting<'_, '_, '_> {
                     self.item(item, area);
                 }
             }
-            Element::Button { label, .. } => {
+            Element::Button { name, label, .. } => {
                 if let Some(area) = area {
+                    self.control(area, name, ControlKind::Button);
                     let style = self.style(item.element);
                     self.face(&style, area, true);
                     self.button_text(&style, label, area);
@@ -501,12 +597,14 @@ impl Painting<'_, '_, '_> {
                 }
             }
             Element::ImageButton {
+                name,
                 texture,
                 label,
                 draw_border,
                 ..
             } => {
                 if let Some(area) = area {
+                    self.control(area, name, ControlKind::Button);
                     let style = self.style(item.element);
                     self.face(&style, area, *draw_border);
                     self.picture(texture, None, area);
@@ -514,9 +612,13 @@ impl Painting<'_, '_, '_> {
                 }
             }
             Element::ItemImageButton {
-                item: shown, label, ..
+                name,
+                item: shown,
+                label,
+                ..
             } => {
                 if let Some(area) = area {
+                    self.control(area, name, ControlKind::Button);
                     let style = self.style(item.element);
                     self.face(&style, area, true);
                     self.item(shown, area);
@@ -537,15 +639,38 @@ impl Painting<'_, '_, '_> {
                     let boxed =
                         !name.is_empty() && style.get("border").is_none_or(|b| b != "false");
                     self.field(&style, label, default, *kind, area, boxed);
+                    if !name.is_empty() {
+                        let kind = ControlKind::Field {
+                            multiline: *kind == FieldKind::TextArea,
+                            password: *kind == FieldKind::Password,
+                            text: default.clone(),
+                        };
+                        self.control(area, name, kind);
+                    }
                 }
             }
             Element::Checkbox {
-                label, selected, ..
-            } => self.checkbox(label, *selected, pos),
+                name,
+                label,
+                selected,
+                ..
+            } => {
+                let area = self.checkbox(label, *selected, pos);
+                let kind = ControlKind::Checkbox { ticked: *selected };
+                self.control(area, name, kind);
+            }
             Element::Dropdown {
-                items, selected, ..
+                name,
+                items,
+                selected,
+                ..
             } => {
                 if let Some(area) = area {
+                    let kind = ControlKind::Dropdown {
+                        items: items.clone(),
+                        chosen: selected.unwrap_or(1).checked_sub(1),
+                    };
+                    self.control(area, name, kind);
                     // counted from 1; without a number, the first
                     let chosen = selected
                         .unwrap_or(1)
@@ -567,35 +692,58 @@ impl Painting<'_, '_, '_> {
                 }
             }
             Element::Scrollbar {
-                value, vertical, ..
+                name,
+                value,
+                vertical,
+                ..
             } => {
                 if let Some(area) = area {
+                    let (min, max) = self.range;
+                    let kind = ControlKind::Scrollbar {
+                        vertical: *vertical,
+                        value: *value,
+                        min: min as i32,
+                        max: max as i32,
+                    };
+                    self.control(area, name, kind);
                     self.scrollbar(area, *value, *vertical);
                 }
             }
             Element::TabHeader {
-                captions, current, ..
+                name,
+                captions,
+                current,
+                ..
             } => {
                 if let Some(area) = area {
-                    self.tabs(captions, *current, area);
+                    for (i, tab) in self.tabs(captions, *current, area).into_iter().enumerate() {
+                        self.control(tab, name, ControlKind::Tab { index: i + 1 });
+                    }
                 }
             }
             Element::TextList {
+                name,
                 items,
                 selected,
                 transparent,
                 ..
             } => {
                 if let Some(area) = area {
-                    self.text_list(items, *selected, area, *transparent);
+                    let first = self.rows_of(name, items.len(), *selected, area);
+                    self.text_list(items, *selected, area, *transparent, first);
                 }
             }
             Element::Table {
-                cells, selected, ..
+                name,
+                cells,
+                selected,
+                ..
             } => {
                 if let Some(area) = area {
                     let (columns, look) = (self.columns.clone(), self.table_look);
-                    self.table(&columns, look, cells, *selected, area);
+                    let count = cells.len().div_ceil(columns.len().max(1));
+                    let first = self.rows_of(name, count, *selected, area);
+                    self.table(&columns, look, cells, *selected, area, first);
                 }
             }
             Element::Hypertext { text, .. } => {
@@ -636,6 +784,36 @@ impl Painting<'_, '_, '_> {
             }
             _ => {}
         }
+    }
+
+    fn control(&mut self, area: Rect, name: &str, kind: ControlKind) {
+        self.controls.push(Control {
+            area: [area.x0, area.y0, area.x1, area.y1],
+            name: name.into(),
+            kind,
+        });
+    }
+
+    /// Notes where a list or table of `count` rows has its rows, and says
+    /// which is the first to show.
+    fn rows_of(&mut self, name: &str, count: usize, chosen: usize, area: Rect) -> usize {
+        let (_, down) = self.cell();
+        let high = (area.height() / down).max(0) as usize;
+        let most = count.saturating_sub(high);
+        let first = self
+            .rows
+            .get(name)
+            .copied()
+            // so that the chosen one can be seen
+            .unwrap_or_else(|| chosen.saturating_sub(high.max(1)))
+            .min(most);
+        self.control(area, name, ControlKind::Rows { first, most });
+        for (shown, row) in (first..count).take(high).enumerate() {
+            let top = area.y0 + shown as i32 * down;
+            let line = Rect::new(area.x0, top, area.width(), down);
+            self.control(line, name, ControlKind::Row { index: row + 1 });
+        }
+        first
     }
 
     fn style(&self, element: &Element) -> Style {
@@ -723,7 +901,7 @@ impl Painting<'_, '_, '_> {
 
     /// A box, ticked or not, with its label beside it. `pos` is the middle
     /// of its left side.
-    fn checkbox(&mut self, label: &str, ticked: bool, pos: Pos) {
+    fn checkbox(&mut self, label: &str, ticked: bool, pos: Pos) -> Rect {
         let (_, side) = self.cell();
         let (x, y) = (self.pixels(pos.x), self.pixels(pos.y) - side / 2);
         let area = Rect::new(x, y, side, side);
@@ -738,6 +916,9 @@ impl Painting<'_, '_, '_> {
             }
         }
         self.write(label, [x + side + side / 4, y]);
+        let (cell, _) = self.cell();
+        let words = cell * rich::lines(label, [255; 4])[0].len() as i32;
+        Rect::new(x, y, side + side / 4 + words, side)
     }
 
     /// A track with its handle where `value` is.
@@ -761,7 +942,8 @@ impl Painting<'_, '_, '_> {
     }
 
     /// Tabs side by side, each as wide as its words.
-    fn tabs(&mut self, captions: &[String], current: usize, area: Rect) {
+    fn tabs(&mut self, captions: &[String], current: usize, area: Rect) -> Vec<Rect> {
+        let mut places = Vec::new();
         let (mut cell, mut down) = self.cell();
         let mut look = self.look();
         let lines: Vec<_> = captions
@@ -783,8 +965,10 @@ impl Painting<'_, '_, '_> {
             layer::fill(self.context.image, tab, color);
             let at = [x + cell, area.y0 + (area.height() - down) / 2];
             rich::draw(self.context.image, line, at, look);
+            places.push(tab);
             x += width + 1;
         }
+        places
     }
 
     /// Text in the middle of a button.
@@ -1381,6 +1565,31 @@ mod tests {
         assert_eq!(slots, [([10, 10, 30, 30], 1), ([35, 10, 55, 30], 2)]);
         assert_eq!(form.slots[0].list, "main");
         assert_eq!(form.window, [0, 0, 80, 40]);
+    }
+
+    #[test]
+    fn what_takes_input_says_where_it_is_and_how_it_stands() {
+        let form = drawn(
+            "formspec_version[4]size[8,8]button[1,1;2,1;go;Go]\
+             checkbox[1,3;sure;Sure;true]textlist[1,4;4,1;pick;a,b,c,d,e;5]",
+            &[],
+        );
+        let of = |name: &'static str| form.controls.iter().filter(move |c| c.name == name);
+        let button = of("go").next().unwrap();
+        assert_eq!(
+            (button.area, &button.kind),
+            ([20, 20, 60, 40], &ControlKind::Button)
+        );
+        let ticked = ControlKind::Checkbox { ticked: true };
+        assert_eq!(of("sure").next().unwrap().kind, ticked);
+        // the chosen row is the last of those shown
+        let list = of("pick").next().unwrap();
+        let ControlKind::Rows { first, most } = list.kind else {
+            panic!("{list:?}");
+        };
+        assert!(first > 0 && first == most, "{first} {most}");
+        let rows = of("pick").filter(|c| matches!(c.kind, ControlKind::Row { .. }));
+        assert_eq!(rows.count(), 5 - first);
     }
 
     #[test]

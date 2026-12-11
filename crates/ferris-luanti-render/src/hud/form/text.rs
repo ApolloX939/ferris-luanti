@@ -172,19 +172,20 @@ impl Painting<'_, '_, '_> {
         );
     }
 
-    /// The rows shown of a list `high` rows tall whose `chosen` one, counted
-    /// from 1, is to be among them.
-    fn from_row(chosen: usize, high: usize) -> usize {
-        chosen.saturating_sub(high.max(1))
-    }
-
-    pub(super) fn text_list(&mut self, items: &[String], chosen: usize, area: Rect, clear: bool) {
+    /// `chosen` counts from 1, and `first`, the first row shown, from 0.
+    pub(super) fn text_list(
+        &mut self,
+        items: &[String],
+        chosen: usize,
+        area: Rect,
+        clear: bool,
+        first: usize,
+    ) {
         let (_, down) = self.cell();
         if !clear {
             layer::fill(self.context.image, area, LIST);
         }
         let high = (area.height() / down).max(0) as usize;
-        let first = Self::from_row(chosen, high);
         for (i, item) in items.iter().enumerate().skip(first).take(high) {
             let y = area.y0 + (i - first) as i32 * down;
             if i + 1 == chosen {
@@ -203,6 +204,7 @@ impl Painting<'_, '_, '_> {
         cells: &[String],
         chosen: usize,
         area: Rect,
+        first: usize,
     ) {
         let one = [TableColumn {
             kind: "text".to_string(),
@@ -232,7 +234,6 @@ impl Painting<'_, '_, '_> {
             })
             .collect();
         let high = (area.height() / down).max(0) as usize;
-        let first = Self::from_row(chosen, high);
         for (r, row) in rows.iter().enumerate().skip(first).take(high) {
             let y = area.y0 + (r - first) as i32 * down;
             if r + 1 == chosen {
