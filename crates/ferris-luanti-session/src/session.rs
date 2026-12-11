@@ -62,6 +62,7 @@ use ferris_luanti_proto::object::{
 };
 use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
 
+use crate::light;
 use crate::media_cache::{MediaCache, sha1_of};
 use crate::player::Player;
 use crate::world::{ActiveObject, World};
@@ -1229,6 +1230,18 @@ impl<A: AuthProvider> Session<A> {
     /// entry.
     pub fn item_defs(&self) -> Option<&LazyItemDefinitions> {
         self.content.item_defs.as_ref()
+    }
+
+    /// Lights the map anew around a node that was `old`.
+    fn relight(&mut self, pos: V3s16, old: Option<Node>) {
+        let (Some(old), Some(nodes)) = (old, &self.content.node_defs) else {
+            return;
+        };
+        // what is not known holds no light and lets none by
+        light::relight(&mut self.world, pos, old, |content| {
+            let features = nodes.get(content).ok().flatten();
+            features.map_or_else(Default::default, |features| light::Kind::of(&features))
+        });
     }
 
     /// The node definitions, once received. Looking one up parses just that
@@ -3205,7 +3218,9 @@ impl<A: AuthProvider> Session<A> {
                     keep_metadata,
                 },
             ) => {
+                let old = self.world.node(pos);
                 if self.config.track_map && self.world.set_node(pos, node) {
+                    self.relight(pos, old);
                     if !keep_metadata {
                         self.world.remove_metadata(pos);
                     }
@@ -3253,7 +3268,9 @@ impl<A: AuthProvider> Session<A> {
                 Ok(())
             }
             (State::Joining | State::Ready, ToClient::RemoveNode { pos }) => {
+                let old = self.world.node(pos);
                 if self.config.track_map && self.world.remove_node(pos) {
+                    self.relight(pos, old);
                     self.world.remove_metadata(pos);
                     let node = self.world.node(pos).unwrap_or_default();
                     self.events.push_back(Event::NodeChanged { pos, node });
