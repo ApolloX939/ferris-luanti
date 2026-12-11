@@ -11,6 +11,7 @@ use ferris_luanti_proto::nodebox::face_dir;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 
 mod behind;
+mod crack;
 mod flat;
 mod held;
 mod item;
@@ -31,6 +32,7 @@ use crate::canvas::Vertex;
 use crate::image::Rgba;
 use crate::texture;
 pub use behind::behind;
+pub use crack::crack;
 pub use held::{held_light, of_held_item};
 pub use item::Item;
 pub(crate) use item::{said, tint};

@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use ferris_luanti_proto::wire::V3s16;
 use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
 use super::drive::{Drive, STEP, Wishes};
 use super::hands::Hands;
-use super::link::{Control, Hello, Menu, Status, ToBot, ToViewer, VERSION};
+use super::link::{Control, Dig, Hello, Menu, Status, ToBot, ToViewer, VERSION};
 use super::seal::{self, SealedRead, SealedWrite};
 
 /// How long a connection may take to say its hello, and a viewer to take a
@@ -92,6 +93,8 @@ struct Hub {
     /// What the viewer in control has asked, and which that is.
     wishes: Wishes,
     wisher: Option<u64>,
+    /// The dig the viewers were last told of: its node and its start.
+    digging: Option<(V3s16, Duration)>,
     /// The number the last viewer was given.
     viewers: u64,
     greeting: usize,
@@ -622,6 +625,16 @@ fn player<A: AuthProvider>(session: &Session<A>) -> Option<ToViewer> {
     })
 }
 
+/// The dig a bot has under way, as a viewer is told.
+fn dig<A: AuthProvider>(session: &Session<A>, now: Duration) -> Option<Dig> {
+    let dig = session.digging()?;
+    Some(Dig {
+        position: [dig.pos.x, dig.pos.y, dig.pos.z],
+        so_far: now.saturating_sub(dig.started).as_secs_f32(),
+        takes: dig.takes.as_secs_f32(),
+    })
+}
+
 /// The form a bot has open, as a viewer is told.
 fn menu<A: AuthProvider>(session: &Session<A>) -> Option<Menu> {
     Some(match session.shown_form()? {
@@ -670,6 +683,9 @@ fn copy<A: AuthProvider>(
     }
     if let Some(form) = menu(session) {
         bytes.extend(encode(&ToViewer::Form(Some(form))));
+    }
+    if let Some(dig) = dig(session, now) {
+        bytes.extend(encode(&ToViewer::Digging(Some(dig))));
     }
     Some(bytes)
 }
@@ -785,6 +801,14 @@ impl<A: AuthProvider> Watcher<A> for Watch {
         }
         // after the head and the feet, which move what is pointed at
         let busy = self.hands.act(session, wishes.buttons, now);
+        // the program's digs as much as the viewer's
+        let under_way = session.digging().map(|dig| (dig.pos, dig.started));
+        if let Some(mut hub) = self.hub()
+            && hub.digging != under_way
+        {
+            hub.digging = under_way;
+            hub.tell_watching(&ToViewer::Digging(dig(session, now)));
+        }
         walk.into_iter().chain(busy.then(|| now + STEP)).min()
     }
 

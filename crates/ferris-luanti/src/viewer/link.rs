@@ -134,6 +134,8 @@ pub enum ToViewer {
     Activity(String),
     /// How control stands. A viewer told nothing may only watch.
     Control(Control),
+    /// The node the bot is digging, `None` once it is not.
+    Digging(Option<Dig>),
     /// The media files the bot's server has, each name with the SHA-1 of its
     /// contents; `None` if the bot keeps no media cache to send them from.
     Media(Option<Vec<(String, [u8; 20])>>),
@@ -172,6 +174,17 @@ pub struct Moves {
     pub fast: bool,
     /// Going through nodes is switched on; it takes the `noclip` privilege.
     pub noclip: bool,
+}
+
+/// A dig under way, for the cracks to be drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Dig {
+    /// The node.
+    pub position: [i16; 3],
+    /// Seconds since the dig started.
+    pub so_far: f32,
+    /// Seconds the whole of it takes.
+    pub takes: f32,
 }
 
 /// What a viewer tells a bot, once it has been let in. All but

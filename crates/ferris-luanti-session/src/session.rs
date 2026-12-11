@@ -1030,6 +1030,20 @@ struct PendingDig {
     pos: V3s16,
     above: V3s16,
     at: Duration,
+    started: Duration,
+    takes: Duration,
+}
+
+/// A dig under way: [`Session::digging`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Digging {
+    /// The node being dug.
+    pub pos: V3s16,
+    /// When the dig started, as [`Session::dig`] was told the time.
+    pub started: Duration,
+    /// How long the dig takes.
+    pub takes: Duration,
 }
 
 /// Slack added to a dig's time before it is declared finished, so that the
@@ -2208,17 +2222,24 @@ impl<A: AuthProvider> Session<A> {
         let above = self.face_toward_player(pos);
         // the checks above leave only a state error, which cannot happen
         let _ = self.start_digging(pos, above);
+        let takes = Duration::from_secs_f32(params.time.clamp(0.0, 3600.0));
         self.pending_dig = Some(PendingDig {
             pos,
             above,
-            at: now + Duration::from_secs_f32(params.time.clamp(0.0, 3600.0)) + DIG_MARGIN,
+            at: now + takes + DIG_MARGIN,
+            started: now,
+            takes,
         });
         Ok(params)
     }
 
-    /// The node whose dig [`Self::dig`] started and has yet to finish.
-    pub fn digging(&self) -> Option<V3s16> {
-        self.pending_dig.map(|d| d.pos)
+    /// The dig [`Self::dig`] started and has yet to finish.
+    pub fn digging(&self) -> Option<Digging> {
+        self.pending_dig.map(|d| Digging {
+            pos: d.pos,
+            started: d.started,
+            takes: d.takes,
+        })
     }
 
     /// The node next to `pos` on the side the player is on.

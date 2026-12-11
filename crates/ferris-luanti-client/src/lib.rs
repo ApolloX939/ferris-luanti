@@ -20,7 +20,7 @@ mod xray;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -28,6 +28,7 @@ use eframe::wgpu;
 use egui::{CentralPanel, Panel, ScrollArea, TextEdit, Ui};
 use ferris_luanti::proto::message::ChatKind;
 use ferris_luanti::proto::text::unescape_enriched;
+use ferris_luanti::proto::wire::V3s16;
 use ferris_luanti::screenshot::{self, Light, Pose, View};
 use ferris_luanti::session::{Event, Mirror};
 use ferris_luanti::viewer::Asker;
@@ -167,8 +168,17 @@ impl Tab {
     }
 }
 
+/// A dig the bot has under way, by the window's clock.
+#[derive(Debug, Clone, Copy)]
+struct Cracking {
+    node: V3s16,
+    started: Duration,
+    takes: Duration,
+}
+
 /// The viewer's window.
 pub struct Viewer {
+    cracking: Option<Cracking>,
     /// What is shown.
     pub watched: Watched,
     /// The bot's address, as in the form.
@@ -285,6 +295,7 @@ impl Default for Viewer {
             asker: None,
             #[cfg(test)]
             asked: Vec::new(),
+            cracking: None,
             pilot: Pilot::default(),
             line: String::new(),
             say_now: false,
@@ -488,6 +499,7 @@ impl Viewer {
                 self.close_form();
                 self.new_server = true;
                 self.drop_scene();
+                self.cracking = None;
                 // one copy for the window and one for the thread that builds
                 let copies = Mirror::new(&player_name, protocol, now)
                     .and_then(|copy| Ok((copy, Mirror::new(&player_name, protocol, now)?)));
@@ -520,6 +532,21 @@ impl Viewer {
             }
             ToViewer::Activity(text) => {
                 keep(&mut self.watched.activity, &text);
+                return;
+            }
+            ToViewer::Digging(dig) => {
+                let now = self.started.elapsed();
+                self.cracking = dig.and_then(|dig| {
+                    // a time that is none is no dig to show
+                    let takes = Duration::try_from_secs_f32(dig.takes).ok()?;
+                    let so_far = Duration::try_from_secs_f32(dig.so_far).ok()?;
+                    let [x, y, z] = dig.position;
+                    (!takes.is_zero()).then(|| Cracking {
+                        node: V3s16 { x, y, z },
+                        started: now.saturating_sub(so_far),
+                        takes,
+                    })
+                });
                 return;
             }
             ToViewer::Control(control) => {
@@ -691,6 +718,13 @@ impl Viewer {
         }
         self.in_motion = in_motion;
         shown.outline = pointed.map_or_else(Vec::new, |pointed| pointed.boxes);
+        if let Some(dig) = self.cracking {
+            let so_far = now.saturating_sub(dig.started).as_secs_f32();
+            let done = (so_far / dig.takes.as_secs_f32()).min(1.0);
+            shown.crack = Some((dig.node, done));
+            // the cracks spread on without anything being heard
+            self.in_motion |= done < 1.0;
+        }
         let pictures = &built.pictures;
         let mut media = |name: &str| pictures.get(name);
         let Ok((mesh, camera)) = screenshot::moving(
@@ -1478,7 +1512,7 @@ mod tests {
         ACTIVEOBJECT_TYPE_GENERIC, ObjectCommand, ObjectInit, ObjectProperties, PositionUpdate,
     };
     use ferris_luanti::proto::wire::V3f;
-    use ferris_luanti::proto::wire::V3s16;
+    use ferris_luanti::viewer::link::Dig;
     use ferris_luanti::viewer::link::{Hello, Menu, Moves, ToBot};
     use ferris_luanti::viewer::seal;
     use ferris_luanti::viewer::{Options, Viewers};
@@ -2774,6 +2808,34 @@ mod tests {
         viewer.pilot.look = Some((10.0, 45.0));
         viewer.draw_world(&mut painter).unwrap();
         assert!(!outlined(&viewer));
+        // a dig cracks the node, further along as time goes by
+        let dig = Dig {
+            position: [5, 5, 5],
+            so_far: 0.0,
+            takes: 0.05,
+        };
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        block.set_node(V3s16 { x: 5, y: 5, z: 5 }, Node::new(CONTENT_UNKNOWN));
+        let block = ToClient::BlockData {
+            pos: V3s16 { x: 0, y: 0, z: 0 },
+            data: block.encode_network(),
+        };
+        viewer.hear(ToViewer::Message(block.encode().unwrap()));
+        let cracks = |viewer: &mut Viewer, painter: &mut Painter| {
+            viewer.draw_world(painter);
+            let (_, mesh) = viewer.moving.as_ref().unwrap();
+            let cracked = mesh
+                .textures
+                .iter()
+                .find(|t| t.name.starts_with("[fill:16x16"));
+            cracked.map(|t| t.name.len())
+        };
+        viewer.hear(ToViewer::Digging(Some(dig)));
+        let early = cracks(&mut viewer, &mut painter).expect("cracks");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(cracks(&mut viewer, &mut painter).unwrap() > early);
+        viewer.hear(ToViewer::Digging(None));
+        assert_eq!(cracks(&mut viewer, &mut painter), None);
         let (camera, _) = viewer.moving.as_ref().unwrap();
         assert_eq!((camera.pitch, camera.yaw), (10.0, 45.0));
         std::fs::remove_dir_all(folder).unwrap();

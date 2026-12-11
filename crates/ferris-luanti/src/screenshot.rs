@@ -44,6 +44,7 @@ use ferris_luanti_proto::content::{
 };
 use ferris_luanti_proto::hud::HUD_FLAG_WIELDITEM;
 use ferris_luanti_proto::map::MapBlock;
+use ferris_luanti_proto::nodebox;
 use ferris_luanti_proto::wire::{V3f, V3s16};
 use ferris_luanti_render::camera::Camera;
 use ferris_luanti_render::image::{Image, Rgba};
@@ -265,6 +266,8 @@ pub struct Shown {
     pub objects: HashMap<u16, (V3f, V3f)>,
     /// The boxes of what is pointed at, which are drawn around it.
     pub outline: Vec<Aabb>,
+    /// A node being dug, and how much of its dig is over, from 0 to 1.
+    pub crack: Option<(V3s16, f32)>,
 }
 
 /// What moves: the players, mobs and other objects, and where the player's
@@ -302,6 +305,33 @@ pub fn moving<A: AuthProvider>(
             cache,
         )
     });
+    if let Some((at, done)) = shown.crack
+        && let Some(node) = session.world().node(at)
+        && let Some(features) = definition(node.content)
+    {
+        let middle = V3f {
+            x: f32::from(at.x),
+            y: f32::from(at.y),
+            z: f32::from(at.z),
+        };
+        // a node connected to its neighbors cracks without its arms
+        let boxes: Vec<_> = nodebox::boxes(&features.selection_box, &features, node, 0)
+            .into_iter()
+            .map(|b| Aabb {
+                min: V3f {
+                    x: b.min.x + middle.x,
+                    y: b.min.y + middle.y,
+                    z: b.min.z + middle.z,
+                },
+                max: V3f {
+                    x: b.max.x + middle.x,
+                    y: b.max.y + middle.y,
+                    z: b.max.z + middle.z,
+                },
+            })
+            .collect();
+        scene::crack(&mut mesh, middle, &boxes, done, media);
+    }
     scene::outline(&mut mesh, &shown.outline, camera.position);
     Ok((mesh, camera))
 }

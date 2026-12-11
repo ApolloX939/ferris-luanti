@@ -211,7 +211,7 @@ impl<A: AuthProvider> Grip for Session<A> {
     }
 
     fn digging(&self) -> Option<V3s16> {
-        Session::digging(self)
+        Session::digging(self).map(|dig| dig.pos)
     }
 
     fn interact(&mut self, action: InteractAction, thing: PointedThing) {
