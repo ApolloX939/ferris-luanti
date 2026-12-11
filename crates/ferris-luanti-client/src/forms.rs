@@ -3,14 +3,26 @@
 
 use std::sync::Arc;
 
-use ferris_luanti::proto::formspec::{Formspec, ListLocation};
-use ferris_luanti::proto::inventory::InventoryList;
+use ferris_luanti::proto::formspec::{Element, Formspec, ListLocation};
+use ferris_luanti::proto::inventory::{InventoryList, InventoryLocation, ItemStack};
 use ferris_luanti::proto::wire::V3s16;
 use ferris_luanti::session::{AuthProvider, Session};
 use ferris_luanti::viewer::link::Menu;
 use ferris_luanti_render::form::{self, Drawn};
 use ferris_luanti_render::hud::Resources;
 use ferris_luanti_render::scene::Item;
+
+use crate::items::{Held, Ring, Spot};
+
+/// A form drawn, and what there is to click in it.
+#[derive(Debug)]
+pub(crate) struct Laid {
+    pub(crate) drawn: Drawn,
+    /// Each slot that shows, where it is in the picture and which it is.
+    pub(crate) spots: Vec<([i32; 4], Spot)>,
+    /// The lists a shift-click sends items round.
+    pub(crate) ring: Ring,
+}
 
 /// The most pixels a slot has across, at a scale of 1: about what Luanti
 /// gives one on a screen of 96 dots to the inch.
@@ -29,14 +41,15 @@ pub(crate) fn inventory<A: AuthProvider>(
     media: &mut Media<'_>,
     width: u32,
     scale: f32,
-) -> Option<Drawn> {
+    held: Option<&Held>,
+) -> Option<Laid> {
     let text = session
         .inventory_formspec()
         .filter(|text| !text.is_empty())?;
     let spec = Formspec::parse_with_prepend(text, session.formspec_prepend());
     // on this screen, what a form calls its own is the player's
     let room = [width as f32, f32::INFINITY];
-    draw(session, media, &spec, None, room, scale)
+    draw(session, media, &spec, None, room, scale, held)
 }
 
 /// The lists an ender or void chest keeps a player's things in, and how many
@@ -81,7 +94,8 @@ pub(crate) fn armor<A: AuthProvider>(
     media: &mut Media<'_>,
     width: u32,
     scale: f32,
-) -> Option<Drawn> {
+    held: Option<&Held>,
+) -> Option<Laid> {
     // where the slots are, in the form beside the model
     let slots = match worn(session)? {
         Armor::Detached(name, list) => {
@@ -110,7 +124,8 @@ pub(crate) fn armor<A: AuthProvider>(
     // 5.25 high holds four slots under one another
     let text = format!("formspec_version[4]size[5.5,5.25]{model}{slots}");
     let room = [width as f32, f32::INFINITY];
-    draw(session, media, &Formspec::parse(&text), None, room, scale)
+    let spec = Formspec::parse(&text);
+    draw(session, media, &spec, None, room, scale, held)
 }
 
 /// What is in the ender or void chest.
@@ -119,7 +134,8 @@ pub(crate) fn ender<A: AuthProvider>(
     media: &mut Media<'_>,
     width: u32,
     scale: f32,
-) -> Option<Drawn> {
+    held: Option<&Held>,
+) -> Option<Laid> {
     let (name, across, list) = CHESTS
         .iter()
         .find_map(|&(name, across)| Some((name, across, session.inventory().list(name)?)))?;
@@ -133,7 +149,8 @@ pub(crate) fn ender<A: AuthProvider>(
         escaped(name),
     );
     let room = [width as f32, f32::INFINITY];
-    draw(session, media, &Formspec::parse(&text), None, room, scale)
+    let spec = Formspec::parse(&text);
+    draw(session, media, &spec, None, room, scale, held)
 }
 
 /// `text` as it is written inside a formspec.
@@ -156,19 +173,28 @@ pub(crate) fn popup<A: AuthProvider>(
     menu: &Menu,
     size: [u32; 2],
     scale: f32,
-) -> Option<Drawn> {
+    held: Option<&Held>,
+) -> Option<Laid> {
     let room = size.map(|side| side as f32 * OF_THE_VIEW);
     match menu {
         Menu::Server { formspec, .. } => {
             let spec = Formspec::parse_with_prepend(formspec, session.formspec_prepend());
-            draw(session, media, &spec, None, room, scale)
+            draw(session, media, &spec, None, room, scale, held)
         }
         &Menu::Node {
             position: [x, y, z],
         } => {
             let pos = V3s16 { x, y, z };
             let form = session.node_formspec(pos)?;
-            draw(session, media, form.formspec(), Some(pos), room, scale)
+            draw(
+                session,
+                media,
+                form.formspec(),
+                Some(pos),
+                room,
+                scale,
+                held,
+            )
         }
     }
 }
@@ -182,7 +208,8 @@ fn draw<A: AuthProvider>(
     node: Option<V3s16>,
     [width, height]: [f32; 2],
     scale: f32,
-) -> Option<Drawn> {
+    held: Option<&Held>,
+) -> Option<Laid> {
     let units = form::size(spec)?;
     // whole pixels, so that the slots are all alike
     let slot = (width / units.w)
@@ -200,23 +227,132 @@ fn draw<A: AuthProvider>(
             node,
         })
     };
+    // what is on the pointer does not show in its slot
+    let lessened = held.and_then(|held| {
+        let list = session
+            .inventory_at(&held.spot.location)?
+            .list(&held.spot.list)?;
+        let mut stacks = list.items.clone();
+        let stack = stacks.get_mut(usize::try_from(held.spot.index).ok()?)?;
+        stack.count = stack.count.saturating_sub(held.amount);
+        if stack.count == 0 {
+            *stack = ItemStack::empty();
+        }
+        Some((&held.spot, stacks))
+    });
     let lists = |location: &ListLocation, name: &str| {
-        let inventory = match location {
-            ListLocation::Context => match node {
-                Some(pos) => &session.world().metadata(pos)?.inventory,
-                None => session.inventory(),
-            },
-            ListLocation::Inventory(location) => session.inventory_at(location)?,
-        };
+        let location = named(location, node);
+        if let Some((spot, stacks)) = &lessened
+            && spot.location == location
+            && spot.list == name
+        {
+            return Some(stacks.as_slice());
+        }
+        let inventory = session.inventory_at(&location)?;
         inventory.list(name).map(|list| list.items.as_slice())
     };
-    form::draw(
+    let drawn = form::draw(
         spec,
         slot as u32,
         &lists,
         &mut Resources {
             definition: &mut definition,
             items: &mut items,
+            media,
+        },
+    )?;
+    let spots = drawn
+        .slots
+        .iter()
+        .filter_map(|slot| {
+            let spot = Spot {
+                location: named(&slot.location, node),
+                list: slot.list.clone(),
+                index: u32::try_from(slot.index).ok()?,
+            };
+            Some((slot.area, spot))
+        })
+        .collect();
+    let mut ring = Ring::default();
+    ringed(&spec.elements, node, &mut Vec::new(), &mut ring);
+    Some(Laid { drawn, spots, ring })
+}
+
+/// The inventory a form means: what it calls its own is its node's, or the
+/// player's without one.
+fn named(location: &ListLocation, node: Option<V3s16>) -> InventoryLocation {
+    match location {
+        ListLocation::Context => node.map_or(
+            InventoryLocation::CurrentPlayer,
+            InventoryLocation::NodeMeta,
+        ),
+        ListLocation::Inventory(location) => location.clone(),
+    }
+}
+
+/// Adds the lists `listring[]` names to `ring`; one that names none means the
+/// last two lists before it (`parseListRing`).
+fn ringed(
+    elements: &[Element],
+    node: Option<V3s16>,
+    lists: &mut Vec<(InventoryLocation, String)>,
+    ring: &mut Ring,
+) {
+    for element in elements {
+        match element {
+            Element::List { location, name, .. } => {
+                lists.push((named(location, node), name.clone()));
+            }
+            Element::ListRing(Some((location, name))) => {
+                ring.0.push((named(location, node), name.clone()));
+            }
+            Element::ListRing(None) => {
+                if let [.., one, other] = lists.as_slice() {
+                    ring.0.extend([one.clone(), other.clone()]);
+                }
+            }
+            Element::Container { elements, .. } | Element::ScrollContainer { elements, .. } => {
+                ringed(elements, node, lists, ring);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The items on the pointer, as a slot of their own with nothing behind.
+pub(crate) fn cursor<A: AuthProvider>(
+    session: &Session<A>,
+    media: &mut Media<'_>,
+    held: &Held,
+    side: u32,
+) -> Option<Drawn> {
+    let mut stack = session
+        .inventory_at(&held.spot.location)?
+        .list(&held.spot.list)?
+        .items
+        .get(usize::try_from(held.spot.index).ok()?)?
+        .clone();
+    stack.count = held.amount;
+    let stacks = [stack];
+    let spec = Formspec::parse(
+        "formspec_version[4]size[1,1]bgcolor[#00000000]\
+         listcolors[#00000000;#00000000]list[current_player;held;0,0;1,1;]",
+    );
+    let (nodes, item_defs) = (session.node_defs()?, session.item_defs()?);
+    form::draw(
+        &spec,
+        side,
+        &|_, _| Some(stacks.as_slice()),
+        &mut Resources {
+            definition: &mut |content| nodes.get(content).ok().flatten().map(Arc::new),
+            items: &mut |name| {
+                let definition = item_defs.get(name).ok().flatten()?;
+                let node = nodes.id_of(&definition.name);
+                Some(Item {
+                    definition: Arc::new(definition),
+                    node,
+                })
+            },
             media,
         },
     )

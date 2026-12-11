@@ -218,6 +218,8 @@ The view moves every frame, not only when the world is built again: the bot, its
 - Aiming, digging and placing work as in Luanti: the mouse buttons, wheel and number keys; an outline around what is aimed at, and the game's cracks on a node being dug. Players, mobs and dropped items can be punched and right-clicked as well as nodes
 - Done: asking what the bot points at (`Session::pointed`, or `pointed_toward` for another look), by Luanti's rules. Not yet in Python and Go
 - Done: the mouse buttons, wheel and number keys, and the outline around what the bot points at, and cracks on a node being dug, the game's own if it sends the picture
+- Forms and inventory work as in Luanti: all its mouse handling of items, crafting included, and every part of a form that takes input. While steering, I frees the mouse and shows the Inv tab, and I or Esc goes back
+- Done: moving, dropping and crafting items, and closing a form with Esc. Not yet the other parts of forms (buttons, fields and the like); the split of a left drag shows only once the server answers
 
 ### 14. First release
 

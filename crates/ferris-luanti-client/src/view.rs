@@ -9,6 +9,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::forms::Laid;
+use crate::items::Held;
 use eframe::egui::Context;
 use ferris_luanti::proto::message::ToClient;
 use ferris_luanti::proto::wire::V3f;
@@ -78,6 +80,8 @@ pub(crate) struct Wanted {
     pub(crate) side_width: u32,
     /// How many pixels a point of the window is.
     pub(crate) scale: f32,
+    /// The items on the pointer.
+    pub(crate) held: Option<Held>,
 }
 
 /// A scene, and what its textures are made from.
@@ -93,9 +97,11 @@ pub(crate) struct Built {
     /// once the window's size is known.
     pub(crate) screen: Option<Image>,
     /// The picture of a tab, if one was wanted and there is one.
-    pub(crate) side: Option<(Tab, Option<Drawn>)>,
+    pub(crate) side: Option<(Tab, Option<Laid>)>,
     /// The form over the view, if the bot has one open.
-    pub(crate) popup: Option<Drawn>,
+    pub(crate) popup: Option<Laid>,
+    /// The picture of the items on the pointer.
+    pub(crate) cursor: Option<Drawn>,
 }
 
 /// The thread that builds the scenes of one copy. Dropping it ends it.
@@ -235,10 +241,11 @@ fn build(
             .map(|wanted| {
                 let (width, scale) = (wanted.side_width, wanted.scale);
                 let session = copy.session();
+                let held = wanted.held.as_ref();
                 let drawn = match wanted.tab {
-                    Tab::Inventory => forms::inventory(session, &mut media, width, scale),
-                    Tab::Armor => forms::armor(session, &mut media, width, scale),
-                    Tab::Ender => forms::ender(session, &mut media, width, scale),
+                    Tab::Inventory => forms::inventory(session, &mut media, width, scale, held),
+                    Tab::Armor => forms::armor(session, &mut media, width, scale, held),
+                    Tab::Ender => forms::ender(session, &mut media, width, scale, held),
                     Tab::Options => None,
                 };
                 (wanted.tab, drawn)
@@ -247,8 +254,14 @@ fn build(
             .as_ref()
             .zip(menu.as_ref())
             .and_then(|(wanted, menu)| {
-                forms::popup(copy.session(), &mut media, menu, wanted.size, wanted.scale)
+                let held = wanted.held.as_ref();
+                let (size, scale) = (wanted.size, wanted.scale);
+                forms::popup(copy.session(), &mut media, menu, size, scale, held)
             });
+        let cursor = wanted.as_ref().and_then(|wanted| {
+            let side = (40.0 * wanted.scale) as u32;
+            forms::cursor(copy.session(), &mut media, wanted.held.as_ref()?, side)
+        });
         last = Some(Instant::now());
         let built = Built {
             scene,
@@ -258,6 +271,7 @@ fn build(
             screen,
             side,
             popup,
+            cursor,
         };
         if to.send(built).is_err() {
             return;

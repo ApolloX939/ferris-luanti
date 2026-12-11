@@ -7,6 +7,8 @@
 
 mod forms;
 pub mod gpu;
+mod handling;
+mod items;
 mod link;
 mod media;
 mod motion;
@@ -39,6 +41,7 @@ use ferris_luanti_render::form::{Drawn, Tip};
 use ferris_luanti_render::image::Image;
 use ferris_luanti_render::scene::Mesh;
 
+use forms::Laid;
 use gpu::Painter;
 use link::{Heard, Link};
 use media::Pictures;
@@ -55,6 +58,10 @@ struct FormPicture {
     tips: Vec<Tip>,
     /// The color the form has around it.
     behind: Option<[u8; 4]>,
+    /// Its slots, the lists a shift-click goes round, and its window.
+    spots: Vec<([i32; 4], items::Spot)>,
+    ring: items::Ring,
+    window: [i32; 4],
 }
 
 /// What a bot says of the server it is on.
@@ -179,6 +186,19 @@ struct Cracking {
 /// The viewer's window.
 pub struct Viewer {
     cracking: Option<Cracking>,
+    /// The items on the pointer, and their picture.
+    hand: items::Hand,
+    held_picture: Option<egui::TextureHandle>,
+    /// The slot the pointer was last on.
+    entered: Option<items::Spot>,
+    /// Where the pictures of the forms were last shown.
+    popup_area: Option<egui::Rect>,
+    side_area: Option<egui::Rect>,
+    /// Whether I opened the inventory, or a form the mouse, while steering.
+    to_inventory: bool,
+    form_took: bool,
+    /// Whether this frame's clicks were a form's.
+    handled: bool,
     /// What is shown.
     pub watched: Watched,
     /// The bot's address, as in the form.
@@ -237,7 +257,7 @@ pub struct Viewer {
     pictured: Tab,
     /// A drawing of it that is not in the window yet; `Some(None)` if there
     /// is none to show.
-    new_side: Option<Option<Drawn>>,
+    new_side: Option<Option<Laid>>,
     /// How wide it may be, in pixels; 0 while the tab has no picture.
     side_width: u32,
     /// The form the bot has open.
@@ -245,7 +265,8 @@ pub struct Viewer {
     /// Its picture, over the view.
     popup: Option<FormPicture>,
     /// A drawing of it that is not in the window yet.
-    new_popup: Option<Option<Drawn>>,
+    new_popup: Option<Option<Laid>>,
+    new_held: Option<Option<Drawn>>,
     /// Whether the person watching has put it away.
     popup_hidden: bool,
     /// A drawing of the player's screen that has not been taken.
@@ -296,6 +317,14 @@ impl Default for Viewer {
             #[cfg(test)]
             asked: Vec::new(),
             cracking: None,
+            hand: items::Hand::default(),
+            held_picture: None,
+            entered: None,
+            popup_area: None,
+            side_area: None,
+            to_inventory: false,
+            form_took: false,
+            handled: false,
             pilot: Pilot::default(),
             line: String::new(),
             say_now: false,
@@ -324,6 +353,7 @@ impl Default for Viewer {
             menu: None,
             popup: None,
             new_popup: None,
+            new_held: None,
             popup_hidden: false,
             builder: None,
             built: None,
@@ -632,6 +662,7 @@ impl Viewer {
             tab: self.tab,
             side_width: self.side_width,
             scale: self.scale,
+            held: self.hand.held.clone(),
         };
         if let Some(builder) = &self.builder
             && self.told.as_ref() != Some(&wanted)
@@ -659,6 +690,7 @@ impl Viewer {
             if self.menu.is_some() {
                 self.new_popup = Some(built.popup.take());
             }
+            self.new_held = Some(built.cursor.take());
             // a file that was not there may be now
             let had = self.built.as_ref().map(|old| old.pictures.count());
             if had != Some(built.pictures.count()) {
@@ -668,6 +700,7 @@ impl Viewer {
             self.world = None;
             self.changed = true;
         }
+        self.look_at_held();
     }
 
     /// A new drawing of the player's screen, if there is one: see-through
@@ -821,7 +854,7 @@ impl Viewer {
     }
 
     /// The tab's picture, with what is under the pointer said.
-    fn show_side_picture(&self, ui: &mut Ui) {
+    fn show_side_picture(&mut self, ui: &mut Ui) {
         let Some(shown) = &self.side_picture else {
             return;
         };
@@ -837,6 +870,7 @@ impl Viewer {
                 ui.painter().rect_filled(area, 0.0, color);
             }
             shown.show(ui, response, area, name);
+            self.side_area = Some(area);
         });
     }
 
@@ -854,6 +888,7 @@ impl Viewer {
             let area = egui::Rect::from_center_size(view.center(), size);
             let response = ui.interact(area, ui.id().with("popup"), egui::Sense::hover());
             popup.show(ui, response, area, "Open form");
+            self.popup_area = Some(area);
         }
         let label = if self.popup_hidden {
             "Show form"
@@ -875,7 +910,11 @@ impl Viewer {
         if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::C)) {
             self.switch_view();
         }
+        self.handle_forms(ui);
         self.steer(ui);
+        // set again by what shows a form this frame
+        self.popup_area = None;
+        self.side_area = None;
         if self.side_open {
             let width = ui.available_width() * 0.36;
             Panel::right("side")
@@ -910,7 +949,8 @@ impl Viewer {
             // under all else, so that what lies over it is clicked first
             let view = ui.interact(area, ui.id().with("view"), egui::Sense::click());
             let free = self.watched.control == Control::Yours && self.pilot.look.is_none();
-            if free && view.clicked() {
+            let free = free && !self.form_open() && !self.handled;
+            if free && view.clicked() && self.hand.held.is_none() {
                 self.capture(ui.ctx());
             }
             self.scale = scale;
@@ -936,6 +976,7 @@ impl Viewer {
             ui.allocate_space(ui.available_size());
             self.show_popup(ui, area);
         });
+        self.show_held(ui);
         self.save_options();
     }
 
@@ -1070,6 +1111,8 @@ impl Viewer {
 
     /// Takes the mouse and the keys to steer the bot with.
     fn capture(&mut self, ctx: &egui::Context) {
+        self.to_inventory = false;
+        self.hand.clear();
         let player = self.copy.as_ref().map(|copy| copy.session().player());
         self.pilot.look = Some(player.map_or((0.0, 0.0), |p| (p.pitch(), p.yaw())));
         // Windows cannot lock the pointer, so it is kept in the window and
@@ -1304,6 +1347,7 @@ impl Viewer {
     }
 
     fn side(&mut self, ui: &mut Ui) {
+        update_held(ui.ctx(), &mut self.held_picture, self.new_held.take());
         update_picture(
             ui.ctx(),
             "side",
@@ -1398,18 +1442,36 @@ impl Arguments {
     }
 }
 
-/// Puts a new drawing, if there is one, where `shown` is; `Some(None)` takes
-/// it down.
-fn update_picture(
+/// Takes in a new picture of what is on the pointer, as [`update_picture`]
+/// does a form's.
+fn update_held(
     ctx: &egui::Context,
-    name: &str,
-    shown: &mut Option<FormPicture>,
+    shown: &mut Option<egui::TextureHandle>,
     new: Option<Option<Drawn>>,
 ) {
     let Some(drawn) = new else {
         return;
     };
     *shown = drawn.map(|drawn| {
+        let image = &drawn.image;
+        let size = [image.width() as usize, image.height() as usize];
+        let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
+        ctx.load_texture("held", colors, egui::TextureOptions::NEAREST)
+    });
+}
+
+/// Puts a new drawing, if there is one, where `shown` is; `Some(None)` takes
+/// it down.
+fn update_picture(
+    ctx: &egui::Context,
+    name: &str,
+    shown: &mut Option<FormPicture>,
+    new: Option<Option<Laid>>,
+) {
+    let Some(laid) = new else {
+        return;
+    };
+    *shown = laid.map(|Laid { drawn, spots, ring }| {
         let image = &drawn.image;
         let size = [image.width() as usize, image.height() as usize];
         let colors = egui::ColorImage::from_rgba_unmultiplied(size, image.bytes());
@@ -1425,6 +1487,9 @@ fn update_picture(
             picture,
             tips: drawn.tips,
             behind: drawn.behind,
+            spots,
+            ring,
+            window: drawn.window,
         }
     });
     ctx.request_repaint();
@@ -1504,6 +1569,7 @@ mod tests {
     use ferris_luanti::media_cache::sha1_of;
     use ferris_luanti::media_cache::{DirMediaCache, MediaCache};
     use ferris_luanti::proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+    use ferris_luanti::proto::inventory::{InventoryAction, InventoryLocation};
     use ferris_luanti::proto::map::{MapBlock, Node};
     use ferris_luanti::proto::message::ToClient;
     use ferris_luanti::proto::message::{AddedObject, ObjectMessage};
@@ -2472,6 +2538,64 @@ mod tests {
         let shown = harness.state().side_picture.as_ref().unwrap();
         assert!(shown.tips[0].text.contains("mod:pearl"));
         assert!(harness.query_by_label("Ender chest").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The middle of a slot of the tab's picture, in the window.
+    fn slot_at(harness: &Harness<'_, Viewer>, index: u32) -> egui::Pos2 {
+        let viewer = harness.state();
+        let shown = viewer.side_picture.as_ref().unwrap();
+        let spot = shown.spots.iter().find(|(_, spot)| spot.index == index);
+        let [left, top, right, bottom] = spot.unwrap().0;
+        let middle = egui::vec2((left + right) as f32, (top + bottom) as f32) / 2.0;
+        viewer.side_area.unwrap().min + middle / harness.ctx.pixels_per_point()
+    }
+
+    fn click_at(harness: &mut Harness<'_, Viewer>, at: egui::Pos2) {
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        harness.step();
+    }
+
+    #[test]
+    fn items_are_moved_by_clicking_slots_once_i_opens_the_inventory() {
+        let folder = folder("moving");
+        let mut viewer = placed(&folder);
+        viewer.hear(holds(list("main", &["mod:thing 5", ""])));
+        let screen = ToClient::InventoryFormspec(
+            "formspec_version[4]size[4,2]list[current_player;main;0.5,0.5;2,1;]".into(),
+        );
+        viewer.hear(ToViewer::Message(screen.encode().unwrap()));
+        viewer.hear(ToViewer::Control(Control::Yours));
+        let mut harness = window(viewer);
+        harness.state_mut().pilot.look = Some((0.0, 0.0));
+        press(&mut harness, egui::Key::I);
+        assert_eq!(harness.state().pilot.look, None);
+        wait_until(&mut harness, |viewer| {
+            viewer.side_picture.is_some() && viewer.side_area.is_some()
+        });
+        harness.state_mut().asked.clear();
+        let (first, second) = (slot_at(&harness, 0), slot_at(&harness, 1));
+        click_at(&mut harness, first);
+        assert!(harness.state().hand.held.is_some());
+        assert_eq!(asked(&mut harness), []);
+        click_at(&mut harness, second);
+        let moved = InventoryAction::Move {
+            count: 5,
+            from: InventoryLocation::CurrentPlayer,
+            from_list: "main".into(),
+            from_index: 0,
+            to: InventoryLocation::CurrentPlayer,
+            to_list: "main".into(),
+            to_index: 1,
+        };
+        assert_eq!(asked(&mut harness), [ToBot::Inventory(moved)]);
+        // and I goes back to steering
+        press(&mut harness, egui::Key::I);
+        assert!(harness.state().pilot.look.is_some());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
