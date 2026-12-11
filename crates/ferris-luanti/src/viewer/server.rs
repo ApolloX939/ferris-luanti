@@ -805,6 +805,7 @@ impl<A: AuthProvider> Watcher<A> for Watch {
                 buttons: hub.wishes.buttons,
                 wield: hub.wishes.wield.take(),
                 deeds: std::mem::take(&mut hub.wishes.deeds),
+                controlled: hub.rule.holder.is_some(),
             };
             let buttons = &mut hub.wishes.buttons;
             (buttons.dig_pressed, buttons.place_pressed) = (false, false);

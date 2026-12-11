@@ -31,6 +31,8 @@ pub(super) struct Wishes {
     pub(super) wield: Option<u16>,
     /// What it has done with items and forms, in order.
     pub(super) deeds: VecDeque<Deed>,
+    /// Whether a viewer has control.
+    pub(super) controlled: bool,
 }
 
 /// Something done with items or a form.
@@ -46,6 +48,8 @@ pub(super) trait Body {
     fn yaw(&self) -> f32;
     /// Whether it stands, or hangs still if it is `flying`.
     fn at_rest(&self, flying: bool) -> bool;
+    /// Whether a step of walking with `input` would take it lower.
+    fn would_fall(&mut self, input: WalkInput) -> bool;
     fn look(&mut self, pitch: f32, yaw: f32);
     fn walk(&mut self, input: WalkInput, dt: f32);
     fn say(&mut self, line: &str, now: Duration);
@@ -65,6 +69,10 @@ impl<A: AuthProvider> Body for Session<A> {
         let speed = self.player().speed();
         let still = [speed.x, speed.y, speed.z].iter().all(|v| v.abs() < 0.01);
         still && (flying || self.player().on_ground())
+    }
+
+    fn would_fall(&mut self, input: WalkInput) -> bool {
+        Session::would_fall(self, input)
     }
 
     fn look(&mut self, pitch: f32, yaw: f32) {
@@ -109,6 +117,8 @@ pub(super) struct Drive {
     moves: Moves,
     /// Where the last step left the player.
     left_at: Option<V3f>,
+    /// Where the player was the last time it was looked at.
+    seen_at: Option<V3f>,
 }
 
 impl Drive {
@@ -144,6 +154,18 @@ impl Drive {
             self.next = Some(now);
             self.left_at = body.position();
         }
+        // what it stands on may have been dug away. One that something else
+        // is moving is left to it
+        let here = body.position();
+        let still = std::mem::replace(&mut self.seen_at, here) == here;
+        if self.next.is_none()
+            && wishes.controlled
+            && still
+            && body.would_fall(input(moves, body.yaw()))
+        {
+            self.next = Some(now);
+            self.left_at = here;
+        }
         let due = self.next?;
         // with no key held it only comes to rest, unless something else is
         // moving the player, which is then left to it
@@ -156,6 +178,7 @@ impl Drive {
         }
         body.walk(input(moves, body.yaw()), STEP.as_secs_f32());
         self.left_at = body.position();
+        self.seen_at = self.left_at;
         // a late step is not made up for with a burst of them
         self.next = (held || !body.at_rest(moves.fly)).then(|| (due + STEP).max(now));
         self.next
@@ -189,6 +212,8 @@ mod tests {
         yaw: f32,
         /// Steps before it is at rest.
         settles_in: u32,
+        /// Whether nothing holds it up.
+        unsupported: bool,
         steps: Vec<WalkInput>,
         said: Vec<String>,
         done: Vec<Deed>,
@@ -205,6 +230,10 @@ mod tests {
 
         fn at_rest(&self, _: bool) -> bool {
             self.settles_in == 0
+        }
+
+        fn would_fall(&mut self, input: WalkInput) -> bool {
+            self.unsupported && !input.free_move
         }
 
         fn look(&mut self, _: f32, yaw: f32) {
@@ -281,6 +310,36 @@ mod tests {
         bot.at.x += 1.0;
         assert_eq!(drive.act(&mut bot, &mut Wishes::default(), ms(110)), None);
         assert_eq!(bot.steps.len(), 2);
+    }
+
+    #[test]
+    fn one_left_with_nothing_under_it_falls_if_the_viewer_has_control() {
+        let (mut bot, mut drive) = (Puppet::default(), Drive::default());
+        let mut idle = Wishes {
+            controlled: true,
+            ..Wishes::default()
+        };
+        drive.act(&mut bot, &mut idle, ms(0));
+        // what it stood on is dug away
+        (bot.unsupported, bot.settles_in) = (true, 2);
+        assert_eq!(drive.act(&mut bot, &mut idle, ms(500)), Some(ms(590)));
+        assert_eq!(drive.act(&mut bot, &mut idle, ms(590)), None);
+        assert_eq!(bot.steps.len(), 2);
+    }
+
+    #[test]
+    fn it_hangs_while_flying_or_while_the_program_has_it() {
+        let (mut bot, mut drive) = (Puppet::default(), Drive::default());
+        bot.unsupported = true;
+        let mut program = Wishes::default();
+        drive.act(&mut bot, &mut program, ms(0));
+        drive.act(&mut bot, &mut program, ms(500));
+        let mut flying = Wishes::default();
+        (flying.controlled, flying.moves.fly) = (true, true);
+        drive.act(&mut bot, &mut flying, ms(600));
+        let steps = bot.steps.len();
+        drive.act(&mut bot, &mut flying, ms(900));
+        assert_eq!(bot.steps.len(), steps);
     }
 
     #[test]

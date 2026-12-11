@@ -2400,23 +2400,7 @@ impl<A: AuthProvider> Session<A> {
         };
         let params = self.physics_params();
         self.noclip = input.noclip && params.noclip_allowed;
-        let mut body = Body {
-            position,
-            velocity: self.player.speed(),
-            on_ground: self.player.on_ground(),
-            state: self.walk_state,
-        };
-        let objects = self.nearby_object_boxes(position);
-        {
-            let mut solids = MapSolids {
-                world: &self.world,
-                remembered: None,
-                defs: self.content.node_defs.as_ref(),
-                cache: &mut self.collision_cache,
-                objects,
-            };
-            physics::step(&mut body, input, &params, dt, &mut solids);
-        }
+        let body = self.stepped(position, input, &params, dt);
         self.walk_state = body.state;
         if let Some(impact) = body.state.impact {
             self.hurt_by_fall(impact);
@@ -2426,6 +2410,42 @@ impl<A: AuthProvider> Session<A> {
         self.player.set_on_ground(body.on_ground);
         self.position_changed();
         Ok(())
+    }
+
+    /// The body a step of walking from `position` leaves.
+    fn stepped(&mut self, position: V3f, input: WalkInput, params: &Params, dt: f32) -> Body {
+        let mut body = Body {
+            position,
+            velocity: self.player.speed(),
+            on_ground: self.player.on_ground(),
+            state: self.walk_state,
+        };
+        let objects = self.nearby_object_boxes(position);
+        let mut solids = MapSolids {
+            world: &self.world,
+            remembered: None,
+            defs: self.content.node_defs.as_ref(),
+            cache: &mut self.collision_cache,
+            objects,
+        };
+        physics::step(&mut body, input, params, dt, &mut solids);
+        body
+    }
+
+    /// Whether a step of walking with `input` would take the player lower:
+    /// what held it up may have been dug away. Nothing is moved or sent.
+    pub fn would_fall(&mut self, input: WalkInput) -> bool {
+        // long enough to drop by what can be told apart
+        const STEP: f32 = 0.09;
+        if self.state != State::Ready || self.carried_position().is_some() {
+            return false;
+        }
+        let Some(position) = self.player.position() else {
+            return false;
+        };
+        let params = self.physics_params();
+        let body = self.stepped(position, input, &params, STEP);
+        body.position.y < position.y - 0.001
     }
 
     /// Tells the server of the health a landing took, as Luanti's client
@@ -7189,6 +7209,30 @@ Item a:b",
         // and the new position is what the server hears
         s.handle_timeout(secs(100));
         assert!(!drain(&mut s).is_empty());
+    }
+
+    #[test]
+    fn one_whose_footing_is_gone_would_fall() {
+        let mut s = ready();
+        feed(&mut s, &room());
+        feed(&mut s, &move_player(30.0, 120.0, 30.0));
+        for _ in 0..40 {
+            s.walk(WalkInput::default(), 0.1).unwrap();
+        }
+        let at = s.player().position().unwrap();
+        assert!(!s.would_fall(WalkInput::default()));
+        // dig out the floor under all of the body
+        for x in 2..5 {
+            for z in 2..5 {
+                for y in 0..=7 {
+                    let removed = ToClient::RemoveNode { pos: v(x, y, z) };
+                    feed(&mut s, &removed.encode().unwrap());
+                }
+            }
+        }
+        assert!(s.would_fall(WalkInput::default()));
+        // only asked, not done
+        assert_eq!(s.player().position(), Some(at));
     }
 
     #[test]
