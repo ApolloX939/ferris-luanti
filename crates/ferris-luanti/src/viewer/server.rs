@@ -14,7 +14,7 @@ use ferris_luanti_session::client::{Client, Notify, Watcher};
 use ferris_luanti_session::media_cache::MediaCache;
 use ferris_luanti_session::session::{AuthProvider, Event, Session, ShownForm, State};
 
-use super::drive::{Drive, STEP, Wishes};
+use super::drive::{Deed, Drive, STEP, Wishes};
 use super::hands::Hands;
 use super::link::{Control, Dig, Hello, Menu, Status, ToBot, ToViewer, VERSION};
 use super::seal::{self, SealedRead, SealedWrite};
@@ -152,6 +152,10 @@ impl Hub {
 
 /// How many lines of chat may wait to be said.
 const LINES: usize = 8;
+
+/// The most moves and answers kept for the bot to get to, more than a drag
+/// over a whole inventory makes.
+const DEEDS: usize = 256;
 
 /// Who may control the bot, and who does.
 #[derive(Debug, Clone, Copy, Default)]
@@ -436,6 +440,12 @@ fn listen_to(
                     ToBot::Wield(slot) => {
                         wish(&shared, number, |wishes| wishes.wield = Some(slot));
                     }
+                    ToBot::Inventory(action) => wish(&shared, number, |wishes| {
+                        queue(wishes, Deed::Inventory(action));
+                    }),
+                    ToBot::Answer { form, fields } => wish(&shared, number, |wishes| {
+                        queue(wishes, Deed::Answer { form, fields });
+                    }),
                     ToBot::Chat(line) => wish(&shared, number, |wishes| {
                         if wishes.chat.len() < LINES {
                             wishes.chat.push_back(line);
@@ -469,6 +479,13 @@ fn ask_control(shared: &Shared, number: u64, take: bool) {
     drop(hub);
     // the keys may have been let go
     shared.wake.notify_one();
+}
+
+/// Puts by what is to be done with items or a form, up to a limit.
+fn queue(wishes: &mut Wishes, deed: Deed) {
+    if wishes.deeds.len() < DEEDS {
+        wishes.deeds.push_back(deed);
+    }
 }
 
 /// Takes note of what the viewer asks of the bot, if it has control.
@@ -787,6 +804,7 @@ impl<A: AuthProvider> Watcher<A> for Watch {
                 chat: std::mem::take(&mut hub.wishes.chat),
                 buttons: hub.wishes.buttons,
                 wield: hub.wishes.wield.take(),
+                deeds: std::mem::take(&mut hub.wishes.deeds),
             };
             let buttons = &mut hub.wishes.buttons;
             (buttons.dig_pressed, buttons.place_pressed) = (false, false);

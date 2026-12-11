@@ -6,6 +6,8 @@
 
 use std::io::{self, Read, Write};
 
+use ferris_luanti_proto::formspec::Submission;
+use ferris_luanti_proto::inventory::InventoryAction;
 use serde::{Deserialize, Serialize};
 
 /// The version of this link. Both ends must have the same one.
@@ -218,6 +220,24 @@ pub enum ToBot {
     },
     /// Take what is in a hotbar slot in hand, counting from 0.
     Wield(u16),
+    /// Move, drop or craft items.
+    Inventory(InventoryAction),
+    /// Answer a form.
+    Answer {
+        /// Which form.
+        form: Answered,
+        /// What it holds.
+        fields: Submission,
+    },
+}
+
+/// The form an answer is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Answered {
+    /// One the server shows, by its name; the inventory screen's is empty.
+    Server(String),
+    /// A node's own, by where the node is.
+    Node([i16; 3]),
 }
 
 impl ToBot {

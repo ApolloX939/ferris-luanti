@@ -3,11 +3,13 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use ferris_luanti_proto::wire::V3f;
+use ferris_luanti_proto::formspec::Submission;
+use ferris_luanti_proto::inventory::InventoryAction;
+use ferris_luanti_proto::wire::{V3f, V3s16};
 use ferris_luanti_session::physics::WalkInput;
 
 use super::hands::Buttons;
-use super::link::Moves;
+use super::link::{Answered, Moves};
 use crate::session::{AuthProvider, Session};
 
 /// How often a step of walking is taken, as often as the server wants
@@ -27,6 +29,15 @@ pub(super) struct Wishes {
     pub(super) buttons: Buttons,
     /// The hotbar slot it last chose.
     pub(super) wield: Option<u16>,
+    /// What it has done with items and forms, in order.
+    pub(super) deeds: VecDeque<Deed>,
+}
+
+/// Something done with items or a form.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Deed {
+    Inventory(InventoryAction),
+    Answer { form: Answered, fields: Submission },
 }
 
 /// What of a player can be driven.
@@ -38,6 +49,7 @@ pub(super) trait Body {
     fn look(&mut self, pitch: f32, yaw: f32);
     fn walk(&mut self, input: WalkInput, dt: f32);
     fn say(&mut self, line: &str, now: Duration);
+    fn deed(&mut self, deed: Deed);
 }
 
 impl<A: AuthProvider> Body for Session<A> {
@@ -68,6 +80,24 @@ impl<A: AuthProvider> Body for Session<A> {
         // one that cannot be said, such as to a full queue, is let go
         let _ = self.send_chat(line, now);
     }
+
+    fn deed(&mut self, deed: Deed) {
+        // one the server cannot be sent is let go
+        let _ = match deed {
+            Deed::Inventory(action) => self.inventory_action(action),
+            Deed::Answer {
+                form: Answered::Server(formname),
+                fields,
+            } => self.send_form_fields(&formname, &fields),
+            Deed::Answer {
+                form: Answered::Node([x, y, z]),
+                fields,
+            } => {
+                // a node's own form has no name
+                self.send_node_fields(V3s16 { x, y, z }, "", &fields)
+            }
+        };
+    }
 }
 
 /// The walking under way.
@@ -91,6 +121,9 @@ impl Drive {
     ) -> Option<Duration> {
         if let Some((pitch, yaw)) = wishes.look.take() {
             body.look(pitch, yaw);
+        }
+        for deed in wishes.deeds.drain(..) {
+            body.deed(deed);
         }
         for line in wishes.chat.drain(..) {
             body.say(&line, now);
@@ -158,6 +191,7 @@ mod tests {
         settles_in: u32,
         steps: Vec<WalkInput>,
         said: Vec<String>,
+        done: Vec<Deed>,
     }
 
     impl Body for Puppet {
@@ -185,6 +219,10 @@ mod tests {
 
         fn say(&mut self, line: &str, _: Duration) {
             self.said.push(line.into());
+        }
+
+        fn deed(&mut self, deed: Deed) {
+            self.done.push(deed);
         }
     }
 
@@ -243,6 +281,26 @@ mod tests {
         bot.at.x += 1.0;
         assert_eq!(drive.act(&mut bot, &mut Wishes::default(), ms(110)), None);
         assert_eq!(bot.steps.len(), 2);
+    }
+
+    #[test]
+    fn what_is_done_with_items_and_forms_is_done_once_in_order() {
+        let (mut bot, mut drive) = (Puppet::default(), Drive::default());
+        let deeds = [
+            Deed::Inventory(InventoryAction::Craft {
+                count: 1,
+                craft_inv: ferris_luanti_proto::inventory::InventoryLocation::CurrentPlayer,
+            }),
+            Deed::Answer {
+                form: Answered::Server("sign".into()),
+                fields: Submission::default(),
+            },
+        ];
+        let mut wishes = Wishes::default();
+        wishes.deeds.extend(deeds.clone());
+        drive.act(&mut bot, &mut wishes, ms(0));
+        drive.act(&mut bot, &mut wishes, ms(1));
+        assert_eq!(bot.done, deeds);
     }
 
     #[test]
