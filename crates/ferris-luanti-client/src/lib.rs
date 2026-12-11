@@ -1542,6 +1542,7 @@ mod tests {
             pitch: 0.0,
             yaw: 0.0,
             wield_index: 0,
+            noclip: false,
         });
         viewer.hear(ToViewer::Status(Status::Playing));
         viewer.hear(ToViewer::Activity("Mining".into()));
@@ -1811,6 +1812,7 @@ mod tests {
             pitch: 0.0,
             yaw: 180.0,
             wield_index: 0,
+            noclip: false,
         });
         let mut turned = wait(&mut viewer);
         while viewer.in_motion {
@@ -1845,6 +1847,7 @@ mod tests {
             pitch: 0.0,
             yaw: 0.0,
             wield_index: 0,
+            noclip: false,
         });
         let update = ObjectCommand::UpdatePosition(PositionUpdate {
             position: V3f {

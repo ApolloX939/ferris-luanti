@@ -597,7 +597,16 @@ pub fn screen<A: AuthProvider>(
     if third {
         flags &= !HUD_FLAG_WIELDITEM;
     }
-    let tint = scene::view_tint(&blocks, camera.position, feet, &mut definition, light);
+    // as Luanti has it (`ClientMap::renderPostFx`)
+    let blinding = !third && !session.noclip();
+    let tint = scene::view_tint(
+        &blocks,
+        camera.position,
+        feet,
+        &mut definition,
+        light,
+        blinding,
+    );
     let held_light = scene::held_light(&blocks, feet, &mut definition, light);
     hud::draw(
         image,
@@ -763,6 +772,36 @@ mod tests {
         assert_eq!(whole.mesh.faces.len(), 12);
         assert_eq!(camera, whole.camera);
         assert_eq!(still.camera, whole.camera);
+    }
+
+    #[test]
+    fn inside_a_node_nothing_is_seen_without_noclip() {
+        let mut bot = bot();
+        // the eye in the node
+        let feet = V3f {
+            x: 5.0,
+            y: 3.4,
+            z: 5.0,
+        };
+        bot.place(feet, 0.0, 0.0, 0);
+        let middle = |bot: &Mirror, view| {
+            let media = &mut |_: &str| None;
+            let scene = scene(bot.session(), NOW, media, view, Light::Full).unwrap();
+            let how = Screen {
+                view,
+                light: Light::Full,
+                hud: false,
+                scale: 1.0,
+            };
+            let mut image = Image::new(9, 9, [0; 4]);
+            screen(&mut image, bot.session(), NOW, media, &scene.camera, &how).unwrap();
+            image.pixel(4, 4).unwrap()
+        };
+        assert_eq!(middle(&bot, View::FirstPerson), [0, 0, 0, 255]);
+        // as Luanti has it, only through one's own eyes
+        assert_eq!(middle(&bot, View::ThirdPerson), [0; 4]);
+        bot.set_noclip(true);
+        assert_eq!(middle(&bot, View::FirstPerson), [0; 4]);
     }
 
     #[test]

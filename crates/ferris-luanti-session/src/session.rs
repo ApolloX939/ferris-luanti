@@ -1035,6 +1035,7 @@ pub struct Session<A> {
     /// What the nodes' collision boxes are, by node (content id and `param2`).
     collision_cache: HashMap<(u16, u8), CachedNode>,
     /// What [`walk`](Session::walk) knows about the surroundings between calls.
+    noclip: bool,
     walk_state: physics::BodyState,
     /// The keys the player holds, which every report carries.
     held: Keys,
@@ -1131,6 +1132,7 @@ impl<A: AuthProvider> Session<A> {
             shown_form: None,
             formspec_prepend: String::new(),
             collision_cache: HashMap::new(),
+            noclip: false,
             walk_state: physics::BodyState::default(),
             held: Keys::default(),
             last_prune_block: None,
@@ -1507,6 +1509,13 @@ impl<A: AuthProvider> Session<A> {
     /// The keys the player holds, as the server is told.
     pub fn held_keys(&self) -> Keys {
         self.held
+    }
+
+    /// Whether the player goes through nodes, as the last
+    /// [`walk`](Self::walk) had it: noclip asked for and the privilege held.
+    /// Luanti then shows what there is from inside a node.
+    pub fn noclip(&self) -> bool {
+        self.noclip
     }
 
     /// Holds `keys` and reports them; they stay held until changed, here or
@@ -2073,6 +2082,7 @@ impl<A: AuthProvider> Session<A> {
             ..walking
         };
         let params = self.physics_params();
+        self.noclip = input.noclip && params.noclip_allowed;
         let mut body = Body {
             position,
             velocity: self.player.speed(),
@@ -5403,6 +5413,24 @@ mod tests {
         // skip position (12), speed (12), pitch, yaw
         r.take(12 + 12 + 4 + 4).unwrap();
         r.u32().unwrap()
+    }
+
+    #[test]
+    fn walking_with_noclip_is_noted_only_with_the_privilege() {
+        let mut s = ready();
+        feed(&mut s, &move_player(0.0, 0.0, 0.0));
+        let ghost = WalkInput {
+            noclip: true,
+            ..WalkInput::default()
+        };
+        s.walk(ghost, 0.09).unwrap();
+        assert!(!s.noclip(), "no privilege");
+        let privileges = ToClient::Privileges(vec!["noclip".into()]);
+        feed(&mut s, &privileges.encode().unwrap());
+        s.walk(ghost, 0.09).unwrap();
+        assert!(s.noclip());
+        s.walk(WalkInput::default(), 0.09).unwrap();
+        assert!(!s.noclip());
     }
 
     #[test]

@@ -121,6 +121,9 @@ pub enum ToViewer {
         yaw: f32,
         /// The chosen hotbar slot.
         wield_index: u16,
+        /// Whether it goes through nodes.
+        #[serde(default)]
+        noclip: bool,
     },
     /// The form a Luanti client would have on its screen now, `None` once
     /// there is none.
@@ -306,6 +309,7 @@ mod tests {
                 pitch: 10.0,
                 yaw: 20.0,
                 wield_index: 3,
+                noclip: false,
             },
             ToViewer::Status(Status::Denied("banned".into())),
             ToViewer::Activity("digging".into()),

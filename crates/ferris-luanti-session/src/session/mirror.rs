@@ -78,6 +78,12 @@ impl Mirror {
         player.set_wield_index(wield_index);
     }
 
+    /// Says whether the other session's player goes through nodes, which no
+    /// message of the server's says either.
+    pub fn set_noclip(&mut self, on: bool) {
+        self.session.noclip = on;
+    }
+
     /// Throws away what the session wants sent and hands out what happened.
     fn drain(&mut self, handled: Result<(), SessionError>) -> Result<Vec<Event>, SessionError> {
         self.session.outbox.clear();

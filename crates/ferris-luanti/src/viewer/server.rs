@@ -604,6 +604,7 @@ fn player<A: AuthProvider>(session: &Session<A>) -> Option<ToViewer> {
         pitch: player.pitch(),
         yaw: player.yaw(),
         wield_index: player.wield_index(),
+        noclip: session.noclip(),
     })
 }
 

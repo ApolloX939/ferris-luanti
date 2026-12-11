@@ -44,8 +44,10 @@ pub(crate) fn follow(
             pitch,
             yaw,
             wield_index,
+            noclip,
         } => {
             copy.place(V3f { x, y, z }, pitch, yaw, wield_index);
+            copy.set_noclip(noclip);
             Some(Ok(Vec::new()))
         }
         _ => None,
