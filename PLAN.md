@@ -220,6 +220,7 @@ The view moves every frame, not only when the world is built again: the bot, its
 - Done: the mouse buttons, wheel and number keys, and the outline around what the bot points at, and cracks on a node being dug, the game's own if it sends the picture
 - Forms and inventory work as in Luanti: all its mouse handling of items, crafting included, and every part of a form that takes input. While steering, I frees the mouse and shows the Inv tab, and I or Esc goes back
 - Done: moving, dropping and crafting items, and closing a form with Esc, and working buttons, text fields, checkboxes, dropdowns, scrollbars, tabs, lists and tables. Not yet the wheel scrolling a scroll container, button keys or hypertext links; the split of a left drag shows only once the server answers
+- Done: seeing and changing the keys in Options, kept with the other options; the mouse buttons and Esc are not changed there
 
 ### 14. First release
 

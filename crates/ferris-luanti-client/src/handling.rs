@@ -11,6 +11,7 @@ use ferris_luanti_render::form::{Control as Part, ControlKind};
 
 use crate::edits::{Edit, Edits};
 use crate::items::{Button, Over, Ring, Spot, Stacks};
+use crate::keys::Action;
 use crate::{FormPicture, Tab, Viewer};
 
 /// Which of the forms in the window.
@@ -155,7 +156,8 @@ impl Viewer {
         }
         self.forget_old_edits();
         // Esc closes a form even while one of its fields is written in
-        let i = !ctx.egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::I));
+        let i = !ctx.egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(self.keys.of(Action::Inventory)));
         // unless it is only putting away a list of choices
         let escape = !egui::Popup::is_any_open(&ctx) && ui.input(|i| i.key_pressed(Key::Escape));
         if self.pilot.look.is_some() {

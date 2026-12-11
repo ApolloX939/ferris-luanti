@@ -10,6 +10,7 @@ mod forms;
 pub mod gpu;
 mod handling;
 mod items;
+mod keys;
 mod link;
 mod media;
 mod motion;
@@ -45,6 +46,7 @@ use ferris_luanti_render::scene::Mesh;
 
 use forms::Laid;
 use gpu::Painter;
+use keys::{Action, Keys};
 use link::{Heard, Link};
 use media::Pictures;
 use motion::Motion;
@@ -225,6 +227,9 @@ pub struct Viewer {
     asked: Vec<ToBot>,
     /// The mouse and keys, while they steer the bot.
     pilot: Pilot,
+    keys: Keys,
+    /// The action whose key is being chosen, in the options.
+    binding: Option<Action>,
     /// The line of chat being written.
     line: String,
     /// Whether the chat's field is to be written in.
@@ -340,6 +345,8 @@ impl Default for Viewer {
             edited_popup: None,
             edited_side: String::new(),
             pilot: Pilot::default(),
+            keys: Keys::default(),
+            binding: None,
             line: String::new(),
             say_now: false,
             recapture: false,
@@ -413,6 +420,7 @@ impl Viewer {
         self.view = saved.view;
         self.light = saved.light;
         self.xray = saved.xray.clone();
+        self.keys = saved.keys.clone();
         self.options_file = Some((file, saved));
     }
 
@@ -426,13 +434,16 @@ impl Viewer {
         let Some((file, kept)) = &mut self.options_file else {
             return;
         };
-        if (kept.view, kept.light, &kept.xray) == (self.view, self.light, &self.xray) {
+        if (kept.view, kept.light, &kept.xray, &kept.keys)
+            == (self.view, self.light, &self.xray, &self.keys)
+        {
             return;
         }
         *kept = Saved {
             view: self.view,
             light: self.light,
             xray: self.xray.clone(),
+            keys: self.keys.clone(),
         };
         if let Err(error) = kept.write(file) {
             eprintln!("could not keep the options: {error}");
@@ -936,8 +947,11 @@ impl Viewer {
 
     /// Draws the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.take_binding(ui);
         // Luanti's camera key
-        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::C)) {
+        if !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(self.keys.of(Action::View)))
+        {
             self.switch_view();
         }
         self.handle_forms(ui);
@@ -1195,7 +1209,11 @@ impl Viewer {
         // Luanti's keys for chat and for a command
         let (chat, command) = ui.input(|i| {
             let pressed = |key| i.key_pressed(key);
-            (pressed(egui::Key::T), pressed(egui::Key::Slash))
+            let keys = &self.keys;
+            (
+                pressed(keys.of(Action::Chat)),
+                pressed(keys.of(Action::Command)),
+            )
         });
         if (chat || command) && (captured || !ctx.egui_wants_keyboard_input()) {
             if command {
@@ -1223,7 +1241,7 @@ impl Viewer {
         if let Some((pitch, yaw)) = self.pilot.turn(mouse) {
             self.ask(ToBot::Look { pitch, yaw });
         }
-        if let Some(moves) = ui.input(|i| self.pilot.keys(i)) {
+        if let Some(moves) = ui.input(|i| self.pilot.keys(i, &self.keys)) {
             self.ask(ToBot::Move(moves));
         }
         let (holding, size) = self.copy.as_ref().map_or((0, 0), |copy| {
@@ -1234,7 +1252,7 @@ impl Viewer {
         if self.pilot.chosen == Some(holding) {
             self.pilot.chosen = None;
         }
-        if let Some(slot) = ui.input(|i| self.pilot.slot(i, holding, size)) {
+        if let Some(slot) = ui.input(|i| self.pilot.slot(i, holding, size, &self.keys)) {
             self.ask(ToBot::Wield(slot));
         }
         // after the slot, which what is pressed is to be done with
@@ -1356,7 +1374,66 @@ impl Viewer {
         ui.strong("Connection");
         self.connections(ui);
         ui.add_space(8.0);
+        self.key_options(ui);
+        ui.add_space(8.0);
         self.xray_options(ui);
+    }
+
+    /// The keys, each to be changed by clicking it and pressing another.
+    fn key_options(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Keys").show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("keys")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for (action, name, ..) in keys::ACTIONS {
+                        let text = if self.binding == Some(action) {
+                            format!("{name}: press a key, or Esc")
+                        } else {
+                            format!("{name}: {}", self.keys.of(action).name())
+                        };
+                        if ui.button(text).clicked() {
+                            self.binding = Some(action);
+                        }
+                    }
+                });
+            let changed = self.keys.is_changed();
+            if ui
+                .add_enabled(changed, egui::Button::new("Reset to Luanti's keys"))
+                .clicked()
+            {
+                self.keys = Keys::default();
+            }
+        });
+    }
+
+    /// Takes the key pressed for the action being given one, which then does
+    /// nothing else.
+    fn take_binding(&mut self, ui: &mut Ui) {
+        // the list is gone, and with it what asked for a key
+        if self.tab != Tab::Options {
+            self.binding = None;
+        }
+        let Some(action) = self.binding else {
+            return;
+        };
+        let key = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => Some(*key),
+                _ => None,
+            })
+        });
+        if let Some(key) = key {
+            self.keys.bind(action, key);
+            self.binding = None;
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                });
+            });
+        }
     }
 
     /// Who is connected to whom: to be read only. The token and the bot's
@@ -2772,6 +2849,38 @@ mod tests {
         click(&mut harness, "b");
         let chosen = answered(&mut harness);
         assert!(chosen.contains(&("kind".into(), "b".into())), "{chosen:?}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_key_is_changed_in_the_options_and_then_does_what_the_old_one_did() {
+        let folder = folder("keys");
+        let file = folder.join("options");
+        let mut viewer = Viewer::default();
+        viewer.keep_options_in(file.clone());
+        viewer.hear(ToViewer::Control(Control::Yours));
+        let mut harness = window(viewer);
+        click(&mut harness, "Options");
+        click(&mut harness, "Keys");
+        click(&mut harness, "Forward: W");
+        assert!(shows(&harness, "Forward: press a key"));
+        press(&mut harness, egui::Key::C);
+        // the key chosen does nothing else this time: C switches the view
+        assert_eq!(harness.state().view, View::FirstPerson);
+        assert!(harness.query_by_label("Forward: C").is_some());
+        // and what had it has the old one
+        assert!(harness.query_by_label("Switch the view: W").is_some());
+
+        harness.state_mut().pilot.look = Some((0.0, 0.0));
+        harness.state_mut().asked.clear();
+        harness.key_down(egui::Key::C);
+        harness.step();
+        harness.step();
+        assert_eq!(asked(&mut harness), [ToBot::Move(walking_forward())]);
+
+        let mut again = Viewer::default();
+        again.keep_options_in(file);
+        assert_eq!(again.keys.of(Action::Forward), egui::Key::C);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

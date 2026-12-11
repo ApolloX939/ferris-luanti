@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ferris_luanti::screenshot::{Light, View};
 
+use crate::keys::Keys;
 use crate::xray::XRay;
 
 /// The options kept.
@@ -16,6 +17,7 @@ pub(crate) struct Saved {
     pub(crate) view: View,
     pub(crate) light: Light,
     pub(crate) xray: XRay,
+    pub(crate) keys: Keys,
 }
 
 impl Saved {
@@ -31,7 +33,12 @@ impl Saved {
                 Some(("xray_node", name)) => {
                     saved.xray.nodes.insert(name.to_string());
                 }
-                _ => {}
+                Some((word, name)) => {
+                    if let Some(word) = word.strip_prefix("key.") {
+                        saved.keys.read(word, name);
+                    }
+                }
+                None => {}
             }
         }
         saved
@@ -51,6 +58,7 @@ impl Saved {
         for name in self.xray.nodes.iter().filter(|name| !name.contains('\n')) {
             text.push_str(&format!("xray_node={name}\n"));
         }
+        text.push_str(&self.keys.lines());
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }

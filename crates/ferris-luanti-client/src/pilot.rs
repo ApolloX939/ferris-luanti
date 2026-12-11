@@ -2,8 +2,10 @@
 //! buttons dig and place, and Luanti's keys walk it and choose what it
 //! holds.
 
-use eframe::egui::{self, Key, PointerButton, Vec2};
+use eframe::egui::{self, PointerButton, Vec2};
 use ferris_luanti::viewer::link::Moves;
+
+use crate::keys::{Action, Keys};
 
 /// Degrees the head turns for each unit the mouse moves, Luanti's default
 /// sensitivity.
@@ -25,20 +27,6 @@ pub(crate) struct Pilot {
     pub(crate) chosen: Option<u16>,
 }
 
-/// Luanti's keys for the first ten hotbar slots.
-const SLOTS: [Key; 10] = [
-    Key::Num1,
-    Key::Num2,
-    Key::Num3,
-    Key::Num4,
-    Key::Num5,
-    Key::Num6,
-    Key::Num7,
-    Key::Num8,
-    Key::Num9,
-    Key::Num0,
-];
-
 impl Pilot {
     /// Turns the head by what the mouse moved, and says where it looks if
     /// that is somewhere new.
@@ -54,22 +42,22 @@ impl Pilot {
     }
 
     /// Takes in the keys as they are, and gives them if they changed.
-    pub(crate) fn keys(&mut self, input: &egui::InputState) -> Option<Moves> {
+    pub(crate) fn keys(&mut self, input: &egui::InputState, keys: &Keys) -> Option<Moves> {
         let held = self.look.is_some();
-        let down = |key| held && input.key_down(key);
+        let down = |action| held && input.key_down(keys.of(action));
         // each press switches
-        let switched = |on: bool, key| on != (held && input.key_pressed(key));
+        let switched = |on: bool, action| on != (held && input.key_pressed(keys.of(action)));
         self.told(Moves {
-            forward: down(Key::W),
-            back: down(Key::S),
-            left: down(Key::A),
-            right: down(Key::D),
-            jump: down(Key::Space),
-            sneak: held && input.modifiers.shift,
-            aux1: down(Key::E),
-            fly: switched(self.moves.fly, Key::K),
-            fast: switched(self.moves.fast, Key::J),
-            noclip: switched(self.moves.noclip, Key::H),
+            forward: down(Action::Forward),
+            back: down(Action::Back),
+            left: down(Action::Left),
+            right: down(Action::Right),
+            jump: down(Action::Jump),
+            sneak: down(Action::Sneak),
+            aux1: down(Action::Aux1),
+            fly: switched(self.moves.fly, Action::Fly),
+            fast: switched(self.moves.fast, Action::Fast),
+            noclip: switched(self.moves.noclip, Action::Noclip),
         })
     }
 
@@ -107,6 +95,7 @@ impl Pilot {
         input: &egui::InputState,
         holding: u16,
         size: u16,
+        keys: &Keys,
     ) -> Option<u16> {
         self.look?;
         let mut chosen = None;
@@ -118,8 +107,8 @@ impl Pilot {
                     repeat: false,
                     ..
                 } => {
-                    if let Some(slot) = SLOTS.iter().position(|k| k == key) {
-                        chosen = u16::try_from(slot).ok();
+                    if let Some(slot) = (0..10).find(|&slot| keys.of(Action::Slot(slot)) == *key) {
+                        chosen = Some(u16::from(slot));
                     }
                 }
                 egui::Event::MouseWheel { delta, .. } if size > 0 && delta.y != 0.0 => {
@@ -181,7 +170,7 @@ mod tests {
                 phase: egui::TouchPhase::Move,
                 modifiers: egui::Modifiers::NONE,
             });
-            pilot.slot(&input, holding, 8)
+            pilot.slot(&input, holding, 8, &Keys::default())
         };
         assert_eq!(wheel(-1.0, 7), Some(0));
         // from the one chosen, though not yet seen taken in hand
