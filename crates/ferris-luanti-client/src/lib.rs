@@ -1052,6 +1052,12 @@ impl Viewer {
         if let Some(moves) = self.pilot.let_go() {
             self.ask(ToBot::Move(moves));
         }
+        if self.pilot.let_go_of_buttons() {
+            self.ask(ToBot::Buttons {
+                dig: false,
+                place: false,
+            });
+        }
         let none = egui::CursorGrab::None;
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(none));
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
@@ -1108,10 +1114,29 @@ impl Viewer {
         if let Some(moves) = ui.input(|i| self.pilot.keys(i)) {
             self.ask(ToBot::Move(moves));
         }
+        let (holding, size) = self.copy.as_ref().map_or((0, 0), |copy| {
+            let session = copy.session();
+            let size = u16::try_from(session.hotbar_size()).unwrap_or(0);
+            (session.player().wield_index(), size)
+        });
+        if self.pilot.chosen == Some(holding) {
+            self.pilot.chosen = None;
+        }
+        if let Some(slot) = ui.input(|i| self.pilot.slot(i, holding, size)) {
+            self.ask(ToBot::Wield(slot));
+        }
+        // after the slot, which what is pressed is to be done with
+        for (dig, place) in ui.input(|i| self.pilot.buttons(i)) {
+            self.ask(ToBot::Buttons { dig, place });
+        }
         // no button or field is to take what steers
         ui.input_mut(|i| {
-            i.events
-                .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }
+                )
+            });
         });
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -2635,6 +2660,49 @@ mod tests {
         harness.step();
         harness.step();
         assert!(!shows(&harness, "Flying"));
+    }
+
+    fn mouse(button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: egui::pos2(300.0, 300.0),
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_mouse_buttons_are_told_even_for_a_click_within_a_frame() {
+        let mut harness = steering();
+        let left = egui::PointerButton::Primary;
+        harness
+            .input_mut()
+            .events
+            .extend([mouse(left, true), mouse(left, false)]);
+        harness.step();
+        let buttons = |dig, place| ToBot::Buttons { dig, place };
+        assert_eq!(
+            asked(&mut harness),
+            [buttons(true, false), buttons(false, false)]
+        );
+        // one still held is let go with the mouse
+        harness.event(mouse(egui::PointerButton::Secondary, true));
+        harness.step();
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert_eq!(
+            asked(&mut harness),
+            [buttons(false, true), buttons(false, false)]
+        );
+    }
+
+    #[test]
+    fn a_number_key_chooses_a_hotbar_slot() {
+        let mut harness = steering();
+        press(&mut harness, egui::Key::Num3);
+        assert_eq!(asked(&mut harness), [ToBot::Wield(2)]);
+        press(&mut harness, egui::Key::Num0);
+        assert_eq!(asked(&mut harness), [ToBot::Wield(9)]);
     }
 
     #[test]
