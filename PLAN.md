@@ -215,6 +215,8 @@ The view moves every frame, not only when the world is built again: the bot, its
 - Control from another computer needs a token the library made, not one the program picked
 - Control sends the same requests as the bindings
 - Done: looking, walking and chat. A button takes control. Clicking the view captures the mouse, as in Luanti, and Esc gives it back; the person's own look shows at once. WASD, Space, Shift and E move, K, J and H switch flying, fast and noclip (used only with the privilege), and T or / opens the chat. Whoever has control can send server commands, with the bot's privileges
+- Aiming, digging and placing work as in Luanti: the mouse buttons, wheel and number keys; an outline around what is aimed at, and the game's cracks on a node being dug. Players, mobs and dropped items can be punched and right-clicked as well as nodes
+- Done: asking what the bot points at (`Session::pointed`, or `pointed_toward` for another look), by Luanti's rules. Not yet in Python and Go
 
 ### 14. First release
 

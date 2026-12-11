@@ -15,6 +15,7 @@ pub mod path;
 pub mod physics;
 mod playback;
 pub mod player;
+pub mod pointing;
 pub mod reconnect;
 #[cfg(feature = "serde")]
 mod seconds;

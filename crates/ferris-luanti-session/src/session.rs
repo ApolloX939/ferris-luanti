@@ -41,9 +41,12 @@ use std::time::Duration;
 use crate::daylight::Daylight;
 use crate::physics::{self, Body, Params, WalkInput};
 use crate::playback::Playback;
+use crate::pointing::{self, Cast, Pointed};
 use crate::reconnect::ReconnectCause;
-use ferris_luanti_proto::content::ToolCapabilities;
-use ferris_luanti_proto::content::{ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions};
+use ferris_luanti_proto::content::{Aabb, Pointable, ToolCapabilities};
+use ferris_luanti_proto::content::{
+    ContentFeatures, LazyItemDefinitions, LazyNodeDefinitions, LiquidType, Pointabilities,
+};
 use ferris_luanti_proto::dig::{self, DigParams};
 use ferris_luanti_proto::formspec::{Form, Formspec, Submission};
 use ferris_luanti_proto::inventory::{Inventory, InventoryAction, InventoryLocation, ItemStack};
@@ -53,12 +56,49 @@ use ferris_luanti_proto::message::{
     MediaAnnouncement, PROTOCOL_VERSION_MIN, PlayerListKind, PlayerPos, PointedThing,
     SERIALIZATION_VERSION, ToClient, ToServer,
 };
-use ferris_luanti_proto::object::{ObjectCommand, ObjectInit, TrackId};
+use ferris_luanti_proto::nodebox;
+use ferris_luanti_proto::object::{
+    ObjectCommand, ObjectInit, Pointable as ObjectPointable, TrackId,
+};
 use ferris_luanti_proto::wire::{V3f, V3s16, WireError};
 
 use crate::media_cache::{MediaCache, sha1_of};
 use crate::player::Player;
 use crate::world::{ActiveObject, World};
+
+/// A box moved by `by`.
+fn shifted(b: Aabb, by: V3f) -> Aabb {
+    let moved = |v: V3f| V3f {
+        x: v.x + by.x,
+        y: v.y + by.y,
+        z: v.z + by.z,
+    };
+    Aabb {
+        min: moved(b.min),
+        max: moved(b.max),
+    }
+}
+
+/// The box about `b` turned by `yaw` degrees around the point it is
+/// measured from.
+fn turned(b: Aabb, yaw: f32) -> Aabb {
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    let corners = [
+        (b.min.x, b.min.z),
+        (b.min.x, b.max.z),
+        (b.max.x, b.min.z),
+        (b.max.x, b.max.z),
+    ]
+    .map(|(x, z)| (x * cos - z * sin, x * sin + z * cos));
+    let (mut min, mut max) = (b.min, b.max);
+    (min.x, min.z) = corners[0];
+    (max.x, max.z) = corners[0];
+    for (x, z) in corners {
+        (min.x, min.z) = (min.x.min(x), min.z.min(z));
+        (max.x, max.z) = (max.x.max(x), max.z.max(z));
+    }
+    Aabb { min, max }
+}
 
 /// The name of the form that is the death screen (`builtin/game/death_screen.lua`).
 const DEATH_FORMNAME: &str = "__builtin:death";
@@ -1789,6 +1829,232 @@ impl<A: AuthProvider> Session<A> {
             self.item_range(tool)?,
             self.item_range(&hand)?,
         ))
+    }
+
+    /// What the player points at with its look: the node or object that
+    /// Luanti's client would pick, from the player's eyes and within
+    /// [`reach`](Self::reach) (no more than 32 nodes). `None` if that is
+    /// nothing, or before the server has placed the player and sent the
+    /// definitions. Needs [`Config::track_map`].
+    ///
+    /// An object's selection box that turns with it is turned only by its
+    /// yaw, and taken as the box about what that gives.
+    pub fn pointed(&mut self) -> Result<Option<Pointed>, DigError> {
+        self.pointed_toward(self.player.pitch(), self.player.yaw())
+    }
+
+    /// As [`Self::pointed`], for a look other than the one the player has.
+    pub fn pointed_toward(&mut self, pitch: f32, yaw: f32) -> Result<Option<Pointed>, DigError> {
+        // farther than any item should reach, to bound the search
+        const MOST: f32 = 32.0;
+        let Some(from) = self.camera_position(false) else {
+            return Ok(None);
+        };
+        if self.content.node_defs.is_none() || self.content.item_defs.is_none() {
+            return Ok(None);
+        }
+        let along = pointing::direction(pitch, yaw);
+        let reach = self.reach()?;
+        let reach = if reach.is_nan() {
+            0.0
+        } else {
+            reach.clamp(0.0, MOST)
+        };
+        let numbers = [from.x, from.y, from.z, along.x, along.y, along.z];
+        if !numbers.iter().all(|v| v.is_finite()) {
+            return Ok(None);
+        }
+        let (rules, liquids) = self.pointing_rules()?;
+        let mut cast = Cast::new(from, along, reach);
+        let node = self.pointed_node(&mut cast, from, along, reach, &rules, liquids)?;
+        // only what is nearer than that node is found from here on
+        let object = self.pointed_object(&mut cast, &rules);
+        Ok(match object.or(node) {
+            Some((_, Pointable::Blocking)) | None => None,
+            Some((pointed, _)) => Some(pointed),
+        })
+    }
+
+    /// What the wielded item (or the empty hand) says of pointing.
+    fn pointing_rules(&self) -> Result<(Pointabilities, bool), DigError> {
+        let (selected, hand) = self.held_items();
+        let tool = if selected.name.is_empty() {
+            hand
+        } else {
+            selected
+        };
+        let defs = self
+            .content
+            .item_defs
+            .as_ref()
+            .ok_or(DigError::NoDefinitions)?;
+        Ok(match defs.get(&tool.name)? {
+            Some(d) => (d.pointabilities.unwrap_or_default(), d.liquids_pointable),
+            None => Default::default(),
+        })
+    }
+
+    /// The nearest node the ray enters, and how it can be pointed at.
+    fn pointed_node(
+        &mut self,
+        cast: &mut Cast,
+        from: V3f,
+        along: V3f,
+        reach: f32,
+        rules: &Pointabilities,
+        liquids: bool,
+    ) -> Result<Option<(Pointed, Pointable)>, DigError> {
+        // how far a node's selection box may stick out of it
+        const SPILL: f32 = 2.0;
+        let span = |from: f32, along: f32| {
+            let to = from + along * reach;
+            let low = (from.min(to) - SPILL).round() as i16;
+            let high = (from.max(to) + SPILL).round() as i16;
+            low..=high
+        };
+        let mut found = None;
+        for z in span(from.z, along.z) {
+            for y in span(from.y, along.y) {
+                for x in span(from.x, along.x) {
+                    let at = V3s16 { x, y, z };
+                    let middle = V3f {
+                        x: f32::from(x),
+                        y: f32::from(y),
+                        z: f32::from(z),
+                    };
+                    let around = |v: V3f, by: f32| V3f {
+                        x: v.x + by,
+                        y: v.y + by,
+                        z: v.z + by,
+                    };
+                    if !cast.crosses(&Aabb {
+                        min: around(middle, -SPILL - 0.5),
+                        max: around(middle, SPILL + 0.5),
+                    }) {
+                        continue;
+                    }
+                    let Some(node) = self.world.node(at) else {
+                        continue;
+                    };
+                    let Some(features) = self.node_features(node.content)? else {
+                        continue;
+                    };
+                    let overridden = pointing::overridden(
+                        &rules.nodes,
+                        &rules.node_groups,
+                        &features.name,
+                        |group| features.groups.get(group).is_some_and(|&level| level > 0),
+                    );
+                    let pointable = match overridden {
+                        Some(pointable) => pointable,
+                        None if liquids && features.liquid_type != LiquidType::None => {
+                            Pointable::Yes
+                        }
+                        None => features.pointable,
+                    };
+                    if pointable == Pointable::No {
+                        continue;
+                    }
+                    let mut broken = None;
+                    let neighbors = nodebox::connected_neighbors(&features, node, |d| {
+                        let next = self.world.node(V3s16 {
+                            x: at.x.checked_add(d.x)?,
+                            y: at.y.checked_add(d.y)?,
+                            z: at.z.checked_add(d.z)?,
+                        })?;
+                        match self.node_features(next.content) {
+                            Ok(f) => Some((next, f?.as_ref().clone())),
+                            Err(e) => {
+                                broken = Some(e);
+                                None
+                            }
+                        }
+                    });
+                    if let Some(e) = broken {
+                        return Err(e.into());
+                    }
+                    let boxes: Vec<Aabb> =
+                        nodebox::boxes(&features.selection_box, &features, node, neighbors)
+                            .into_iter()
+                            .map(|b| shifted(b, middle))
+                            .collect();
+                    let Some(hit) = cast.test(&boxes) else {
+                        continue;
+                    };
+                    // the node the face is on, which a box sticking out of
+                    // its node may not be
+                    let inward = |v: f32, center: f32| {
+                        (if v < center { v + 0.002 } else { v - 0.002 }).round() as i16
+                    };
+                    let [nx, ny, nz] = hit.normal;
+                    let above = V3s16 {
+                        x: inward(hit.point.x, hit.center.x).saturating_add(nx),
+                        y: inward(hit.point.y, hit.center.y).saturating_add(ny),
+                        z: inward(hit.point.z, hit.center.z).saturating_add(nz),
+                    };
+                    let thing = PointedThing::Node { under: at, above };
+                    found = Some((Pointed { thing, boxes }, pointable));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The nearest object the ray enters, and how it can be pointed at. The
+    /// player and what is attached to it are not looked at.
+    fn pointed_object(
+        &self,
+        cast: &mut Cast,
+        rules: &Pointabilities,
+    ) -> Option<(Pointed, Pointable)> {
+        let own = self
+            .world
+            .player_object(&self.config.player_name)
+            .map(|o| o.id);
+        let mut found = None;
+        for object in self.world.objects() {
+            let carried = object.attachment.as_ref().map(|a| a.parent);
+            if own.is_some() && (Some(object.id) == own || carried == own) {
+                continue;
+            }
+            let (Some(p), Some(at)) = (&object.properties, self.world.position_of(object.id))
+            else {
+                continue;
+            };
+            let own_say = match p.pointable {
+                ObjectPointable::Not => Pointable::No,
+                ObjectPointable::Yes => Pointable::Yes,
+                ObjectPointable::Blocking => Pointable::Blocking,
+            };
+            let pointable = pointing::overridden(
+                &rules.objects,
+                &rules.object_groups,
+                &object.name,
+                |group| {
+                    object
+                        .armor_groups
+                        .iter()
+                        .any(|(name, level)| name == group && *level > 0)
+                },
+            )
+            .unwrap_or(own_say);
+            if !p.is_visible || pointable == Pointable::No {
+                continue;
+            }
+            let mut boxed = p.selection_box;
+            if p.rotate_selection_box {
+                boxed = turned(boxed, object.rotation.y);
+            }
+            let boxes = [shifted(boxed, at)];
+            if cast.test(&boxes).is_some() {
+                let pointed = Pointed {
+                    thing: PointedThing::Object(object.id),
+                    boxes: boxes.to_vec(),
+                };
+                found = Some((pointed, pointable));
+            }
+        }
+        found
     }
 
     /// Where the thing the player is attached to puts it, in nodes, if it is
@@ -5431,6 +5697,82 @@ mod tests {
         assert!(s.noclip());
         s.walk(WalkInput::default(), 0.09).unwrap();
         assert!(!s.noclip());
+    }
+
+    #[test]
+    fn a_node_looked_at_is_pointed_at_within_reach() {
+        let mut s = ready();
+        feed(&mut s, &move_player(0.0, 0.0, 0.0));
+        use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+        let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+        // at the height of the eyes, three nodes ahead
+        let node = V3s16 { x: 0, y: 2, z: 3 };
+        block.set_node(node, Node::new(CONTENT_UNKNOWN));
+        let message = ToClient::BlockData {
+            pos: V3s16 { x: 0, y: 0, z: 0 },
+            data: block.encode_network(),
+        };
+        feed(&mut s, &message.encode().unwrap());
+        let pointed = s.pointed_toward(0.0, 0.0).unwrap().expect("a node");
+        assert_eq!(
+            pointed.thing,
+            PointedThing::Node {
+                under: node,
+                above: V3s16 { x: 0, y: 2, z: 2 },
+            }
+        );
+        assert_eq!(pointed.boxes.len(), 1);
+        assert_eq!(pointed.boxes[0].min.z, 2.5);
+        // looking the other way there is nothing
+        assert_eq!(s.pointed_toward(0.0, 180.0).unwrap(), None);
+        s.set_look(0.0, 0.0);
+        assert_eq!(s.pointed().unwrap(), Some(pointed));
+    }
+
+    #[test]
+    fn an_object_in_front_of_a_node_is_what_is_pointed_at() {
+        use ferris_luanti_proto::content::{CONTENT_AIR, CONTENT_UNKNOWN};
+        use ferris_luanti_proto::object::{ObjectCommand, ObjectProperties, Pointable};
+        let behind = V3s16 { x: 4, y: 2, z: 0 };
+        // a thing of a node's size, three nodes along +x at eye height
+        let thing = |pointable| {
+            let mut s = ready();
+            feed(&mut s, &move_player(0.0, 0.0, 0.0));
+            let mut added = object_init("mob", false, 4, 30.0);
+            let mut init = ObjectInit::decode(&added.init).unwrap();
+            let properties = ObjectProperties {
+                pointable,
+                ..ObjectProperties::default()
+            };
+            init.messages = vec![ObjectCommand::SetProperties(Box::new(properties)).encode()];
+            added.init = init.encode().unwrap();
+            let add = ToClient::ActiveObjectRemoveAdd {
+                removed: vec![],
+                added: vec![added],
+            };
+            feed(&mut s, &add.encode().unwrap());
+            // and a node behind it
+            let mut block = MapBlock::filled(Node::new(CONTENT_AIR));
+            block.set_node(behind, Node::new(CONTENT_UNKNOWN));
+            let message = ToClient::BlockData {
+                pos: V3s16 { x: 0, y: 0, z: 0 },
+                data: block.encode_network(),
+            };
+            feed(&mut s, &message.encode().unwrap());
+            s.pointed_toward(0.0, 270.0).unwrap()
+        };
+        let pointed = thing(Pointable::Yes).expect("the object");
+        assert_eq!(pointed.thing, PointedThing::Object(4));
+        assert_eq!(pointed.boxes[0].min.x, 2.5);
+        // pointed through, the node behind is what is left
+        assert_eq!(
+            thing(Pointable::Not).expect("the node").thing,
+            PointedThing::Node {
+                under: behind,
+                above: V3s16 { x: 3, ..behind },
+            }
+        );
+        assert_eq!(thing(Pointable::Blocking), None);
     }
 
     #[test]
