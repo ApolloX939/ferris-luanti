@@ -256,6 +256,23 @@ pub struct Pose {
     pub yaw: f32,
 }
 
+/// Where a picture of the world from `view` is taken from, without drawing
+/// the world.
+///
+/// # Errors
+///
+/// [`ScreenshotError`] says why there is nothing to draw.
+pub fn camera<A: AuthProvider>(
+    session: &Session<A>,
+    view: View,
+) -> Result<Camera, ScreenshotError> {
+    let (pose, nodes, _) = ready(session, &Shown::default())?;
+    let mut definition = definitions(nodes);
+    let blocks: Vec<_> = session.world().blocks().collect();
+    let third = view == View::ThirdPerson;
+    Ok(seen_from(session, third, pose, &blocks, &mut definition))
+}
+
 /// Where things are to be drawn, for what is not where the session has it:
 /// something shown on its way from one place to the next.
 #[derive(Debug, Clone, Default, PartialEq)]

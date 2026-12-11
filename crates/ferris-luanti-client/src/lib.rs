@@ -544,12 +544,12 @@ impl Viewer {
                 self.new_server = true;
                 self.drop_scene();
                 self.cracking = None;
-                // one copy for the window and one for the thread that builds
-                let copies = Mirror::new(&player_name, protocol, now)
-                    .and_then(|copy| Ok((copy, Mirror::new(&player_name, protocol, now)?)));
-                copies.map(|(copy, other)| {
+                // one copy for the window and one for each thread that builds
+                let new = || Mirror::new(&player_name, protocol, now);
+                let copies = new().and_then(|copy| Ok((copy, [new()?, new()?])));
+                copies.map(|(copy, others)| {
                     self.copy = Some(copy);
-                    self.builder = Some(Builder::new(other, self.started, self.ctx.clone()));
+                    self.builder = Some(Builder::new(others, self.started, self.ctx.clone()));
                     self.told = None;
                     self.tell();
                     Vec::new()
@@ -691,12 +691,12 @@ impl Viewer {
     /// Takes in what the builder has made.
     fn receive(&mut self) {
         self.tell();
-        if let Some(mut built) = self.builder.as_ref().and_then(Builder::latest) {
-            if let Some(screen) = built.screen.take() {
+        if let Some(mut front) = self.builder.as_ref().and_then(Builder::latest_front) {
+            if let Some(screen) = front.screen.take() {
                 self.screen = Some(screen);
             }
             // while the tab is away, the last drawing is kept
-            if let Some((tab, drawn)) = built.side.take()
+            if let Some((tab, drawn)) = front.side.take()
                 && tab == self.tab
                 && self.side_width > 0
             {
@@ -704,9 +704,11 @@ impl Viewer {
                 self.new_side = Some(drawn);
             }
             if self.menu.is_some() {
-                self.new_popup = Some(built.popup.take());
+                self.new_popup = Some(front.popup.take());
             }
-            self.new_held = Some(built.cursor.take());
+            self.new_held = Some(front.cursor.take());
+        }
+        if let Some(built) = self.builder.as_ref().and_then(Builder::latest) {
             // a file that was not there may be now
             let had = self.built.as_ref().map(|old| old.pictures.count());
             if had != Some(built.pictures.count()) {
@@ -1621,7 +1623,10 @@ mod tests {
     use crate::testing::{card, read};
 
     fn window(viewer: Viewer) -> Harness<'static, Viewer> {
-        let mut harness = Harness::new_ui_state(|ui, viewer: &mut Viewer| viewer.show(ui), viewer);
+        // pictures come from other threads, so it may repaint for a while
+        let mut harness = Harness::builder()
+            .with_max_steps(100)
+            .build_ui_state(|ui, viewer: &mut Viewer| viewer.show(ui), viewer);
         harness.set_size(egui::vec2(1280.0, 800.0));
         harness.run();
         harness
@@ -1631,7 +1636,8 @@ mod tests {
         // a panel that has just grown is in its place a frame later
         harness.step();
         harness.get_by_label(label).click();
-        harness.run();
+        // pictures from the other threads may keep it repainting a while
+        harness.run_steps(4);
     }
 
     #[test]
@@ -2164,12 +2170,21 @@ mod tests {
     fn in_third_person_the_world_is_seen_from_behind() {
         let folder = folder("behind");
         let mut viewer = placed(&folder);
-        wait_for_screen(&mut viewer);
-        let at = |viewer: &Viewer| viewer.built.as_ref().unwrap().scene.camera.position;
-        assert_eq!(at(&viewer).z, 0.0);
+        // the world is built apart from the screen, and may come later
+        let seen_from = |viewer: &mut Viewer, wanted: fn(f32) -> bool| {
+            for _ in 0..500 {
+                viewer.take_screen();
+                let built = viewer.built.as_ref();
+                if built.is_some_and(|built| wanted(built.scene.camera.position.z)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("never seen from there");
+        };
+        seen_from(&mut viewer, |z| z == 0.0);
         viewer.view = View::ThirdPerson;
-        wait_for_screen(&mut viewer);
-        assert!(at(&viewer).z < 0.0, "{:?}", at(&viewer));
+        seen_from(&mut viewer, |z| z < 0.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -2680,6 +2695,11 @@ mod tests {
         wait_until(&mut harness, |viewer| {
             viewer.popup.is_some() && viewer.popup_area.is_some()
         });
+        // the form is where it will stay once the window has its size
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            harness.step();
+        }
         asked(&mut harness);
 
         let at = part_at(&harness, "word");
@@ -2781,16 +2801,6 @@ mod tests {
     }
 
     #[track_caller]
-    fn wait_for_screen(viewer: &mut Viewer) -> Image {
-        for _ in 0..500 {
-            if let Some(screen) = viewer.take_screen() {
-                return screen;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("no screen");
-    }
-
     /// A bot at the origin facing +z, with a red cube at its eyes' height two
     /// nodes ahead, and nothing else.
     fn cube_ahead() -> Vec<ToClient> {
