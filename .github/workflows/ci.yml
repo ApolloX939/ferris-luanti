@@ -147,3 +147,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: PostgreSQL tests
         run: cargo test -p ferris-luanti-storage --test memory -- --ignored
+
+  # Every reader of outside bytes, fuzzed for a short while. Needs nightly.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            fuzz -> target
+      - uses: taiki-e/install-action@cargo-fuzz
+      - name: Valid inputs to start from
+        run: cargo +stable run -p ferris-luanti-fuzz --example corpus -- fuzz/corpus
+      - name: Fuzz
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$target" "fuzz/corpus/$target" -- -max_total_time=30 -timeout=10
+          done

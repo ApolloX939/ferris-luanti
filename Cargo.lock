@@ -1487,6 +1487,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferris-luanti-fuzz"
+version = "0.1.0"
+dependencies = [
+ "ferris-luanti",
+ "ferris-luanti-bindings",
+ "ferris-luanti-render",
+ "ferris-luanti-session",
+ "serde_json",
+]
+
+[[package]]
 name = "ferris-luanti-ipc"
 version = "0.1.0"
 dependencies = [

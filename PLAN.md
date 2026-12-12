@@ -227,7 +227,7 @@ The view moves every frame, not only when the world is built again: the bot, its
 
 - Example bot (from alternate source)
 - API guide and crate documentation (partly from alternate source)
-- Fuzz the decoders
+- Fuzz the decoders: done. `ferris-luanti-fuzz` feeds each reader of outside bytes mangled and random input in `cargo test`; `fuzz/` holds the cargo-fuzz targets, which CI runs for 30 seconds each (first run on CI still to be seen)
 - Before publishing, look again at the oldest Python the wheels support: 3.11, which stops getting security fixes in October 2027 (then make it 3.12)
 - Publish to crates.io and PyPI
 
