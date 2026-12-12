@@ -226,7 +226,7 @@ The view moves every frame, not only when the world is built again: the bot, its
 ### 14. First release
 
 - Example bot (from alternate source)
-- API guide and crate documentation (partly from alternate source)
+- API guide and crate documentation: done. `API.md` is the guide, the README is the front page, each crate has a map of its modules, and CI builds the docs with warnings denied (the Python and Go READMEs still say "not on PyPI yet" and need that changed when publishing)
 - Fuzz the decoders: done. `ferris-luanti-fuzz` feeds each reader of outside bytes mangled and random input in `cargo test`; `fuzz/` holds the cargo-fuzz targets, which CI runs for 30 seconds each (first run on CI still to be seen)
 - Before publishing, look again at the oldest Python the wheels support: done, it is 3.12 (3.11 stops getting security fixes in October 2027)
 - Publish to crates.io and PyPI

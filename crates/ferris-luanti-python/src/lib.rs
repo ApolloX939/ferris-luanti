@@ -1,5 +1,5 @@
 //! The native part of the `ferris_luanti` Python package: a
-//! [`Worker`](ferris_luanti_bindings::Worker), with JSON as text at the
+//! [`ferris_luanti_bindings::Worker`], with JSON as text at the
 //! boundary. The package's Python code is what a program uses.
 //!
 //! Nothing here holds Python's lock while it waits, and every wait looks for

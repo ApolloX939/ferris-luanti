@@ -5,6 +5,9 @@
 //! formspecs, see the map, other players and objects, dig, place and walk. It
 //! does no rendering, audio or input handling.
 //!
+//! The [API guide](https://github.com/ApolloX939/ferris-luanti/blob/master/API.md)
+//! is a tour of all of it, and the pages here are the reference.
+//!
 //! # A first program
 //!
 //! [`Client::login`] connects, logs in and waits until the join is
