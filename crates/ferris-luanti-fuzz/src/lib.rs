@@ -42,6 +42,14 @@ pub struct Target {
     pub seeds: fn() -> Vec<Vec<u8>>,
 }
 
+/// The one with this name, for the fuzzer binaries.
+pub fn run(name: &str, data: &[u8]) {
+    match targets().into_iter().find(|t| t.name == name) {
+        Some(target) => (target.run)(data),
+        None => unreachable!("no fuzz target called {name}"),
+    }
+}
+
 /// All of them.
 pub fn targets() -> Vec<Target> {
     macro_rules! target {
