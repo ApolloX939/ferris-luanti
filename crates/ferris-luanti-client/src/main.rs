@@ -10,7 +10,7 @@ fn main() -> ExitCode {
         Ok(arguments) => arguments,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: ferris-luanti-client [--address ADDRESS] [--token TOKEN] [--media-cache FOLDER]"
+                "{error}\nusage: ferris-luanti-viewer [--address ADDRESS] [--token TOKEN] [--media-cache FOLDER]"
             );
             return ExitCode::from(2);
         }

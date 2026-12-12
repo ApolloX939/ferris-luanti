@@ -71,7 +71,7 @@ The Go package runs a helper program, `ferris-luanti-ipc`, which comes from the 
 
 ## The viewer
 
-`ferris-luanti-client` is a window that shows what a bot sees: the world, the HUD, the chat, forms and inventories, with the bot's own activity beside it. The bot decides whether the viewer may only watch or may take over and play. The bot program accepts viewers with `ferris_luanti::viewer` (the `viewer` feature) and tells you the address and the token to give the viewer. It is the same from Python and Go.
+`ferris-luanti-client` is a window (its program is `ferris-luanti-viewer`) that shows what a bot sees: the world, the HUD, the chat, forms and inventories, with the bot's own activity beside it. The bot decides whether the viewer may only watch or may take over and play. The bot program accepts viewers with `ferris_luanti::viewer` (the `viewer` feature) and tells you the address and the token to give the viewer. It is the same from Python and Go.
 
 ## Trying things
 
