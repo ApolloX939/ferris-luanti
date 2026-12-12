@@ -1450,7 +1450,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
 name = "ferris-luanti"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti-proto",
  "ferris-luanti-render",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-bindings"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti",
  "serde",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-client"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-fuzz"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti",
  "ferris-luanti-bindings",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-ipc"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti-bindings",
  "serde",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-proto"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "miniz_oxide 0.9.1",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-python"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti-bindings",
  "pyo3",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-render"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "ferris-luanti-proto",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-session"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "ferris-luanti-proto",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "ferris-luanti-storage"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "ferris-luanti-proto",
  "ferris-luanti-session",
