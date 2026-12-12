@@ -2,6 +2,11 @@
 
 <img src="ferris-luanti-logo.svg" alt="A crab sending a block over a connection" width="200">
 
+[![CI](https://github.com/ApolloX939/ferris-luanti/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/ApolloX939/ferris-luanti/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/ferris-luanti)](https://crates.io/crates/ferris-luanti)
+[![PyPI](https://img.shields.io/pypi/v/ferris-luanti)](https://pypi.org/project/ferris-luanti/)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ApolloX939/ferris-luanti/go.svg)](https://pkg.go.dev/github.com/ApolloX939/ferris-luanti/go)
+
 [Ferris][1] joins the server: a [Luanti][2] client protocol library in [Rust][1], with packages for Python and Go.
 
 It joins a Luanti server as a player and lets a program chat, run commands, walk, dig, place, use inventories and answer forms, while reading what the server sends: the map, other players, objects and inventories. It works with servers from 5.10.0 on, and is tested against 5.18.0.
