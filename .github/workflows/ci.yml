@@ -35,6 +35,11 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Documentation
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --all-features --no-deps
       - name: Tests
         run: cargo test --workspace
       - name: Tests with all features
@@ -47,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.11"]
+        python: ["3.12"]
         include:
           - os: ubuntu-latest
             python: "3.14"

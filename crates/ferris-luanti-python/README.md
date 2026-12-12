@@ -3,7 +3,7 @@
 A client for the [Luanti](https://www.luanti.org/) protocol, to write bots in
 Python. It joins a server, and lets a script chat, walk, dig, place, use
 inventories and answer forms, while reading what the server sends. It works
-with Luanti servers from 5.10.0 on, and needs Python 3.11 or newer.
+with Luanti servers from 5.10.0 on, and needs Python 3.12 or newer.
 
 > Not on PyPI yet. Releases on GitHub carry wheels for Windows and Linux
 > (x86_64), to install with `pip install` and the file; elsewhere, build it as
@@ -104,7 +104,7 @@ Every method builds a request that `bot.request(...)` also takes, such as
 
 ## Building
 
-With Rust and Python 3.11 or newer, in a virtual environment:
+With Rust and Python 3.12 or newer, in a virtual environment:
 
 ```sh
 pip install maturin pytest
@@ -113,7 +113,7 @@ pytest                    # live tests are skipped without a server
 maturin build --release   # a wheel, in ../../target/wheels
 ```
 
-One wheel works with every Python from 3.11 on. `stubs.py` writes the types of
+One wheel works with every Python from 3.12 on. `stubs.py` writes the types of
 `AsyncClient`; run it after changing a method. For the live tests, set
 `FERRIS_LUANTI_TEST_SERVER` to the throwaway server of `docker/luanti-test`,
 such as `127.0.0.1:30010`.

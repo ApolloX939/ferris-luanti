@@ -7,7 +7,7 @@ name = "ferris-luanti"
 description = "A client for the Luanti protocol, to write bots in Python"
 readme = "README.md"
 # one wheel covers this and everything newer
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "MIT OR Apache-2.0"
 classifiers = [
     "Programming Language :: Rust",
