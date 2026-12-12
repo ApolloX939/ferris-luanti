@@ -45,7 +45,7 @@ There will also be bindings for other programming languages:
 - **Language:** English only. Support for other languages is separate from this roadmap
 - **Newer servers:** servers newer than 5.18 are allowed, but expect undefined behavior (it might also work just fine)
 - **License:** `MIT OR Apache-2.0`
-- **First release:** waits until everything in the roadmap is done
+- **First release:** waited until everything in the roadmap was done. Version 0.1.0 was published on 2026-12-11
 - **Async runtime:** Tokio only
 - **Storage:** SQLite and PostgreSQL, both from the start
 - **Go IPC:** the Go program starts a helper process and exchanges JSON lines over stdio
@@ -229,7 +229,8 @@ The view moves every frame, not only when the world is built again: the bot, its
 - API guide and crate documentation: done. `API.md` is the guide, the README is the front page, each crate has a map of its modules, and CI builds the docs with warnings denied
 - Fuzz the decoders: done. `ferris-luanti-fuzz` feeds each reader of outside bytes mangled and random input in `cargo test`; `fuzz/` holds the cargo-fuzz targets, which CI runs for 30 seconds each
 - Before publishing, look again at the oldest Python the wheels support: done, it is 3.12 (3.11 stops getting security fixes in October 2027)
-- Publish to crates.io and PyPI
+- Publish to crates.io and PyPI: done, 2026-12-11. A trial, 0.1.0-rc.1, went through first (the crates.io limit on new crates made it take about 30 minutes longer), then 0.1.0. A release on GitHub starts the workflow, which publishes the eight crates, the wheels and the Go tag, and attaches the Go helper, the viewer and `SHA256SUMS`
+- After the release: the Python wheels are for Windows and Linux (x86_64) only, with no macOS wheel and no source package yet
 
 ## Separate From the Roadmap
 
