@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 # sqlx, which the storage crate uses, needs 1.94
 rust-version = "1.94"
@@ -14,10 +14,10 @@ keywords = ["luanti", "minetest", "protocol", "client", "bot"]
 categories = ["network-programming", "game-development"]
 
 [workspace.dependencies]
-ferris-luanti-proto = { path = "crates/ferris-luanti-proto", version = "0.1.0" }
-ferris-luanti-session = { path = "crates/ferris-luanti-session", version = "0.1.0" }
-ferris-luanti-render = { path = "crates/ferris-luanti-render", version = "0.1.0" }
-ferris-luanti-storage = { path = "crates/ferris-luanti-storage", version = "0.1.0" }
+ferris-luanti-proto = { path = "crates/ferris-luanti-proto", version = "0.1.0-rc.1" }
+ferris-luanti-session = { path = "crates/ferris-luanti-session", version = "0.1.0-rc.1" }
+ferris-luanti-render = { path = "crates/ferris-luanti-render", version = "0.1.0-rc.1" }
+ferris-luanti-storage = { path = "crates/ferris-luanti-storage", version = "0.1.0-rc.1" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "macros"] }
 # remote (HTTP) media download
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }

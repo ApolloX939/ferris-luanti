@@ -18,7 +18,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The release tag must be the version in Cargo.toml (v0.1.0 for 0.1.0).
+  # The release tag must be the version in Cargo.toml (v0.1.0 for 0.1.0, and
+  # v0.1.0-rc.1 for 0.1.0-rc.1, which is a pre-release).
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -205,18 +206,23 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
+          # so that running the job again after a failure is safe
+          skip-existing: true
 
   # Off unless the repository variable PUBLISH_CRATES is "true". Needs the
   # secret CARGO_REGISTRY_TOKEN (a crates.io token that may publish new crates).
+  # crates.io limits new crates to a burst of 5 and then one every 10 minutes, so
+  # the script waits when told to, and skips what is already published: after a
+  # failure, run the job again.
   publish-crates:
     needs: test
     if: ${{ vars.PUBLISH_CRATES == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Publish the crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --workspace
+        run: tools/publish-crates.sh
