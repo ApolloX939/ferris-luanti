@@ -36,3 +36,7 @@ tokio = { workspace = true, features = ["rt", "test-util", "io-util"] }
 
 [lints]
 workspace = true
+
+# docs.rs builds the default features only: show the parts behind the others too
+[package.metadata.docs.rs]
+all-features = true
