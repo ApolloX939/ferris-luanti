@@ -18,6 +18,7 @@ A guided tour of the library: what you import, what you call and what you get ba
 - [The protocol layer](#the-protocol-layer)
 - [Pictures, memory and viewers](#pictures-memory-and-viewers)
 - [Other languages](#other-languages)
+- [Examples](#examples)
 - [Lower levels](#lower-levels)
 - [Being a good guest](#being-a-good-guest)
 
@@ -356,6 +357,17 @@ Then start `ferris-luanti-client` and give it the address and the token. The lin
 ## Other languages
 
 The same client is driven from Python and Go, by JSON requests to a worker thread or a helper program. See the [Python README](crates/ferris-luanti-python/README.md) and the [Go README](go/README.md). The requests, and what a program gets back, are in the docs of `ferris-luanti-bindings`, and of `ferris-luanti-ipc` for the line protocol.
+
+## Examples
+
+| File | Shows |
+|---|---|
+| [hello.rs](crates/ferris-luanti/examples/hello.rs) | Log in, say hello, print the chat. |
+| [explore.rs](crates/ferris-luanti/examples/explore.rs) | Print what the bot can see. |
+| [bot.rs](crates/ferris-luanti/examples/bot.rs) | A complete bot: answers `!` commands in chat, follows a player, walks to a place, digs, respawns and reconnects. `cargo run --release -p ferris-luanti --example bot -- host:port Name --owner You` |
+| [chat.rs](crates/ferris-luanti-session/examples/chat.rs), [map.rs](crates/ferris-luanti-session/examples/map.rs), [join_timing.rs](crates/ferris-luanti-session/examples/join_timing.rs) | Chat and commands, reading the map, timing each stage of a join. |
+
+The Python examples are in [crates/ferris-luanti-python/examples](crates/ferris-luanti-python/examples), and the Go bot is [go/examples/bot](go/examples/bot/main.go).
 
 ## Lower levels
 

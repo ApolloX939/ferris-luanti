@@ -33,7 +33,7 @@ screenshot = ["dep:ferris-luanti-render"]
 viewer = ["serde", "dep:serde_json", "dep:getrandom", "dep:sha2", "dep:snow"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "signal"] }
 serde_json.workspace = true
 
 [lints]
