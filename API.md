@@ -352,7 +352,7 @@ println!("watch at {} with {}", viewers.address(), viewers.token());
 viewers.activity("Looking for trees");
 ```
 
-Then start `ferris-luanti-client` and give it the address and the token. The link is encrypted and needs the token; no viewer is ever sent the server password. The bot decides how much control a viewer may have.
+Then start `ferris-luanti-viewer` and give it the address and the token. The link is encrypted and needs the token; no viewer is ever sent the server password. The bot decides how much control a viewer may have.
 
 ## Other languages
 

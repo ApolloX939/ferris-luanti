@@ -1,5 +1,5 @@
 # When a release is published on GitHub: check the tag, run the checks, attach
-# the Python wheels and the Go package's helper to the release, and add the tag
+# the Python wheels, the Go package's helper and the viewer to the release, and add the tag
 # by which Go knows the version.
 #
 # Publishing to crates.io or PyPI is off unless the repository turns it on (the
@@ -144,9 +144,69 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The viewer window, for people without Rust. On Linux it needs only glibc 2.17
+  # (as old as the manylinux wheels) and the desktop's own graphics libraries,
+  # which it loads when it starts: a static build could not do that.
+  viewer:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            built: ferris-luanti-viewer
+            attached: ferris-luanti-viewer-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            built: ferris-luanti-viewer.exe
+            attached: ferris-luanti-viewer-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: viewer-${{ matrix.target }}
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
+      - name: Zig, to build against an old glibc
+        if: runner.os == 'Linux'
+        run: python -m pip install ziglang cargo-zigbuild
+      - name: Build the viewer
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo zigbuild --release --locked -p ferris-luanti-client --target ${{ matrix.target }}.2.17
+          else
+            cargo build --release --locked -p ferris-luanti-client --target ${{ matrix.target }}
+          fi
+          mkdir dist
+          cp target/${{ matrix.target }}/release/${{ matrix.built }} dist/${{ matrix.attached }}
+      # a wrong option makes it print its usage and stop (exit status 2), before
+      # any window: this shows the file starts and finds its libraries
+      - name: It starts
+        shell: bash
+        run: |
+          status=0
+          ./dist/${{ matrix.attached }} --no-such-option || status=$?
+          test "$status" = 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: viewer-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
   # Only once everything attached has been built and tested.
   attach:
-    needs: [wheels, helper]
+    needs: [wheels, helper, viewer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -162,6 +222,14 @@ jobs:
           pattern: helper-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: viewer-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ferris-luanti-ipc-* ferris-luanti-viewer-* > SHA256SUMS
       - name: Attach them to the release
         env:
           GH_TOKEN: ${{ github.token }}
