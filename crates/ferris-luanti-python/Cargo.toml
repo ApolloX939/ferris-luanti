@@ -21,7 +21,7 @@ test = false
 doctest = false
 
 [dependencies]
-ferris-luanti-bindings = { path = "../ferris-luanti-bindings", version = "0.1.0" }
+ferris-luanti-bindings = { path = "../ferris-luanti-bindings", version = "0.1.0-rc.1" }
 serde_json.workspace = true
 # one wheel for every Python from 3.12 on (the stable ABI)
 pyo3 = { version = "0.30", features = ["abi3-py312"] }
