@@ -1,0 +1,20 @@
+[package]
+name = "ferris-luanti-fuzz"
+description = "What reads bytes from outside, fed bytes it should not trust: for the tests and for cargo-fuzz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# a tool of this repository, not for crates.io
+publish = false
+
+[dependencies]
+ferris-luanti = { path = "../ferris-luanti", version = "0.1.0", features = ["viewer"] }
+ferris-luanti-session.workspace = true
+ferris-luanti-bindings = { path = "../ferris-luanti-bindings", version = "0.1.0" }
+ferris-luanti-render.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
