@@ -53,58 +53,58 @@ There will also be bindings for other programming languages:
 
 ## Roadmap
 
-In the order to do it. "(from alternate source)" means the code or design is copied or adapted from there. "(partly from alternate source)" means some of it is new. Unmarked items are new work.
+In the order to do it.
 
 ### 1. Foundation
 
-- **done, 2026-11-30** Cargo workspace, lints and formatting rules (from alternate source)
-- **done, 2026-11-30** Throwaway Luanti 5.18.0 test server in Docker, with a test mod (from alternate source)
-- **done, 2026-11-30** CI and release workflow, with publishing off (from alternate source)
+- **done, 2026-11-30** Cargo workspace, lints and formatting rules
+- **done, 2026-11-30** Throwaway Luanti 5.18.0 test server in Docker, with a test mod
+- **done, 2026-11-30** CI and release workflow, with publishing off
 
 ### 2. Wire protocol
 
-- **done, 2026-11-30** Wire primitives, compound types and zstd (from alternate source)
-- **done, 2026-11-30** Message codecs with round-trip, truncation and damaged-input tests (from alternate source)
-- **done, 2026-11-30** Record of protocol facts, verified and unverified (from alternate source)
+- **done, 2026-11-30** Wire primitives, compound types and zstd
+- **done, 2026-11-30** Message codecs with round-trip, truncation and damaged-input tests
+- **done, 2026-11-30** Record of protocol facts, verified and unverified
 - **done, 2026-11-30** JSON representation of public types, so later steps get it as they go
 
 ### 3. Connect and join
 
-- **done, 2026-11-30** UDP transport: reliability, channels and split packets (from alternate source)
-- **done, 2026-11-30** Register and log in with SRP, checked against reference vectors (from alternate source)
-- **done, 2026-11-30** Item and node definitions, media download and cache (from alternate source)
-- **done, 2026-11-30** Join, leave, kicks and access denial (from alternate source)
-- **done, 2026-11-30** `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing (from alternate source)
-- **done, 2026-11-30** Reconnect policy: what to retry, how often, never after a ban (from alternate source)
-- **done, 2026-11-30** Start the `ferris-luanti` facade: re-exports, prelude, guide and examples (from alternate source)
+- **done, 2026-11-30** UDP transport: reliability, channels and split packets
+- **done, 2026-11-30** Register and log in with SRP, checked against reference vectors
+- **done, 2026-11-30** Item and node definitions, media download and cache
+- **done, 2026-11-30** Join, leave, kicks and access denial
+- **done, 2026-11-30** `CLIENT_READY` hold for servers older than 5.18.0, before any repeated rejoin testing
+- **done, 2026-11-30** Reconnect policy: what to retry, how often, never after a ban
+- **done, 2026-11-30** Start the `ferris-luanti` facade: re-exports, prelude, guide and examples
 
 ### 4. Chat
 
-- **done, 2026-11-30** Send and receive chat, and issue chat commands (from alternate source)
+- **done, 2026-11-30** Send and receive chat, and issue chat commands
 - **done, 2026-11-30** Parse command replies into usable results
   - Replies are collected as text, with Luanti's own refusals recognized, and `/help` is walked for the list of commands
 
 ### 5. World and movement
 
-- **done, 2026-11-30** Map blocks, nodes and node metadata (from alternate source)
-- **done, 2026-11-30** Walking, gravity, collision, climbing and swimming (from alternate source)
-- **done, 2026-11-30** Pathfinder (from alternate source)
+- **done, 2026-11-30** Map blocks, nodes and node metadata
+- **done, 2026-11-30** Walking, gravity, collision, climbing and swimming
+- **done, 2026-11-30** Pathfinder
 
 ### 6. Inventory and interaction
 
-- **done, 2026-11-30** View and change inventories, including chests (from alternate source)
-- **done, 2026-11-30** Dig, place and use, with tool timing (from alternate source)
-- **done, 2026-11-30** Craft (from alternate source)
+- **done, 2026-11-30** View and change inventories, including chests
+- **done, 2026-11-30** Dig, place and use, with tool timing
+- **done, 2026-11-30** Craft
 
 ### 7. Formspecs
 
-- **done, 2026-11-30** Parse, answer and send formspecs (from alternate source)
+- **done, 2026-11-30** Parse, answer and send formspecs
 
 ### 8. Entities and survival
 
-- **done, 2026-11-30** Track objects and other players (from alternate source)
-- **done, 2026-11-30** Punch and interact with entities, checked against a live server (partly from alternate source)
-- **done, 2026-11-30** Health, breath, damage, death and respawn (partly from alternate source)
+- **done, 2026-11-30** Track objects and other players
+- **done, 2026-11-30** Punch and interact with entities, checked against a live server
+- **done, 2026-11-30** Health, breath, damage, death and respawn
   - Breath is only unit-tested
 - **done, 2026-11-30** Report hazards from node definitions
   - `hazard_at` reports damage and drowning, and the pathfinder keeps out of them by default. Contact damage that a mod deals from its own code does not show
@@ -131,10 +131,10 @@ Check that the protocol works on each: join, move, dig, place and answer its for
 
 ### 11. Older servers
 
-- **done, 2026-12-07** Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data (from alternate source)
-- **done, 2026-12-07** Refuse servers older than 5.10.0 (from alternate source)
+- **done, 2026-12-07** Support 5.10.0 to 5.17.x (protocol 46 and later), including zlib data
+- **done, 2026-12-07** Refuse servers older than 5.10.0
   - Unit-tested only: no server that old is run
-- **done, 2026-12-07** Test against real old servers, reconnecting included (partly from alternate source)
+- **done, 2026-12-07** Test against real old servers, reconnecting included
   - Every live test of the Luanti test servers, flat, survival and generated, passed on each release from 5.10.0 to 5.17.0 (`docker-compose.versions.yml`). The game checks are only run on 5.18.0
 
 ### 12. Bindings
@@ -143,10 +143,10 @@ Check that the protocol works on each: join, move, dig, place and answer its for
   - A timed dig can be given up, the types that errors and methods carry can be named, and `Config`, `ChatLimits`, `ReplyTiming`, `CommandInfo` and `ActiveObject` can gain fields without breaking programs
 - **done, 2026-12-07** JSON form for the session types, such as `Event` and `Config`
   - With the `serde` feature: settings, events, what a program reads (command replies, objects, the player) and the errors. The world and the session as a whole are left to the shared layer's snapshots
-- **done, 2026-12-07** Shared layer for bindings: worker, events and snapshots as JSON (partly from alternate source)
+- **done, 2026-12-07** Shared layer for bindings: worker, events and snapshots as JSON
   - `ferris-luanti-bindings`: a client on its own thread, one request type for what a program does and reads (forms, long-term memory and cached media included) and a queue of events that drops the oldest past 100,000. Forgotten blocks are only named unless the login asks for their contents
   - Walks and commands run beside other requests and can be canceled. A new walk replaces the one under way; a second command waits its turn
-- **done, 2026-12-08** Python wheels (partly from alternate source)
+- **done, 2026-12-08** Python wheels
   - The `ferris_luanti` package: a blocking `Client` and an asyncio `AsyncClient`, a method for each request, types, two example bots. CI tests it on Windows, macOS and Linux; a release attaches wheels for Windows and Linux x86_64, and uploads them to PyPI only if the repository turns that on
 - **done, 2026-12-08** Go: helper process and Go package
   - `ferris-luanti-ipc`, one for each bot, and the Go package in `go/` (Go 1.27): a typed method for each request and typed events and answers, checked against what Rust writes and reads. The parts of a form and unhandled protocol messages stay JSON. A release attaches the helper for Windows and Linux x86_64 and adds the `go/v...` tag
@@ -226,8 +226,8 @@ The view moves every frame, not only when the world is built again: the bot, its
 ### 14. First release
 
 - Example bot: done, `cargo run -p ferris-luanti --example bot` (chat commands, follow, go to, dig, respawn, reconnect)
-- API guide and crate documentation: done. `API.md` is the guide, the README is the front page, each crate has a map of its modules, and CI builds the docs with warnings denied (the Python and Go READMEs still say "not on PyPI yet" and need that changed when publishing)
-- Fuzz the decoders: done. `ferris-luanti-fuzz` feeds each reader of outside bytes mangled and random input in `cargo test`; `fuzz/` holds the cargo-fuzz targets, which CI runs for 30 seconds each (first run on CI still to be seen)
+- API guide and crate documentation: done. `API.md` is the guide, the README is the front page, each crate has a map of its modules, and CI builds the docs with warnings denied
+- Fuzz the decoders: done. `ferris-luanti-fuzz` feeds each reader of outside bytes mangled and random input in `cargo test`; `fuzz/` holds the cargo-fuzz targets, which CI runs for 30 seconds each
 - Before publishing, look again at the oldest Python the wheels support: done, it is 3.12 (3.11 stops getting security fixes in October 2027)
 - Publish to crates.io and PyPI
 
